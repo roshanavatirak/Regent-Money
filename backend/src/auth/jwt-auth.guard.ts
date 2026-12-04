@@ -23,6 +23,9 @@ export const termsRequired = () =>
     message: 'Accept the Terms of Service to start using your account.',
   });
 
+const invalidToken = (message: string) =>
+  new UnauthorizedException({ statusCode: 401, error: 'Unauthorized', code: 'TOKEN_INVALID', message });
+
 /**
  * How long this server remembers an account's status in its own memory. Matches the 60 s
  * Redis TTL, so an active user costs ~1 Redis read a minute instead of ~6. Bans, deletion and
@@ -61,12 +64,15 @@ export class JwtAuthGuard implements CanActivate {
           message: 'Your session needs refreshing.',
         });
       }
-      throw new UnauthorizedException('Invalid or expired authentication token.');
+      // A bad signature (e.g. JWT_SECRET changed) or a garbled token. With a code, the app
+      // refreshes once and, if that fails, asks the user to sign in, instead of failing every
+      // request silently (30 Nov: syncs returned a bare 401 for an hour).
+      throw invalidToken('Invalid or expired authentication token.');
     }
 
     const userId = payload.sub;
     if (!userId) {
-      throw new UnauthorizedException('Malformed token payload.');
+      throw invalidToken('Malformed token payload.');
     }
 
     // 15-minute access tokens: signature + in-memory blacklist only (no Redis, no database).

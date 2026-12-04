@@ -38,17 +38,24 @@ import {
   Figtree_600SemiBold,
   Figtree_700Bold,
 } from '@expo-google-fonts/figtree';
-import { useTheme, useSyncStatusStore, useBudgetStore, useAuthStore } from '../store';
+import { useTheme, useSyncStatusStore, useBudgetStore, useAuthStore, usePeerStore, useIncomeStore, useTransactionStore } from '../store';
+import { NeedsReviewSheet } from '../features/needsReview/NeedsReviewSheet';
+import { useAutoFixStore } from '../features/needsReview/autoFixStore';
+import { unseenCount } from '../features/needsReview/autoFixModel';
+import { isNeedsReview } from '../features/needsReview/needsReviewModel';
+import { freshnessNote } from '../utils/syncFreshness';
 import { HomeCardFace } from '../features/homeCards/HomeCardView';
 import { useHomeCardsStore } from '../features/homeCards/homeCardsStore';
 import { localDay, selectCards } from '../features/homeCards/selectCards';
-import { themeFor, type CardTheme } from '../features/homeCards/themes';
+import { themeFor, PRESETS, type CardTheme } from '../features/homeCards/themes';
 import type { ActionKey, ArtKey } from '../features/homeCards/schema';
 import { useIsFocused } from '@react-navigation/native';
-import { isExcludedFromBudget } from '../services/budgetService';
+import { isExcludedFromBudget, spendAmount } from '../services/budgetService';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { ActivityFilterChips, ActivityRow } from '../components/ActivityFeed';
-import { SpendingPetalCard } from '../components/SpendingPetalCard';
+import { SpendingPetalCard } from '../components/SpendingPetalCard'
+import { TourTarget } from '../features/tour/TourTarget';
+import { tourTargets } from '../features/tour/tourStore';
 import { attributionService } from '../services/attributionService';
 import { buildInviteMessage } from '../utils/inviteMessage';
 import { ActivityBank, ActivityFilter, ActivityItem, filterActivity } from '../hooks/useActivityFeed';
@@ -98,6 +105,26 @@ export interface HomeDashboardProps {
   periodLabel?: string;
   /** Fills "… vs …": last month's short name, or "last cycle". */
   previousPeriodLabel?: string;
+  /**
+   * "Where it went" for an earlier cycle the user stepped back to (absent = this cycle).
+   * The rest of Home always shows this cycle.
+   */
+  petalView?: {
+    categories: DashboardCategory[];
+    previousTotal?: number;
+    periodLabel: string;
+    previousLabel: string;
+  };
+  /** The ‹ cycle › stepper on "Where it went". */
+  cycleNav?: {
+    name: string;
+    range: string;
+    canPrev: boolean;
+    canNext: boolean;
+    onPrev: () => void;
+    onNext: () => void;
+    onOpenList: () => void;
+  };
   /** One line about the salary cycle under Money in / Money out. */
   cycleCaption?: string | null;
   /** Opens the salary day setting from the caption. */
@@ -110,8 +137,8 @@ export interface HomeDashboardProps {
   periodWord?: 'month' | 'cycle' | 'rolling';
   /** The payday question card, shown under the hero until the user answers it. */
   paydayQuestion?: React.ReactNode;
-  /** "Salary received" button (salary late or due, not seen as a credit), or its undo. */
-  salaryMark?: { kind: 'mark' | 'undo'; what?: string; onPress: () => void } | null;
+  /** "Salary received? Add it" (salary due, not seen as a credit), or today's "added · Undo". */
+  salaryMark?: { kind: 'mark' | 'undo'; what?: string; label?: string; onPress: () => void } | null;
   hasBanks: boolean;
   /** True once the cash wallet exists; until then a banner offers to set it up. */
   hasCash?: boolean;
@@ -140,6 +167,8 @@ export interface HomeDashboardProps {
   onSetupTracking: () => void;
   onOpenTransaction?: (tx: DashboardTx) => void;
   onSeeAllTransactions?: () => void;
+  /** One next step for a new user ("Plan your month", "Add your first payment"), until it's done. */
+  startHere?: { eyebrow: string; title: string; body: string; cta: string; onPress: () => void; onDismiss: () => void } | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -453,6 +482,14 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
 
   const { colors, isDark } = useTheme();
   const syncStatus = useSyncStatusStore((s) => s.status);
+  const lastSyncedAt = useSyncStatusStore((s) => s.lastSyncedAt);
+  // Re-checked every minute so the "Couldn't refresh … from 5 min ago" wording stays true
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  const freshness = freshnessNote({ status: syncStatus, lastSyncedAt, hasData: activity.length > 0, now: nowTick });
   const { width: screenWidth } = useWindowDimensions();
 
   const [fontsLoaded] = useFonts({
@@ -477,6 +514,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
   const styles = useMemo(() => getStyles(colors, isDark, font), [colors, isDark, font]);
 
   const scrollRef = useRef<ScrollView>(null);
+  // The welcome tour scrolls Home to bring a card it points at into view
+  const homeScrollY = useRef(0);
+  useEffect(() => {
+    tourTargets.setScroller((dy) => {
+      homeScrollY.current = Math.max(0, homeScrollY.current + dy);
+      scrollRef.current?.scrollTo({ y: homeScrollY.current, animated: true });
+    });
+    return () => tourTargets.setScroller(null);
+  }, []);
   const breakdownY = useRef(0);
 
   const [hidden, setHidden] = useState(false);
@@ -485,6 +531,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
   const [chartWidth, setChartWidth] = useState(0);
   const [heroWidth, setHeroWidth] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  // A past cycle's petals only highlight; the Recent filter stays on this cycle
+  const [pastPetal, setPastPetal] = useState<string | null>(null);
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
 
   useEffect(() => {
@@ -510,6 +558,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
 
   /* ---------------- Daily spending series ---------------- */
 
+  // A split bill changes how much of a payment counts (Borrow & Lend), so redraw on ledger changes
+  const peerEntries = usePeerStore((s) => s.entries);
   const series: DayPoint[] = useMemo(() => {
     const now = new Date();
     const days: DayPoint[] = [];
@@ -531,7 +581,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
       const key = new Date(Number(tx.timestamp)).toDateString();
       const slot = index.get(key);
       if (!slot) return;
-      const amt = toNumber(tx.amount);
+      const amt = spendAmount(tx);
       slot.point.total += amt;
       const m = counterpartyName(tx) || tx.merchant || 'Other';
       slot.merchants[m] = (slot.merchants[m] || 0) + amt;
@@ -543,7 +593,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
     });
 
     return days;
-  }, [transactions, chartMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, chartMode, peerEntries]);
 
   const seriesMax = useMemo(() => Math.max(...series.map((p) => p.total), 0), [series]);
   const seriesTotal = useMemo(() => series.reduce((s, p) => s + p.total, 0), [series]);
@@ -604,6 +655,13 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
   // here, on the phone, from data that never leaves it.
   const homeCards = useHomeCardsStore((st) => st.cards);
   const hasBudget = useBudgetStore((st) => st.budgets.length > 0);
+  // Payments we weren't sure about: asked about first, until answered
+  const reviewCount =
+    useIncomeStore((st) => st.incomeRecords.reduce((n, r) => n + (isNeedsReview(r as any) ? 1 : 0), 0)) +
+    useTransactionStore((st) => st.transactions.reduce((n, t: any) => n + (isNeedsReview(t) ? 1 : 0), 0));
+  // Entries the re-check removed on its own, until the user has seen them (each has an Undo)
+  const fixedCount = useAutoFixStore((st) => unseenCount(st.fixes, Date.now()));
+  const [reviewOpen, setReviewOpen] = useState(false);
   const banners = useMemo((): CarouselBanner[] => {
     const scrollToBreakdown = () =>
       scrollRef.current?.scrollTo({ y: Math.max(breakdownY.current - 12, 0), animated: true });
@@ -651,7 +709,31 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
     });
     // A card whose screen this build can't open (e.g. no cash wallet handler) is skipped
     const canOpen = (a: ActionKey) => (a !== 'open_cash' || !!props.onOpenCash) && (a !== 'open_voice' || !!props.onOpenVoice);
-    return visible
+    const reviewBanner: CarouselBanner[] =
+      reviewCount > 0
+        ? [
+            {
+              key: 'needs_review',
+              title: `${reviewCount} payment${reviewCount === 1 ? '' : 's'} need${reviewCount === 1 ? 's' : ''} a quick look`,
+              cta: 'Check now',
+              art: 'sms',
+              theme: PRESETS.forest,
+              onPress: () => setReviewOpen(true),
+            },
+          ]
+        : fixedCount > 0
+          ? [
+              {
+                key: 'auto_fixed',
+                title: `${fixedCount} entr${fixedCount === 1 ? 'y was' : 'ies were'} removed automatically`,
+                cta: 'See them',
+                art: 'sms',
+                theme: PRESETS.forest,
+                onPress: () => setReviewOpen(true),
+              },
+            ]
+          : [];
+    return reviewBanner.concat(visible
       .filter(({ card }) => canOpen(card.action))
       .map(({ card, title, shownAs }) => ({
         key: card.id,
@@ -670,8 +752,10 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
                 if (card.url?.startsWith('https://')) Linking.openURL(card.url).catch(() => {});
               }
             : actions[card.action],
-      }));
+      })));
   }, [
+    reviewCount,
+    fixedCount,
     homeCards,
     hasBudget,
     hasBanks,
@@ -705,6 +789,10 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
   return (
     <ScrollView
       ref={scrollRef}
+      onScroll={(e) => {
+        homeScrollY.current = e.nativeEvent.contentOffset.y;
+      }}
+      scrollEventThrottle={32}
       style={styles.container}
       contentContainerStyle={{ paddingBottom: bottomInset + 110 }}
       showsVerticalScrollIndicator={false}
@@ -746,7 +834,16 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
         </Pressable>
       </View>
 
+      {/* How fresh the numbers are: a failed refresh says so instead of silently showing old data */}
+      {freshness ? (
+        <View style={[styles.freshness, styles.freshnessWarn]} accessibilityRole="alert">
+          <Feather name="wifi-off" size={14} color={isDark ? '#FFC870' : '#8A5A00'} />
+          <Text style={styles.freshnessText}>{freshness.text}</Text>
+        </View>
+      ) : null}
+
       {/* Hero net worth card */}
+      <TourTarget id="home.networth" insetX={16} insetTop={4}>
       <Animated.View>
         <PressableScale onPress={props.onOpenNetWorth} style={styles.hero} accessibilityLabel="Open net worth details">
           <View onLayout={(e: LayoutChangeEvent) => setHeroWidth(e.nativeEvent.layout.width)}>
@@ -824,22 +921,65 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
               </Pressable>
             ) : null}
 
-            {props.salaryMark ? (
+            {props.salaryMark?.kind === 'mark' ? (
               <Pressable
-                onPress={props.salaryMark.onPress}
+                onPress={(e) => {
+                  e?.stopPropagation?.();
+                  props.salaryMark?.onPress();
+                }}
                 hitSlop={6}
                 accessibilityRole="button"
                 style={({ pressed }) => [styles.markBtn, pressed && { opacity: 0.8 }]}
               >
-                <Feather name={props.salaryMark.kind === 'mark' ? 'check-circle' : 'rotate-ccw'} size={14} color={FOREST} />
-                <Text style={styles.markText}>
-                  {props.salaryMark.kind === 'mark' ? `${props.salaryMark.what ?? 'Salary'} came in cash or another account? Mark it received` : `${props.salaryMark.what ?? 'Salary'} marked received today. Undo`}
-                </Text>
+                <Feather name="plus" size={14} color={FOREST} />
+                <Text style={styles.markText} numberOfLines={1}>{`${props.salaryMark.what ?? 'Salary'} received? Add it`}</Text>
+                <Feather name="chevron-right" size={14} color={FOREST} />
               </Pressable>
+            ) : props.salaryMark?.kind === 'undo' ? (
+              <View style={styles.addedPill}>
+                <Feather name="check" size={14} color={LIME} />
+                <Text style={styles.addedText} numberOfLines={1}>{props.salaryMark.label ?? `${props.salaryMark.what ?? 'Salary'} marked received`}</Text>
+                <Pressable
+                  onPress={(e) => {
+                    e?.stopPropagation?.();
+                    props.salaryMark?.onPress();
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Undo: ${props.salaryMark.label ?? 'salary received'}`}
+                  style={({ pressed }) => [styles.undoChip, pressed && { opacity: 0.8 }]}
+                >
+                  <Text style={styles.markText}>Undo</Text>
+                </Pressable>
+              </View>
             ) : null}
           </View>
         </PressableScale>
       </Animated.View>
+      </TourTarget>
+
+      {/* A new user's one next step */}
+      {props.startHere ? (
+        <TourTarget id="home.starthere" insetX={16} insetTop={12}>
+          <View style={styles.startHere}>
+            <View style={styles.startHereTop}>
+              <Text style={styles.startHereEyebrow}>{props.startHere.eyebrow}</Text>
+              <Pressable onPress={props.startHere.onDismiss} hitSlop={12} accessibilityRole="button" accessibilityLabel="Hide this card">
+                <Feather name="x" size={16} color={FOREST} />
+              </Pressable>
+            </View>
+            <Text style={styles.startHereTitle}>{props.startHere.title}</Text>
+            <Text style={styles.startHereBody}>{props.startHere.body}</Text>
+            <Pressable
+              onPress={props.startHere.onPress}
+              style={({ pressed }) => [styles.startHereCta, pressed && { opacity: 0.85 }]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.startHereCtaText}>{props.startHere.cta}</Text>
+            </Pressable>
+          </View>
+        </TourTarget>
+      ) : null}
 
       {/* "When does your salary come?" until answered */}
       {props.paydayQuestion ?? null}
@@ -848,8 +988,10 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
       <Animated.View>
         <BannerCarousel banners={banners} styles={styles} screenWidth={screenWidth} />
       </Animated.View>
+      <NeedsReviewSheet visible={reviewOpen} onClose={() => setReviewOpen(false)} />
 
       {/* Quick actions */}
+      <TourTarget id="home.quick" insetX={8}>
       <Animated.View style={styles.quickRow}>
         {[
           { label: 'Add expense', icon: 'plus' as const, onPress: props.onAddExpense, bg: FOREST, fg: LIME },
@@ -872,6 +1014,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
           </PressableScale>
         ))}
       </Animated.View>
+      </TourTarget>
 
       {/* Daily spending histogram */}
       <Animated.View style={styles.card}>
@@ -983,7 +1126,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
       </Animated.View>
 
       {/* Where it went */}
-      {categories.length > 0 && (
+      {(categories.length > 0 || !!props.petalView) && (
+        <TourTarget id="home.petals" insetX={16} insetTop={18}>
         <Animated.View
           style={[styles.card, styles.petalCard]}
           onLayout={(e) => {
@@ -991,17 +1135,19 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
           }}
         >
           <SpendingPetalCard
-            categories={categories}
-            selectedKey={categoryFilter}
-            onSelect={setCategoryFilter}
+            categories={props.petalView ? props.petalView.categories : categories}
+            selectedKey={props.petalView ? pastPetal : categoryFilter}
+            onSelect={props.petalView ? setPastPetal : setCategoryFilter}
             onOpenBudgets={props.onOpenBudgets}
             hidden={hidden}
-            monthLabel={props.periodLabel || new Date().toLocaleDateString('en-IN', { month: 'long' })}
-            previousMonthShort={props.previousPeriodLabel || new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1).toLocaleDateString('en-IN', { month: 'short' })}
-            previousTotal={props.previousSpentSamePeriod}
+            monthLabel={props.petalView?.periodLabel || props.periodLabel || new Date().toLocaleDateString('en-IN', { month: 'long' })}
+            previousMonthShort={props.petalView?.previousLabel || props.previousPeriodLabel || new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1).toLocaleDateString('en-IN', { month: 'short' })}
+            previousTotal={props.petalView ? props.petalView.previousTotal : props.previousSpentSamePeriod}
             font={font}
+            cycleNav={props.cycleNav}
           />
         </Animated.View>
+        </TourTarget>
       )}
 
       {/* Recent */}
@@ -1067,6 +1213,29 @@ const getStyles = (
     container: {
       flex: 1,
       backgroundColor: isDark ? colors.background : '#F3F6F4',
+    },
+
+    // "Couldn't refresh" note above the hero
+    freshness: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginHorizontal: 16,
+      marginBottom: 10,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderRadius: 16,
+    },
+    freshnessWarn: {
+      backgroundColor: isDark ? 'rgba(255, 176, 32, 0.14)' : '#FFF4DB',
+    },
+    freshnessText: {
+      flex: 1,
+      fontSize: 12.5,
+      lineHeight: 17,
+      color: colors.text,
+      fontFamily: font.bodySemi,
+      fontWeight: font.bodySemi ? undefined : '600',
     },
 
     // Header
@@ -1230,13 +1399,13 @@ const getStyles = (
     markBtn: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 8,
+      gap: 6,
       alignSelf: 'flex-start',
-      marginTop: 10,
-      minHeight: 36,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      borderRadius: 999,
+      marginTop: 12,
+      height: 32,
+      paddingLeft: 12,
+      paddingRight: 10,
+      borderRadius: 16,
       backgroundColor: LIME,
     },
     markText: {
@@ -1245,6 +1414,34 @@ const getStyles = (
       fontFamily: font.bodyBold,
       fontWeight: font.bodyBold ? undefined : '700',
       flexShrink: 1,
+    },
+    addedPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      alignSelf: 'flex-start',
+      maxWidth: '100%',
+      marginTop: 12,
+      height: 32,
+      paddingLeft: 12,
+      paddingRight: 3,
+      borderRadius: 16,
+      backgroundColor: 'rgba(184, 243, 107, 0.16)',
+    },
+    addedText: {
+      fontSize: 12,
+      color: LIME,
+      fontFamily: font.bodyBold,
+      fontWeight: font.bodyBold ? undefined : '700',
+      flexShrink: 1,
+    },
+    undoChip: {
+      height: 26,
+      paddingHorizontal: 10,
+      borderRadius: 13,
+      backgroundColor: LIME,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     cycleText: {
       flex: 1,
@@ -1278,6 +1475,19 @@ const getStyles = (
     },
 
     // Quick actions
+    startHere: {
+      marginHorizontal: 16,
+      marginTop: 12,
+      borderRadius: 22,
+      backgroundColor: LIME,
+      padding: 16,
+    },
+    startHereTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    startHereEyebrow: { fontSize: 11, fontWeight: '800', letterSpacing: 0.6, color: FOREST, fontFamily: font.bodyBold },
+    startHereTitle: { fontSize: 19, letterSpacing: -0.3, color: FOREST, marginTop: 4, fontFamily: font.display, fontWeight: font.display ? undefined : '800' },
+    startHereBody: { fontSize: 13, lineHeight: 18, color: '#173F2F', marginTop: 3, fontFamily: font.body },
+    startHereCta: { alignSelf: 'flex-start', marginTop: 12, height: 38, paddingHorizontal: 16, borderRadius: 19, backgroundColor: FOREST, alignItems: 'center', justifyContent: 'center' },
+    startHereCtaText: { fontSize: 13, fontWeight: '700', color: LIME, fontFamily: font.bodyBold },
     quickRow: {
       flexDirection: 'row',
       justifyContent: 'space-between',

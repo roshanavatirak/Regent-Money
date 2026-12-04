@@ -1,6 +1,7 @@
 import { BACKEND_URL } from '../config/api';
 import { tokenStore } from './tokenStore';
 import type { SanitizedTransaction } from './sanitizer';
+import { aiStatus, AiUnavailableError } from './aiStatusService';
 
 // Chatbot interface
 export interface ChatMessage {
@@ -83,6 +84,11 @@ export const askChatbot = async (
     const errJson = await res.json().catch(() => ({}));
     console.warn('[AI Service] Backend AI Chat returned non-OK status:', res.status, errJson);
 
+    // Busy (free AI limits hit) or paused by an admin: the chat screen swaps its input for the notice
+    if (res.status === 503 && aiStatus.report(errJson)) {
+      throw new AiUnavailableError('chat', errJson?.message);
+    }
+
     if (res.status === 401 || res.status === 403) {
       return "Your session may have expired. Please sign in again to chat with Regent AI.";
     }
@@ -96,6 +102,7 @@ export const askChatbot = async (
 
     return "I'm temporarily having trouble connecting to my financial intelligence service. Please check your connection and try again in a moment.";
   } catch (backendErr: any) {
+    if (backendErr instanceof AiUnavailableError) throw backendErr;
     console.error('[AI Service] Backend AI Chat error:', backendErr);
     return "I couldn't reach the financial intelligence service right now. Please check your network connection and try again.";
   }
@@ -117,6 +124,7 @@ export const parseStatementTextWithAI = async (text: string): Promise<any[]> => 
 
     if (!response.ok) {
       const errJson = await response.json().catch(() => ({}));
+      if (response.status === 503 && aiStatus.report(errJson)) throw new AiUnavailableError('statement', errJson.message);
       throw new Error(errJson.message || 'Backend AI statement parsing failed.');
     }
 

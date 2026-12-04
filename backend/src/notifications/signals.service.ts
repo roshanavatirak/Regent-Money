@@ -7,6 +7,14 @@ import { User } from '../users/entities/user.entity';
 import { parsePaySchedule, type PaySchedule } from '../users/pay-schedule';
 import { billAwarePace, detectBills } from './bill-pace';
 import { PUSH_CHANNEL_ID } from './push-channel';
+import {
+  EXPO_PUSH_SEND_URL,
+  expoHeaders,
+  logPushError,
+  maskPushToken,
+  readTickets,
+  scheduleReceiptCheck,
+} from './expo-push';
 import { Transaction } from '../sync/entities/transaction.entity';
 import { BudgetDeclaration } from '../sync/entities/budget-declaration.entity';
 import { SavingsGoal } from '../sync/entities/savings-goal.entity';
@@ -748,12 +756,9 @@ export class SignalsService {
       await this.logRepository.save(logEntry);
 
       // 4. Send Expo Push
-      const pushRes = await fetch('https://exp.host/--/api/v2/push/send', {
+      const pushRes = await fetch(EXPO_PUSH_SEND_URL, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
+        headers: expoHeaders(),
         body: JSON.stringify([
           {
             to: user.pushToken,
@@ -771,9 +776,24 @@ export class SignalsService {
         ]),
       });
 
+      // HTTP 200 doesn't mean it was sent: the result for this message is in its ticket
+      const token = user.pushToken;
+      const ticket = (await readTickets(pushRes, this.logger, 'Signals'))?.[0];
+      if (!ticket || ticket.status !== 'ok') {
+        if (ticket) logPushError(this.logger, 'Signals', 'ticket', token, ticket);
+        if (ticket?.details?.error === 'DeviceNotRegistered') await this.pruneDeadToken(token);
+        this.logger.warn(
+          `[Signals] "${templateResult.title}" (${winner.type}) for user ${user.id} is in the in-app inbox but the push was not sent.`,
+        );
+        return { sent: false, signal: winner.type, title: templateResult.title };
+      }
+
       this.logger.log(
-        `[Signals] Dispatched "${templateResult.title}" (${winner.type}) to user ${user.id}. Push HTTP ${pushRes.status}`,
+        `[Signals] Dispatched "${templateResult.title}" (${winner.type}) to user ${user.id}. Expo ticket ${ticket.id}`,
       );
+      if (ticket.id) {
+        scheduleReceiptCheck([{ id: ticket.id, token }], this.logger, 'Signals', (t) => this.pruneDeadToken(t));
+      }
 
       return {
         sent: true,
@@ -783,6 +803,16 @@ export class SignalsService {
     } catch (err: any) {
       this.logger.error(`Failed to dispatch signal notification: ${err.message}`, err.stack);
       return { sent: false };
+    }
+  }
+
+  /** Clears a push token Expo says no longer reaches a phone. */
+  private async pruneDeadToken(token: string): Promise<void> {
+    try {
+      await this.userRepository.update({ pushToken: token }, { pushToken: null });
+      this.logger.log(`[Signals] Dead push token pruned: ${maskPushToken(token)}`);
+    } catch (err: any) {
+      this.logger.warn(`[Signals] Failed to prune dead push token: ${err.message}`);
     }
   }
 

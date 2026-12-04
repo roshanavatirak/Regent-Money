@@ -109,7 +109,7 @@ describe('GET /sync with "nothing changed" replies', () => {
   const setup = () => {
     const { service } = makeService();
     const syncSpy = jest.spyOn(service, 'sync').mockResolvedValue({ transactions: [{ id: 't1' }] } as any);
-    const controller = new SyncController(service);
+    const controller = new SyncController(service, {} as any);
     return { service, controller, syncSpy };
   };
 

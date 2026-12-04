@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { View, Text, Pressable, StyleSheet, LayoutChangeEvent } from 'react-native';
 import Animated, { ZoomIn } from 'react-native-reanimated';
 import Svg, { Path, Circle, G, Text as SvgText } from 'react-native-svg';
+import { Feather } from '@expo/vector-icons';
+import { chipCompare, spendChange } from '../utils/spendChange';
 import { getCategory } from '../constants/categories';
 
 /* "Where it went" petal chart: one petal per category, petal length ∝ √amount. */
@@ -9,6 +11,9 @@ import { getCategory } from '../constants/categories';
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
 const MIST = '#B5CEC1';
+const FOREST_RAISED = '#124B37';
+const TAG_BG = { up: 'rgba(255,168,168,0.14)', down: 'rgba(184,243,107,0.14)', neutral: 'rgba(181,206,193,0.14)' } as const;
+const TAG_FG = { up: '#FFA8A8', down: '#B8F36B', neutral: '#B5CEC1' } as const;
 const UP = '#FFA8A8';
 
 /** Light tints that read on the forest card when two categories share a family colour. */
@@ -87,27 +92,10 @@ function fitPetalName(label: string, p: { textR: number; mid: number; a0: number
 const formatINR = (value: number) =>
   `₹${Math.abs(value).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 
-/** "▲ 12%" / "▼ 6%" / "New" vs last month; empty when there is nothing to compare. */
-const changeVs = (value: number, previous?: number) => {
-  if (previous === undefined || previous === null) return null;
-  // If baseline and current are small, suppress noisy percentage spikes
-  if (previous < 300 && value < 300) return null;
-  if (Math.abs(value - previous) < 150) return { text: 'Similar', color: MIST };
-
-  if (previous <= 0) {
-    // Show 'New' in neutral MIST, never alarmist red!
-    return value >= 300 ? { text: 'New', color: MIST } : null;
-  }
-
-  const pct = Math.round(((value - previous) / previous) * 100);
-  if (Math.abs(pct) <= 5) return { text: 'Same', color: MIST };
-
-  // For big jumps, only show multiplier if baseline was substantial (>= 500)
-  if (pct >= 200 && previous >= 500) {
-    return { text: `▲ ${(value / previous).toFixed(1).replace(/\.0$/, '')}×`, color: UP };
-  }
-
-  return pct > 0 ? { text: `▲ ${pct}%`, color: UP } : { text: `▼ ${Math.abs(pct)}%`, color: LIME };
+/** How a spend compares (see utils/spendChange.ts), with the card's colour for it. */
+const changeVs = (value: number, previous: number | undefined, vs: string) => {
+  const c = spendChange(value, previous, vs);
+  return c ? { ...c, color: c.tone === 'up' ? UP : c.tone === 'down' ? LIME : MIST } : null;
 };
 
 export const SpendingPetalCard = ({
@@ -120,6 +108,7 @@ export const SpendingPetalCard = ({
   previousMonthShort,
   previousTotal,
   font,
+  cycleNav,
 }: {
   categories: PetalCategory[];
   selectedKey: string | null;
@@ -132,6 +121,16 @@ export const SpendingPetalCard = ({
   /** Total spend over the same elapsed days last month. */
   previousTotal?: number;
   font: PetalFonts;
+  /** Look back at earlier cycles: ‹ This cycle · 1–30 Nov ›. The middle opens the full list. */
+  cycleNav?: {
+    name: string;
+    range: string;
+    canPrev: boolean;
+    canNext: boolean;
+    onPrev: () => void;
+    onNext: () => void;
+    onOpenList: () => void;
+  };
 }) => {
   const [width, setWidth] = useState(0);
   const total = useMemo(() => categories.reduce((s, c) => s + c.value, 0), [categories]);
@@ -170,10 +169,11 @@ export const SpendingPetalCard = ({
         mid,
         a0,
         a1,
-        change: changeVs(c.value, c.previousValue),
+        change: changeVs(c.value, c.previousValue, previousMonthShort),
+        compare: chipCompare(c.value, c.previousValue, previousMonthShort),
       };
     });
-  }, [categories, total, maxR]);
+  }, [categories, total, maxR, previousMonthShort]);
 
   const point = (r: number, deg: number) => {
     const a = (deg * Math.PI) / 180;
@@ -215,9 +215,8 @@ export const SpendingPetalCard = ({
   const chartH = above + below;
 
   const selected = petals.find((p) => p.key === selectedKey);
-  const headChange = selected
-    ? selected.change
-    : changeVs(total, previousTotal !== undefined && previousTotal > 0 ? previousTotal : undefined);
+  // The headline always shows the cycle's total; a tapped petal is described once, under the chart
+  const headChange = changeVs(total, previousTotal !== undefined && previousTotal > 0 ? previousTotal : undefined, previousMonthShort);
 
   return (
     <View>
@@ -236,13 +235,51 @@ export const SpendingPetalCard = ({
         ) : null}
       </View>
 
-      <View style={{ marginTop: 10 }}>
-        <Text style={[styles.headLabel, { fontFamily: font.bodySemi }]}>
-          {selected ? `${selected.label} · ${selected.pct}% of spending` : `Spent in ${monthLabel}`}
-        </Text>
+      {cycleNav ? (
+        <View style={styles.stepper}>
+          <Pressable
+            onPress={cycleNav.onPrev}
+            disabled={!cycleNav.canPrev}
+            hitSlop={6}
+            style={({ pressed }) => [styles.stepBtn, { backgroundColor: FOREST_RAISED, opacity: cycleNav.canPrev ? 1 : 0.3 }, pressed && { transform: [{ scale: 0.94 }] }]}
+            accessibilityRole="button"
+            accessibilityLabel="Previous cycle"
+          >
+            <Feather name="chevron-left" size={18} color="#FFFFFF" />
+          </Pressable>
+          <Pressable
+            onPress={cycleNav.onOpenList}
+            style={({ pressed }) => [styles.stepMid, pressed && { opacity: 0.7 }]}
+            accessibilityRole="button"
+            accessibilityLabel={`${cycleNav.name}, ${cycleNav.range}. Pick another cycle`}
+          >
+            <Text style={[styles.stepName, { fontFamily: font.bodyBold, fontWeight: font.bodyBold ? undefined : '700' }]} numberOfLines={1}>
+              {cycleNav.name}
+            </Text>
+            <Text style={[styles.stepRange, { fontFamily: font.body }]} numberOfLines={1}>
+              {cycleNav.range}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={cycleNav.onNext}
+            disabled={!cycleNav.canNext}
+            hitSlop={6}
+            style={({ pressed }) => [styles.stepBtn, { backgroundColor: cycleNav.canNext ? FOREST_RAISED : 'transparent', opacity: cycleNav.canNext ? 1 : 0.3 }, pressed && { transform: [{ scale: 0.94 }] }]}
+            accessibilityRole="button"
+            accessibilityLabel="Next cycle"
+          >
+            <Feather name="chevron-right" size={18} color="#FFFFFF" />
+          </Pressable>
+        </View>
+      ) : null}
+
+      <View style={{ marginTop: cycleNav ? 14 : 10 }}>
+        {!cycleNav ? (
+          <Text style={[styles.headLabel, { fontFamily: font.bodySemi }]}>{`Spent in ${monthLabel}`}</Text>
+        ) : null}
         <View style={styles.headValueRow}>
           <Text style={[styles.headValue, { fontFamily: font.display, fontWeight: font.display ? undefined : '800' }]}>
-            {amount(selected ? selected.value : total)}
+            {amount(total)}
           </Text>
           {headChange ? (
             <View
@@ -259,7 +296,7 @@ export const SpendingPetalCard = ({
               ]}
             >
               <Text style={[styles.changePillText, { color: headChange.color, fontFamily: font.bodyBold }]}>
-                {headChange.text} vs {previousMonthShort}
+                {headChange.full}
               </Text>
             </View>
           ) : null}
@@ -360,43 +397,35 @@ export const SpendingPetalCard = ({
         )}
       </View>
 
-      <View style={styles.legend}>
-        {petals.map((p) => {
-          const isSel = p.key === selectedKey;
-          return (
-            <Pressable
-              key={p.key}
-              onPress={() => onSelect(isSel ? null : p.key)}
-              accessibilityRole="button"
-              accessibilityState={{ selected: isSel }}
-              accessibilityLabel={`${p.label}, ${hidden ? '' : formatINR(p.value) + ', '}${p.pct} percent${
-                p.change ? `, ${p.change.text} versus ${previousMonthShort}` : ''
-              }. Show transactions`}
-              style={[styles.chip, { borderColor: isSel ? p.color : 'rgba(255,255,255,0.08)' }]}
-            >
-              <View style={styles.chipLabelRow}>
-                <View style={[styles.dot, { backgroundColor: p.color }]} />
-                <Text style={[styles.chipLabel, { fontFamily: font.bodySemi }]} numberOfLines={1}>
-                  {p.label}
-                </Text>
-              </View>
-              <Text
-                style={[styles.chipValue, { fontFamily: font.bodyBold, fontWeight: font.bodyBold ? undefined : '700' }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-              >
-                {amount(p.value)}
-                <Text style={[styles.chipPct, { fontFamily: font.bodySemi }]}>  {p.pct}%</Text>
+      {/* Option B: the chart carries name, amount and share; how a category compares is shown
+          once, for the petal the user taps. Nothing on the card repeats. */}
+      {selected ? (
+        <Pressable
+          onPress={() => onSelect(null)}
+          style={[styles.detail, { borderColor: selected.color }]}
+          accessibilityRole="button"
+          accessibilityLabel={`${selected.label}${
+            selected.compare ? `, ${selected.compare.tag}${selected.compare.note && !hidden ? `, ${selected.compare.note}` : ''}` : ''
+          }. Tap to clear`}
+        >
+          <View style={[styles.dot, { backgroundColor: selected.color }]} />
+          <Text style={[styles.detailText, { fontFamily: font.body }]} numberOfLines={1}>
+            <Text style={{ fontFamily: font.bodyBold, fontWeight: font.bodyBold ? undefined : '700', color: '#FFFFFF' }}>
+              {selected.label}
+            </Text>
+            {selected.compare?.note && !hidden ? <Text style={{ color: MIST }}>{`  ·  ${selected.compare.note}`}</Text> : null}
+          </Text>
+          {selected.compare ? (
+            <View style={[styles.chipTag, { backgroundColor: TAG_BG[selected.compare.tone] }]}>
+              <Text style={[styles.chipTagText, { color: TAG_FG[selected.compare.tone], fontFamily: font.bodyBold }]} numberOfLines={1}>
+                {hidden && selected.compare.tone !== 'neutral' ? (selected.compare.tone === 'up' ? 'More' : 'Less') : selected.compare.tag}
               </Text>
-              {p.change ? (
-                <Text style={[styles.chipChange, { color: p.change.color, fontFamily: font.bodyBold }]} numberOfLines={1}>
-                  {p.change.text} vs {previousMonthShort}
-                </Text>
-              ) : null}
-            </Pressable>
-          );
-        })}
-      </View>
+            </View>
+          ) : null}
+        </Pressable>
+      ) : petals.some((p) => p.compare) ? (
+        <Text style={[styles.detailHint, { fontFamily: font.body }]}>Tap a petal to see how it compares</Text>
+      ) : null}
     </View>
   );
 };
@@ -424,6 +453,39 @@ const styles = StyleSheet.create({
   link: {
     fontSize: 13,
     color: LIME,
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 46,
+    marginTop: 14,
+    padding: 4,
+    borderRadius: 23,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.10)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  stepBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepMid: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  stepName: {
+    fontSize: 14,
+    color: '#FFFFFF',
+  },
+  stepRange: {
+    fontSize: 11.5,
+    color: MIST,
+    marginTop: 1,
   },
   headLabel: {
     fontSize: 13,
@@ -467,22 +529,82 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontVariant: ['tabular-nums'],
   },
-  legend: {
+  detail: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 8,
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    backgroundColor: 'rgba(255,255,255,0.06)',
   },
+  detailText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#FFFFFF',
+  },
+  detailHint: {
+    textAlign: 'center',
+    fontSize: 11.5,
+    color: MIST,
+    marginTop: 4,
+  },
+  legend: {
+    marginTop: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    overflow: 'hidden',
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  rowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(255,255,255,0.10)',
+  },
+  rowLabel: {
+    flex: 1,
+    fontSize: 13.5,
+    color: '#FFFFFF',
+  },
+  rowAmountCol: {
+    alignItems: 'flex-end',
+  },
+  rowValue: {
+    fontSize: 14.5,
+    color: '#FFFFFF',
+    fontVariant: ['tabular-nums'],
+  },
+  rowNote: {
+    fontSize: 11,
+    color: MIST,
+    marginTop: 1,
+  },
+  // Wide enough for the longest tag ("Usually < ₹500", "New this cycle") without cutting it
+  rowTagCol: {
+    width: 116,
+    alignItems: 'flex-end',
+  },
+  // Two per row (a width just under half, plus the 8px gap, so a third never fits and the
+  // tags aren't squeezed); flexGrow fills the row, and an odd last chip takes the whole row
   chip: {
-    flexBasis: '31%',
+    width: '47%',
     flexGrow: 1,
     minHeight: 52,
     borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     backgroundColor: 'rgba(255,255,255,0.05)',
-    justifyContent: 'center',
   },
   chipLabelRow: {
     flexDirection: 'row',
@@ -500,14 +622,27 @@ const styles = StyleSheet.create({
     color: MIST,
   },
   chipValue: {
-    fontSize: 14,
+    fontSize: 16,
     color: '#FFFFFF',
-    marginTop: 2,
+    marginTop: 3,
     fontVariant: ['tabular-nums'],
   },
   chipPct: {
     fontSize: 12,
     color: MIST,
+  },
+  chipNote: {
+    fontSize: 11.5,
+    color: MIST,
+    marginTop: 1,
+  },
+  chipTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  chipTagText: {
+    fontSize: 11.5,
   },
   chipChange: {
     fontSize: 11,

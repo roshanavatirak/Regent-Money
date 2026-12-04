@@ -3,6 +3,7 @@
 // Voice entry, phone side: sends one short recording to the backend and gets draft
 // transactions back. Nothing is saved until the person confirms on the review screen.
 
+import { aiStatus } from './aiStatusService';
 import { File } from 'expo-file-system';
 import { useBankStore, useTransactionStore } from '../store';
 import { authService } from './authService';
@@ -11,7 +12,9 @@ import { getBackendUrl } from '../config/api';
 import { getCashProfile } from './cashService';
 import { tagLearningService } from './tagLearningService';
 import { getCategory } from '../constants/categories';
-import { readSpokenLocally } from './voiceParser';
+import { readSpokenLocally } from './voiceLocalRead';
+import { learnedAccountFor } from '../features/voice/voiceLearning';
+import { apiFetch } from './apiClient';
 
 export type VoiceLanguage = 'hi' | 'en';
 
@@ -45,8 +48,18 @@ export const MAX_RECORDING_MS = 25_000;
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
 /** Account names as the person would say them, without duplicates. */
+/**
+ * How an account is named to the voice reader: its bank name plus its last 4 digits
+ * ("State Bank of India ••0918"), so "SBI", "0918 wala" and two accounts at one bank all work.
+ */
+export const voiceAccountLabel = (b: { bankName?: string; accountNumberSuffix?: string }): string => {
+  const name = String(b.bankName || '').trim();
+  const digits = String(b.accountNumberSuffix || '').replace(/\D/g, '').slice(-4);
+  return digits.length === 4 ? `${name} ••${digits}` : name;
+};
+
 export const spokenAccountNames = (): string[] => {
-  const names = useBankStore.getState().bankProfiles.map((b) => String(b.bankName || '').trim());
+  const names = useBankStore.getState().bankProfiles.map(voiceAccountLabel);
   return [...new Set(names.filter(Boolean))].slice(0, 20);
 };
 
@@ -145,6 +158,10 @@ export async function understandSpokenText(text: string): Promise<VoiceOutcome> 
       const body = await res.json().catch(() => ({}));
       return { ok: false, problem: 'limit', message: typeof body?.message === 'string' ? body.message : undefined };
     }
+    if (res.status === 503) {
+      // Paused by an admin: the Say it button greys out with the notice
+      aiStatus.report(await res.json().catch(() => ({})));
+    }
     if (!res.ok) return fromRules();
     const json = await res.json();
     if (json?.status === 'not_a_transaction') return { ok: false, problem: 'not_a_transaction', transcript };
@@ -174,21 +191,38 @@ export const deleteRecording = (fileUri?: string | null) => {
  * person used most recently, otherwise their first account. `said` is false for the last two,
  * so the review screen can ask them to check it.
  */
-export const resolveDraftAccount = (account: string | null): { id: string | null; said: boolean } => {
+export const resolveDraftAccount = (account: string | null, transcript = ''): { id: string | null; said: boolean } => {
   const profiles = useBankStore.getState().bankProfiles;
   if (account) {
     const wanted = account.toLowerCase();
     const match =
       wanted === 'cash'
         ? getCashProfile(profiles)
-        : profiles.find((b) => String(b.bankName || '').toLowerCase() === wanted);
+        : profiles.find((b) => voiceAccountLabel(b).toLowerCase() === wanted) ||
+          profiles.find((b) => String(b.bankName || '').toLowerCase() === wanted);
     if (match) return { id: match.id, said: true };
   }
-  const recent = [...useTransactionStore.getState().transactions]
-    .filter((t: any) => t?.bankProfileId && profiles.some((b) => b.id === t.bankProfileId))
-    .sort((a: any, b: any) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))[0] as any;
-  if (recent?.bankProfileId) return { id: recent.bankProfileId, said: false };
-  return { id: profiles[0]?.id ?? null, said: false };
+  // A word they taught for one of their accounts ("esbiai" -> their SBI)
+  const taught = transcript ? learnedAccountFor(transcript) : null;
+  if (taught && profiles.some((b) => b.id === taught)) return { id: taught, said: true };
+  // Nothing said: never guess between accounts (it used to pick the last one used, so a
+  // payment said "from SBI" could land in Kotak). With only one account there's nothing to guess.
+  return { id: profiles.length === 1 ? profiles[0].id : null, said: false };
+};
+
+/** Accounts to offer first when none was said: the most used lately, at most `n`. */
+export const suggestedVoiceAccounts = (n = 3): string[] => {
+  const profiles = useBankStore.getState().bankProfiles;
+  const since = Date.now() - 60 * 86_400_000;
+  const uses = new Map<string, number>();
+  for (const t of useTransactionStore.getState().transactions as any[]) {
+    if (!t?.bankProfileId || Number(t.timestamp) < since) continue;
+    uses.set(t.bankProfileId, (uses.get(t.bankProfileId) || 0) + 1);
+  }
+  return profiles
+    .map((b) => b.id)
+    .sort((a, b) => (uses.get(b) || 0) - (uses.get(a) || 0))
+    .slice(0, n);
 };
 
 /** The person's own "Always tag X as Y" rule beats the AI's guess. */
@@ -210,3 +244,16 @@ export const resolveDraftTimestamp = (draft: VoiceDraft, now = Date.now()): numb
   const ts = d.getTime();
   return isNaN(ts) || ts > now ? now : ts;
 };
+
+/**
+ * Tells the server which fields of a voice entry the person had to fix (true = corrected), so
+ * accuracy can be followed release to release. Only these yes/no answers are sent: never the
+ * words, amount, payee or account.
+ */
+export function reportVoiceCorrections(fields: { amount: boolean; account: boolean; note: boolean; category: boolean; type: boolean }) {
+  apiFetch('/ai/voice-feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  }).catch(() => {});
+}

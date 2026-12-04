@@ -9,6 +9,7 @@ import { SignalsService } from './signals.service';
 import { User } from '../users/entities/user.entity';
 import { getDailyHumorMessage, HumorousMessage } from './humorous-messages';
 import { PUSH_CHANNEL_ID } from './push-channel';
+import { maskPushToken, scheduleReceiptCheck } from './expo-push';
 import * as crypto from 'crypto';
 
 @Injectable()
@@ -164,8 +165,15 @@ export class NotificationsService implements OnModuleInit {
   }
 
   private maskToken(token?: string | null): string {
-    if (!token || token.length < 15) return '***';
-    return `${token.slice(0, 15)}...${token.slice(-5)}`;
+    return maskPushToken(token);
+  }
+
+  /** Clears a push token Expo says no longer reaches a phone. */
+  private async pruneDeadToken(token: string): Promise<void> {
+    await this.dataSource
+      .query(`UPDATE core.users SET push_token = NULL WHERE push_token = $1`, [token])
+      .then(() => this.logger.log(`[Push] Dead push token pruned: ${this.maskToken(token)}`))
+      .catch((err) => this.logger.warn(`Failed to prune dead token: ${err.message}`));
   }
 
   async registerPushToken(userId: string, token: string | null): Promise<{ success: boolean }> {
@@ -655,11 +663,13 @@ export class NotificationsService implements OnModuleInit {
             const result: any = await response.json();
             const tickets = result?.data;
             if (Array.isArray(tickets)) {
+              const acceptedTickets: Array<{ id: string; token: string }> = [];
               for (let i = 0; i < tickets.length; i++) {
                 const ticket = tickets[i];
                 const token = validUsers[i]?.push_token;
                 if (ticket.status === 'ok') {
                   deliveredInBatch++;
+                  if (ticket.id && token) acceptedTickets.push({ id: ticket.id, token });
                 } else if (ticket.status === 'error') {
                   failedInBatch++;
                   this.logger.error(
@@ -671,6 +681,7 @@ export class NotificationsService implements OnModuleInit {
                   }
                 }
               }
+              scheduleReceiptCheck(acceptedTickets, this.logger, 'Broadcast', (t) => this.pruneDeadToken(t));
             }
           } else {
             const errText = await response.text();
@@ -840,6 +851,7 @@ export class NotificationsService implements OnModuleInit {
         const result: any = await response.json();
         const tickets = result?.data;
         if (Array.isArray(tickets)) {
+          const acceptedTickets: Array<{ id: string; token: string }> = [];
           tickets.forEach((ticket: any, idx: number) => {
             const token = chunk[idx]?.token;
             if (ticket.status === 'error') {
@@ -854,8 +866,10 @@ export class NotificationsService implements OnModuleInit {
               }
             } else {
               this.logger.log(`Expo push ticket received: ${ticket.id}`);
+              if (ticket.id && token) acceptedTickets.push({ id: ticket.id, token });
             }
           });
+          scheduleReceiptCheck(acceptedTickets, this.logger, 'Push', (t) => this.pruneDeadToken(t));
         }
       } catch (err: any) {
         this.logger.error(`Failed to dispatch push notification batch to Expo: ${err.message}`);

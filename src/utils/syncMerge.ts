@@ -27,6 +27,23 @@ export function mergeChangedRows<T extends Row>(
 }
 
 /**
+ * Rows the server left out of its reply because it could not decrypt them (it lists their
+ * ids). The phone keeps its own copy of each, so a server-side problem never wipes the
+ * phone's data or replaces it with blank ₹0 rows.
+ */
+export function keepUnreadableRows<T extends Row>(
+  existing: readonly T[] | null | undefined,
+  incoming: readonly T[],
+  unreadableIds: readonly string[] | null | undefined,
+): T[] {
+  const unreadable = new Set((unreadableIds || []).filter(Boolean));
+  if (unreadable.size === 0) return [...incoming];
+  const sent = new Set(incoming.map((r) => r?.id).filter(Boolean) as string[]);
+  const kept = (existing || []).filter((r) => r && r.id && unreadable.has(r.id) && !sent.has(r.id));
+  return [...incoming, ...kept];
+}
+
+/**
  * The self-check after a changed-only pull. The server says how many rows it holds; if the
  * phone would end up with a different number, something was missed (or the phone's copy was
  * incomplete) and the caller must download everything instead.

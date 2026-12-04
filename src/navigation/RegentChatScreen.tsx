@@ -4,6 +4,7 @@
 // the agent's face, and keeps suggestions as compact right-aligned bubbles
 // so the screen has room to breathe.
 
+import { spendAmount } from '../utils/budget';
 import { cycleSummaryForAI } from '../utils/cycleLabels';
 import { getCurrentCycle } from '../services/moneyCycleService';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
@@ -59,6 +60,16 @@ import {
 import { useSyncDb } from '../services/useSyncDb';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { askChatbot, ChatMessage } from '../services/aiService';
+import { useAiService, AiUnavailableError } from '../services/aiStatusService';
+import { AiServiceNotice } from '../components/AiServiceNotice';
+import { MicGlyph } from '../components/MicGlyph';
+import {
+  ReportAnswerSheet,
+  InlineFeedbackCard,
+  FeedbackThanks,
+  ReportToast,
+} from '../features/aiReport/AnswerFeedback';
+import { buildReport, type ReasonId, type ReportInput } from '../features/aiReport/reportReasons';
 import { feedbackService } from '../services/feedbackService';
 import { sanitizeTransactions } from '../services/sanitizer';
 import { FormattedChatMessage } from '../components/FormattedChatMessage';
@@ -67,37 +78,10 @@ import { chatHistory as savedChats, newChatId } from '../services/chatHistorySer
 import { mmkvStorage } from '../db/mmkv';
 import { EXECUTIVE_PROMPT_SETS, getWeeklySetIndex } from '../constants/executivePrompts';
 import { getSessionGreeting } from '../constants/aiGreetings';
-import Svg, { Path, Rect } from 'react-native-svg';
 
 const TREE = require('../../assets/tree-transparent.png');
 
 /** Studio-style mic: rounded capsule with grille lines and a cradle stand. Solid while listening. */
-function MicGlyph({ size = 22, color, accent, active }: { size?: number; color: string; accent: string; active: boolean }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Rect
-        x={8.25}
-        y={2.75}
-        width={7.5}
-        height={12}
-        rx={3.75}
-        fill={active ? color : 'transparent'}
-        stroke={color}
-        strokeWidth={1.7}
-      />
-      <Path
-        d="M10.5 7.25h3M10.5 10.25h3"
-        stroke={active ? accent : color}
-        strokeWidth={1.5}
-        strokeLinecap="round"
-        opacity={active ? 0.9 : 0.55}
-      />
-      <Path d="M5.5 11.25a6.5 6.5 0 0 0 13 0" stroke={color} strokeWidth={1.7} strokeLinecap="round" />
-      <Path d="M12 17.75v3.5M9 21.25h6" stroke={color} strokeWidth={1.7} strokeLinecap="round" />
-    </Svg>
-  );
-}
-
 /* ------------------------------------------------------------------ */
 /* Palettes                                                            */
 /* ------------------------------------------------------------------ */
@@ -156,6 +140,18 @@ const makePalette = (dark: boolean) =>
       };
 
 const SET_KEY = 'regent_active_prompt_set_idx';
+/** How long a report waits before it is sent, so Undo can take it back. */
+const UNDO_MS = 5000;
+
+interface AnswerFeedbackState {
+  thumb?: 'up' | 'down';
+  /** The thumbs-down card is open under the answer. */
+  card?: boolean;
+  /** Thumbs-down feedback: waiting (Undo still works) or sent. */
+  sent?: 'pending' | 'done';
+  /** Flag report: waiting or sent. */
+  reported?: 'pending' | 'done';
+}
 const THINKING_STEPS = ['Reading your transactions', 'Checking budgets and goals', 'Writing your answer'];
 
 const sentenceCase = (s: string) => {
@@ -584,11 +580,17 @@ export const RegentChatScreen: React.FC = () => {
   const budgets = useBudgetStore((s) => s.budgets);
 
   const [input, setInput] = useState('');
+  // Busy (free AI limits) or paused by an admin: the input is replaced by one notice
+  const chatAi = useAiService('chat', isFocused);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-  // AI answers reported in this session, keyed by "timestamp|start of text"
-  const [reportedKeys, setReportedKeys] = useState<Set<string>>(() => new Set());
+  // Feedback on answers in this session, keyed by "timestamp|start of text":
+  // thumbs, whether the thumbs-down card is open, and whether a report is waiting or sent
+  const [answerFb, setAnswerFb] = useState<Record<string, AnswerFeedbackState>>({});
+  const [reportFor, setReportFor] = useState<{ key: string; answer: string; question: string; reason: ReasonId | null } | null>(null);
+  const [toastKey, setToastKey] = useState<string | null>(null);
+  const pendingSends = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const inputRef = useRef<TextInput>(null);
 
   /* Mic: on-device speech recognition only. Audio never leaves the phone, no cloud/AI fallback. */
@@ -715,8 +717,9 @@ export const RegentChatScreen: React.FC = () => {
 
   const send = async (text?: string) => {
     const query = (text ?? input).trim();
-    if (!query || isThinking) return;
+    if (!query || isThinking || !chatAi.live) return;
     cancelVoice();
+    const historyBefore = chatHistory;
 
     const isEditing = editingIndex !== null && editingIndex >= 0 && editingIndex < chatHistory.length;
     const targetEditIdx = isEditing ? editingIndex : null;
@@ -790,7 +793,8 @@ export const RegentChatScreen: React.FC = () => {
         })),
         recentTransactions: sanitizeTransactions(
           transactions.slice(0, 15).map((t) => ({
-            amount: Number(t.amount) || 0,
+            // A split bill: what the user actually spent (their share)
+            amount: t.type === 'credit' ? Number(t.amount) || 0 : spendAmount(t),
             category: t.category,
             merchant: t.merchant,
             timestamp: t.timestamp,
@@ -803,6 +807,12 @@ export const RegentChatScreen: React.FC = () => {
       const response = await askChatbot(query, queryHistory.slice(-8), context);
       addChatMessage({ role: 'assistant', content: response, timestamp: Date.now() });
     } catch (e) {
+      if (e instanceof AiUnavailableError) {
+        // Not sent: take the question back out of the chat and keep it for when Regent is back
+        setChatHistory(historyBefore);
+        setInput(query);
+        return;
+      }
       console.error(e);
       addChatMessage({
         role: 'assistant',
@@ -866,49 +876,101 @@ export const RegentChatScreen: React.FC = () => {
   };
 
   /**
-   * Google Play's AI content policy: people must be able to report an AI answer
-   * without leaving the app. Sends the answer and the question before it to the
-   * feedback inbox (shown in the admin Feedback tab under "ai_report").
+   * Google Play's AI content policy: people must be able to report an AI answer without
+   * leaving the app. Two ways: the flag (a sheet of reasons) and thumbs down (a card in the
+   * chat). Both go to the admin Feedback inbox under "ai_report". Nothing is sent for
+   * UNDO_MS, so Undo can take it back.
    */
-  const reportAnswer = (answer: string, question: string, key: string) => {
-    if (reportedKeys.has(key)) return;
+  const patchFb = (key: string, patch: Partial<AnswerFeedbackState>) =>
+    setAnswerFb((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
+
+  const sendLater = (id: string, input: ReportInput, onDone: () => void, onFail: (message: string) => void) => {
+    const t = setTimeout(async () => {
+      pendingSends.current.delete(id);
+      try {
+        await feedbackService.submit(buildReport(input));
+        onDone();
+      } catch (e: any) {
+        onFail(e?.message || 'Check your connection and try again.');
+      }
+    }, UNDO_MS);
+    pendingSends.current.set(id, t);
+  };
+
+  const cancelSend = (id: string) => {
+    const t = pendingSends.current.get(id);
+    if (t) clearTimeout(t);
+    pendingSends.current.delete(id);
+  };
+
+  const sendFailed = (message: string) =>
     showGlobalConfirm({
-      title: 'Report this answer?',
-      message:
-        'Tell us if this answer is offensive, harmful or wrong. We’ll send this answer and your question to the Regent team to review.',
-      confirmText: 'Report',
-      cancelText: 'Cancel',
-      icon: 'flag',
-      onConfirm: async () => {
-        try {
-          await feedbackService.submit({
-            kind: 'bug',
-            area: 'ai_report',
-            priority: 'high',
-            title: 'Reported Regent AI answer',
-            description:
-              `AI answer:\n${answer.slice(0, 2200)}` +
-              (question ? `\n\nUser question:\n${question.slice(0, 600)}` : ''),
-          });
-          setReportedKeys((prev) => new Set(prev).add(key));
-          showGlobalConfirm({
-            title: 'Thanks for reporting',
-            message: 'The Regent team will review this answer.',
-            confirmText: 'OK',
-            icon: 'check-circle',
-            onConfirm: () => {},
-          });
-        } catch (e: any) {
-          showGlobalConfirm({
-            title: 'Couldn’t send the report',
-            message: e?.message || 'Check your connection and try again.',
-            confirmText: 'OK',
-            icon: 'alert-triangle',
-            onConfirm: () => {},
-          });
-        }
-      },
+      title: 'Couldn’t send it',
+      message,
+      confirmText: 'OK',
+      icon: 'alert-triangle',
+      onConfirm: () => {},
     });
+
+  /* A · flag */
+  const submitReport = (reason: ReasonId, note: string) => {
+    if (!reportFor) return;
+    const { key, answer, question } = reportFor;
+    setReportFor(null);
+    patchFb(key, { reported: 'pending', thumb: undefined, card: false });
+    setToastKey(key);
+    sendLater(
+      `flag:${key}`,
+      { source: 'flag', reason, note, answer, question },
+      () => {
+        patchFb(key, { reported: 'done' });
+        setToastKey((k) => (k === key ? null : k));
+      },
+      (message) => {
+        patchFb(key, { reported: undefined });
+        setToastKey((k) => (k === key ? null : k));
+        sendFailed(message);
+      },
+    );
+  };
+
+  const undoReport = () => {
+    if (!toastKey) return;
+    cancelSend(`flag:${toastKey}`);
+    patchFb(toastKey, { reported: undefined });
+    setToastKey(null);
+  };
+
+  /* C · thumbs */
+  const thumbUp = (key: string) => {
+    const cur = answerFb[key];
+    if (cur?.sent) return;
+    patchFb(key, { thumb: cur?.thumb === 'up' ? undefined : 'up', card: false });
+  };
+
+  const thumbDown = (key: string) => {
+    const cur = answerFb[key];
+    if (cur?.sent) return;
+    if (cur?.thumb === 'down') patchFb(key, { thumb: undefined, card: false });
+    else patchFb(key, { thumb: 'down', card: true });
+  };
+
+  const submitThumbs = (key: string, answer: string, question: string, reason: ReasonId, note: string) => {
+    patchFb(key, { card: false, sent: 'pending' });
+    sendLater(
+      `thumbs:${key}`,
+      { source: 'thumbs', reason, note, answer, question },
+      () => patchFb(key, { sent: 'done' }),
+      (message) => {
+        patchFb(key, { sent: undefined, card: true });
+        sendFailed(message);
+      },
+    );
+  };
+
+  const undoThumbs = (key: string) => {
+    cancelSend(`thumbs:${key}`);
+    patchFb(key, { thumb: undefined, sent: undefined, card: false });
   };
 
   const flashVoiceNote = useCallback((msg: string) => {
@@ -1073,7 +1135,12 @@ export const RegentChatScreen: React.FC = () => {
               Regent
             </Text>
             <View style={styles.statusRow}>
-              <View style={styles.statusDot} />
+              <View
+                style={[
+                  styles.statusDot,
+                  !chatAi.live && { backgroundColor: chatAi.status.state === 'busy' ? '#D98A00' : P.idleFg },
+                ]}
+              />
               <Text style={styles.statusText}>Knows your accounts</Text>
             </View>
           </View>
@@ -1111,7 +1178,9 @@ export const RegentChatScreen: React.FC = () => {
             <View style={{ flex: 1, minHeight: 24 }} />
 
             <Animated.View entering={FadeInDown.delay(200).duration(450)} style={{ paddingBottom: 8 }}>
-              <SwipeDeck P={P} cards={cards} topic={topicLabel} onAsk={(q) => send(q)} onNextTopic={nextTopic} />
+              {chatAi.live ? (
+                <SwipeDeck P={P} cards={cards} topic={topicLabel} onAsk={(q) => send(q)} onNextTopic={nextTopic} />
+              ) : null}
             </Animated.View>
           </ScrollView>
         ) : (
@@ -1135,6 +1204,10 @@ export const RegentChatScreen: React.FC = () => {
                   : String(item.content || '');
               const timeStr = formatMessageTime(item.timestamp);
               const isBeingEdited = editingIndex === index;
+              // Feedback on this answer is keyed by its time and first words
+              const reportKey = `${item.timestamp ?? ''}|${textContent.slice(0, 40)}`;
+              const prevMsg = index > 0 ? chatHistory[index - 1] : null;
+              const question = prevMsg && prevMsg.role === 'user' && typeof prevMsg.content === 'string' ? prevMsg.content : '';
 
               if (isUser) {
                 return (
@@ -1223,25 +1296,61 @@ export const RegentChatScreen: React.FC = () => {
                         />
                       </Pressable>
                       {(() => {
-                        const reportKey = `${item.timestamp ?? ''}|${textContent.slice(0, 40)}`;
-                        const reported = reportedKeys.has(reportKey);
-                        const prev = index > 0 ? chatHistory[index - 1] : null;
-                        const question = prev && prev.role === 'user' && typeof prev.content === 'string' ? prev.content : '';
+                        const fb = answerFb[reportKey] || {};
+                        const reported = !!fb.reported;
                         return (
-                          <Pressable
-                            onPress={() => reportAnswer(textContent, question, reportKey)}
-                            disabled={reported}
-                            style={styles.iconActionBtn}
-                            hitSlop={8}
-                            accessibilityRole="button"
-                            accessibilityLabel={reported ? 'Answer reported' : 'Report answer'}
-                            accessibilityState={{ disabled: reported }}
-                          >
-                            <Feather name="flag" size={13} color={reported ? P.link : P.muted} />
-                          </Pressable>
+                          <>
+                            <Pressable
+                              onPress={() => thumbUp(reportKey)}
+                              disabled={!!fb.sent}
+                              style={[styles.iconActionBtn, fb.thumb === 'up' && styles.iconActionOn]}
+                              hitSlop={8}
+                              accessibilityRole="button"
+                              accessibilityLabel="Good answer"
+                              accessibilityState={{ selected: fb.thumb === 'up' }}
+                            >
+                              <Feather name="thumbs-up" size={13} color={fb.thumb === 'up' ? P.link : P.muted} />
+                            </Pressable>
+                            <Pressable
+                              onPress={() => thumbDown(reportKey)}
+                              disabled={!!fb.sent}
+                              style={[styles.iconActionBtn, fb.thumb === 'down' && styles.iconActionOn]}
+                              hitSlop={8}
+                              accessibilityRole="button"
+                              accessibilityLabel="Bad answer"
+                              accessibilityState={{ selected: fb.thumb === 'down' }}
+                            >
+                              <Feather name="thumbs-down" size={13} color={fb.thumb === 'down' ? P.link : P.muted} />
+                            </Pressable>
+                            <Pressable
+                              onPress={() => setReportFor({ key: reportKey, answer: textContent, question, reason: null })}
+                              disabled={reported}
+                              style={styles.iconActionBtn}
+                              hitSlop={8}
+                              accessibilityRole="button"
+                              accessibilityLabel={reported ? 'Answer reported' : 'Report answer'}
+                              accessibilityState={{ disabled: reported }}
+                            >
+                              <Feather name="flag" size={13} color={reported ? P.link : P.muted} />
+                            </Pressable>
+                            {reported ? <Text style={[styles.assistantTimeText, { color: P.link, fontWeight: '700' }]}>Reported</Text> : null}
+                          </>
                         );
                       })()}
                     </View>
+                    {answerFb[reportKey]?.card ? (
+                      <InlineFeedbackCard
+                        onClose={() => patchFb(reportKey, { thumb: undefined, card: false })}
+                        onSubmit={(reason, note) => submitThumbs(reportKey, textContent, question, reason, note)}
+                        onHarmful={() => {
+                          patchFb(reportKey, { thumb: undefined, card: false });
+                          setReportFor({ key: reportKey, answer: textContent, question, reason: 'harmful' });
+                        }}
+                      />
+                    ) : null}
+                    {answerFb[reportKey]?.sent ? (
+                      <FeedbackThanks onUndo={answerFb[reportKey]?.sent === 'pending' ? () => undoThumbs(reportKey) : undefined} />
+                    ) : null}
                   </View>
                 </Animated.View>
               );
@@ -1251,6 +1360,7 @@ export const RegentChatScreen: React.FC = () => {
                 {isThinking && <ThinkingIndicator P={P} />}
                 {!isThinking &&
                   lastIsAssistant &&
+                  chatAi.live &&
                   followUps.map((c: any, i: number) => (
                     <SuggestionBubble
                       key={c.query}
@@ -1267,6 +1377,22 @@ export const RegentChatScreen: React.FC = () => {
 
         {/* Composer */}
         <View style={[styles.composerWrap, { paddingBottom: bottomPad }]}>
+          {toastKey ? <ReportToast onUndo={undoReport} /> : null}
+          {!chatAi.live ? (
+            <>
+              <AiServiceNotice
+                service="chat"
+                status={chatAi.status}
+                variant="composer"
+                onRetry={chatAi.retry}
+                retrying={chatAi.retrying}
+              />
+              <Text style={styles.disclaimer} accessibilityLiveRegion="polite">
+                {input.trim() ? 'Your question is saved.' : 'Everything else works as usual.'}
+              </Text>
+            </>
+          ) : (
+          <>
           {editingIndex !== null && (
             <Animated.View entering={FadeInDown.duration(200)} style={styles.editingBanner}>
               <View style={styles.editingBannerLeft}>
@@ -1370,8 +1496,17 @@ export const RegentChatScreen: React.FC = () => {
               ? 'Saved chat. Numbers update when you continue.'
               : 'Regent can make mistakes. Check important numbers.'}
           </Text>
+          </>
+          )}
         </View>
       </KeyboardAvoidingView>
+
+      <ReportAnswerSheet
+        visible={!!reportFor}
+        initialReason={reportFor?.reason ?? null}
+        onClose={() => setReportFor(null)}
+        onSubmit={submitReport}
+      />
 
       <ChatHistoryDrawer
         visible={historyOpen}
@@ -1480,6 +1615,10 @@ const makeStyles = (P: Palette) =>
       padding: 3,
       alignItems: 'center',
       justifyContent: 'center',
+    },
+    iconActionOn: {
+      borderRadius: 10,
+      backgroundColor: P.dark ? 'rgba(184,243,107,0.14)' : '#E3F2E8',
     },
 
     assistantRow: { flexDirection: 'row', gap: 10, maxWidth: '92%' },

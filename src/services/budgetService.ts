@@ -11,7 +11,7 @@ import {
   differenceInDays,
   format,
 } from 'date-fns';
-import { BudgetCategory, BudgetPeriodType, BudgetCustomCategory, useBudgetStore } from '../store';
+import { BudgetCategory, BudgetPeriodType, BudgetCustomCategory, useAuthStore, useBudgetStore, useIncomeStore } from '../store';
 import { authService } from './authService';
 import { BACKEND_URL } from '../config/api';
 import { salaryCycleRange } from '../utils/payday';
@@ -19,10 +19,25 @@ import type { MoneyCycle } from '../utils/moneyCycle';
 import { planSalaryCycleRenewal } from '../utils/cycleBudgets';
 import { billAwarePacing } from '../utils/billPacing';
 import { attributedTime, billsDueBetween, detectRecurringBills, type BillDue, type RecurringBill } from '../utils/recurringBills';
-import { getCurrentCycle } from './moneyCycleService';
+import { getCurrentCycle, salaryCreditsFrom } from './moneyCycleService';
+import { useMoneyCycleStore } from '../store/moneyCycleStore';
+import { budgetLimit, fitBudgetsToPlan, planAmounts, plannedSalary } from '../features/salaryPlan/salaryPlanModel';
 
 /** One renewal at a time: Home and Budgets can both ask on the same render. */
 let renewingCycleBudgets = false;
+
+/** Fits a budget carried into a new cycle to the salary plan (see fitBudgetsToPlan). */
+function fitToSalaryPlan<T extends { category?: string | null; limitAmount?: number | null }>(overall: number, children: T[], cycleStart: number) {
+  const salaryPlan = useMoneyCycleStore.getState().salaryPlan;
+  const profileIncome = Number(useAuthStore.getState().user?.currentIncome) || 0;
+  const salary = plannedSalary(
+    { salary: profileIncome > 0 ? profileIncome : (salaryPlan?.salary ?? null) },
+    salaryCreditsFrom(useIncomeStore.getState().incomeRecords),
+    cycleStart,
+  );
+  const amounts = salary && salaryPlan?.active ? planAmounts(salaryPlan, salary.amount) : null;
+  return fitBudgetsToPlan(overall, children, budgetLimit(salaryPlan, amounts, salary?.amount), amounts, salaryPlan?.buckets);
+}
 
 /**
  * Top 30 Comprehensive Everyday Indian Spending Categories + Overall
@@ -373,8 +388,8 @@ export function getBudgetPeriodRange(
  * Transactions left out of budgets and Money in / out are decided by category only
  * (Self transfer, Borrow & Lend) or by the user's manual exclusion. See utils/budget.ts.
  */
-import { isExcludedFromBudget } from '../utils/budget';
-export { isExcludedFromBudget };
+import { isExcludedFromBudget, spendAmount } from '../utils/budget';
+export { isExcludedFromBudget, spendAmount };
 
 /**
  * Category alias dictionary to link various transaction spend tags/categories
@@ -541,7 +556,8 @@ export function calculateBudgetNetSpend(
 
       if (!isCategoryMatch) continue;
 
-      const amount = Math.abs(parseFloat(tx.amount || 0));
+      // Only the user's share of a split bill counts against a budget
+      const amount = spendAmount(tx);
       if (isNaN(amount) || amount === 0) continue;
 
       grossSpend += amount;
@@ -841,7 +857,7 @@ export function getBudgetDeepDive(
     if (tx.type !== 'debit') continue;
     const rawMerchant = (tx.merchant || tx.note || 'Other Merchant').trim();
     const cleanMerchant = rawMerchant.split(/[-–—/]/)[0].trim() || rawMerchant;
-    const amount = Math.abs(parseFloat(tx.amount || 0));
+    const amount = spendAmount(tx);
     const txTime = typeof tx.timestamp === 'number' ? tx.timestamp : new Date(tx.timestamp || tx.date).getTime();
 
     // Merchant summation
@@ -934,7 +950,7 @@ export function calculateFreeToSpend(
     const time = typeof tx.timestamp === 'number' ? tx.timestamp : new Date(tx.timestamp || tx.date).getTime();
     return time >= monthStart && time <= monthEnd && !isExcludedFromBudget(tx);
   });
-  const grossSpent = monthTxs.filter((t) => t.type === 'debit').reduce((sum, t) => sum + Math.abs(parseFloat(t.amount || 0)), 0);
+  const grossSpent = monthTxs.filter((t) => t.type === 'debit').reduce((sum, t) => sum + spendAmount(t), 0);
   const refunds = monthTxs.filter((t) => t.type === 'credit' && t.category !== 'salary').reduce((sum, t) => sum + Math.abs(parseFloat(t.amount || 0)), 0);
   const actualSpendSoFar = Math.max(0, grossSpent - refunds);
 
@@ -988,7 +1004,7 @@ export function getSuggestedBudgetAmount(
     return true;
   });
 
-  const totalSpent90d = qualifyingTxs.reduce((sum, tx) => sum + Math.abs(parseFloat(tx.amount || 0)), 0);
+  const totalSpent90d = qualifyingTxs.reduce((sum, tx) => sum + spendAmount(tx), 0);
   const dailyAverage = totalSpent90d > 0 ? totalSpent90d / 90 : 0;
 
   if (dailyAverage === 0) {
@@ -1252,11 +1268,14 @@ export const budgetService = {
         await this.updateBudget(u.id, { startDate: u.startDate, endDate: u.endDate });
       }
       if (plan.create) {
-        const { source, children } = plan.create;
+        const { source } = plan.create;
+        // The new cycle's budget must fit the salary plan, even if last cycle's didn't
+        const fitted = fitToSalaryPlan(Number(source.limitAmount) || 0, plan.create.children, cycle.start);
+        const children = fitted.children;
         const created = await this.createBudget({
           name: plan.create.name,
           category: 'all',
-          limitAmount: Number(source.limitAmount) || 0,
+          limitAmount: fitted.overall,
           period: plan.create.period,
           periodType: 'monthly',
           startDate: plan.create.startDate,

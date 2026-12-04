@@ -8,6 +8,7 @@ jest.mock('../notifications/notifications.service', () => ({
   NotificationsService: class {},
 }));
 
+import { ServiceUnavailableException } from '@nestjs/common';
 import { SyncService, DELTA_MAX_AGE_MS, DELTA_MAX_ROWS, DELTA_OVERLAP_MS } from './sync.service';
 
 const NOW = 1_800_000_000_000;
@@ -53,6 +54,7 @@ const makeService = (opts: { ready?: boolean; tx?: any[]; inc?: any[]; counts?: 
   any.bankProfileRepository = { find: jest.fn(async () => [{ id: 'bank1', accountType: 'Savings', currentBalance: 500 }]) };
   any.budgetExclusionRepository = { find: jest.fn(async () => [{ transactionId: 't_excluded' }]) };
   any.fieldCipherService = {
+    getKeySession: jest.fn(async () => ({})),
     readTransactionDualRun: jest.fn(async (_u: string, tx: any) => ({ amount: 42, merchant: `dec:${tx.id}` })),
     readIncomeDualRun: jest.fn(async () => ({ amount: 900, source: 'Salary' })),
   };
@@ -139,6 +141,48 @@ describe('GET /sync: full data or only what changed', () => {
 
     const broken = makeService({ dbNow: new Error('db down') });
     expect(await broken.service.syncForClient('u1', String(NOW - 1000))).toEqual({ transactions: [{ id: 'everything' }] });
+  });
+
+  it('a row that cannot be decrypted is left out and listed, never sent as an empty ₹0 row', async () => {
+    const env = Buffer.alloc(16); // key version 0 at bytes 4–7
+    const { service } = makeService({
+      tx: [
+        { id: 't_ok', isDeleted: false, encAmount: env },
+        { id: 't_bad', isDeleted: false, encAmount: env },
+      ],
+      inc: [{ id: 'inc_bad', isDeleted: false, encAmount: env }],
+    });
+    const cipher = (service as any).fieldCipherService;
+    cipher.readTransactionDualRun = jest.fn(async (_u: string, tx: any) => {
+      if (tx.id === 't_bad') throw new Error('tag mismatch');
+      return { amount: 42, merchant: 'ok' };
+    });
+    cipher.readIncomeDualRun = jest.fn(async () => {
+      throw new Error('tag mismatch');
+    });
+
+    const out: any = await service.syncDelta('u1', NOW - 60_000, NOW);
+    expect(out.manifest.transactions).toMatchObject({ count: 1, paise: '4200' });
+    expect(out.manifest.incomeRecords).toMatchObject({ count: 0, paise: '0' });
+    expect(out.transactions.map((t: any) => t.id)).toEqual(['t_ok']);
+    expect(out.unreadableTransactionIds).toEqual(['t_bad']);
+    expect(out.incomeRecords).toEqual([]);
+    expect(out.unreadableIncomeIds).toEqual(['inc_bad']);
+  });
+
+  it('a legacy row with no amount at all is left out, never sent as ₹0', async () => {
+    const { service } = makeService({ tx: [{ id: 't_blank', isDeleted: false, encAmount: null, amount: null }] });
+    const out: any = await service.syncDelta('u1', NOW - 60_000, NOW);
+    expect(out.transactions).toEqual([]);
+    expect(out.unreadableTransactionIds).toEqual(['t_blank']);
+  });
+
+  it("when the user's key can't be loaded (no master key), the reply is a 503 so the phone keeps its data", async () => {
+    const { service } = makeService({ tx: [{ id: 't1', isDeleted: false, encAmount: Buffer.alloc(16) }] });
+    (service as any).fieldCipherService.getKeySession = jest.fn(async () => {
+      throw new Error('This user key needs FIELD_MASTER_KEY, which is not set on the server.');
+    });
+    await expect(service.syncDelta('u1', NOW - 60_000, NOW)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
   it('if building the changed-only reply fails, the full data is sent instead', async () => {

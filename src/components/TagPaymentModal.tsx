@@ -25,14 +25,37 @@ import { CategoryIcon } from './CategoryIcon';
 import { DateTimePickerSheet } from './DateTimePickerSheet';
 import { tagLearningService } from '../services/tagLearningService';
 import { usePeerStore, useBudgetStore, budgetCustomCategoriesOf } from '../store';
+import { BankIcon } from './BankIcon';
+import { getBankCode } from '../constants/bankBrand';
+import { accountLabel, isCashAccount, type TransferAccount } from '../features/transfers/selfTransfer';
+
+/** What the sheet needs to offer "Moved to / Came from" when Self transfer is picked. */
+export interface TagTransferContext {
+  /** All the user's accounts; the entry's own account is left out of the choices. */
+  accounts: TransferAccount[];
+  ownAccountId: string | null;
+  /** Account already connected (a linked transfer being edited). */
+  initialOtherId?: string | null;
+  /** One line for a picked account: "Already saved in SBI…" / "₹5,000 will be added…". */
+  describe?: (otherId: string) => string;
+}
+
+export interface TagExtra {
+  /** Lent or Borrowed: the optional date it's expected back (YYYY-MM-DD) or null. */
+  dueDate?: string | null;
+  /** Self transfer: the other account (null = not connected). */
+  transferAccountId?: string | null;
+}
 
 interface TagPaymentModalProps {
   visible: boolean;
   onClose: () => void;
   selectedTag: string;
-  /** `extra.dueDate`: when tagged Lent or Borrowed, the optional date it's expected back (YYYY-MM-DD) or null. */
-  onSelectTag: (tag: string, updatePayeeRule?: boolean, extra?: { dueDate: string | null }) => void;
+  /** `extra.dueDate`: Lent or Borrowed due date. `extra.transferAccountId`: Self transfer's other account. */
+  onSelectTag: (tag: string, updatePayeeRule?: boolean, extra?: TagExtra) => void;
   merchantName?: string;
+  /** Offer the other account for a self transfer, so both sides get connected. */
+  transfer?: TagTransferContext;
   transactionType?: 'credit' | 'debit';
   isDark: boolean;
   colors: any;
@@ -65,6 +88,7 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
   transactionType = 'debit',
   isDark,
   colors,
+  transfer,
 }) => {
   const insets = useSafeAreaInsets();
 
@@ -78,6 +102,9 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
   // Optional: when a new loan (Lent or Borrowed) is expected back.
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [duePickerOpen, setDuePickerOpen] = useState(false);
+  // Self transfer: the other account
+  const [transferTo, setTransferTo] = useState<string | null>(null);
+  const [transferOpen, setTransferOpen] = useState(false);
 
   // Categories made in Budgets. Tagging with one (its id, e.g. custom_haircut_…) is what makes
   // that budget count the payment.
@@ -112,7 +139,10 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
       setErrorText('');
       setRememberForPayee(false);
       setDueDate(null);
+      setTransferTo(transfer?.initialOtherId ?? null);
+      setTransferOpen(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, selectedTag]);
 
   const sheetBg = isDark ? colors.background : '#F3F6F4';
@@ -169,9 +199,21 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
       usePeerStore.getState().findOrCreateContact(merchantName);
     }
     const due = isNewLoanTag && dueDate ? toDateString(dueDate) : null;
-    onSelectTag(current, merchantName ? rememberForPayee : undefined, isNewLoanTag ? { dueDate: due } : undefined);
+    const extra: TagExtra | undefined = isNewLoanTag
+      ? { dueDate: due }
+      : isSelfTransfer && transfer
+        ? { transferAccountId: transferTo }
+        : undefined;
+    onSelectTag(current, merchantName ? rememberForPayee : undefined, extra);
     onClose();
   };
+
+  const isSelfTransfer = current === 'self_transfer';
+  const transferChoices = (transfer?.accounts || []).filter((a) => a.id !== transfer?.ownAccountId);
+  const showTransfer = isSelfTransfer && !!transfer && transferChoices.length > 0;
+  const pickedAccount = transferChoices.find((a) => a.id === transferTo) || null;
+  // A self transfer needs its other account before it can be tagged
+  const needsAccount = showTransfer && !pickedAccount;
 
   const renderTile = (value: string, label: string) => {
     const selected = isSelected(value);
@@ -469,12 +511,86 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
               { borderTopColor: line, paddingBottom: Math.max(insets.bottom, 12) + 4 },
             ]}
           >
+            {/* Self transfer: which of your accounts, so both sides get connected */}
+            {showTransfer ? (
+              <View style={styles.transferBox}>
+                <Text style={[styles.transferTitle, { color: muted }]}>
+                  {transactionType === 'credit' ? 'Came from' : 'Moved to'}
+                </Text>
+                <Pressable
+                  onPress={() => setTransferOpen((v) => !v)}
+                  style={[styles.transferField, { backgroundColor: cardBg, borderColor: transferOpen ? (isDark ? LIME : FOREST) : line }]}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: transferOpen }}
+                  accessibilityLabel={`${transactionType === 'credit' ? 'Came from' : 'Moved to'}: ${pickedAccount ? accountLabel(pickedAccount) : 'select an account'}`}
+                >
+                  {pickedAccount ? (
+                    <BankIcon code={isCashAccount(pickedAccount) ? 'CASH' : getBankCode(pickedAccount.bankName)} name={pickedAccount.bankName} size={28} />
+                  ) : (
+                    <View style={[styles.transferEmpty, { borderColor: isDark ? 'rgba(255,255,255,0.3)' : '#9DB2A7' }]}>
+                      <Feather name="credit-card" size={13} color={muted} />
+                    </View>
+                  )}
+                  <Text style={[styles.transferFieldText, { color: pickedAccount ? ink : muted }]} numberOfLines={1}>
+                    {pickedAccount ? accountLabel(pickedAccount) : 'Select an account'}
+                  </Text>
+                  <Feather name={transferOpen ? 'chevron-up' : 'chevron-down'} size={18} color={muted} />
+                </Pressable>
+
+                {transferOpen ? (
+                  <View style={[styles.transferList, { backgroundColor: cardBg, borderColor: line }]}>
+                    <ScrollView style={{ maxHeight: 196 }} nestedScrollEnabled>
+                      {transferChoices.map((a, i) => {
+                        const on = transferTo === a.id;
+                        const cash = isCashAccount(a);
+                        return (
+                          <Pressable
+                            key={a.id}
+                            onPress={() => {
+                              setTransferTo(a.id);
+                              setTransferOpen(false);
+                            }}
+                            style={({ pressed }) => [
+                              styles.transferOption,
+                              i < transferChoices.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line },
+                              pressed && { opacity: 0.6 },
+                            ]}
+                            accessibilityRole="radio"
+                            accessibilityState={{ selected: on }}
+                          >
+                            <BankIcon code={cash ? 'CASH' : getBankCode(a.bankName)} name={a.bankName} size={28} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={[styles.transferOptionName, { color: ink }]} numberOfLines={1}>{cash ? 'Cash' : a.bankName}</Text>
+                              <Text style={[styles.transferOptionSub, { color: muted }]} numberOfLines={1}>
+                                {cash ? 'Cash in hand' : `${a.accountType || 'Savings'} ending ${a.accountNumberSuffix || ''}`}
+                              </Text>
+                            </View>
+                            {on ? <Feather name="check" size={18} color={isDark ? LIME : FOREST} /> : null}
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                ) : (
+                  <Text style={[styles.transferNote, { color: transferTo ? (isDark ? LIME : '#0B6B3A') : muted }]} numberOfLines={2}>
+                    {transferTo
+                      ? transfer?.describe?.(transferTo) || 'Both sides will be connected.'
+                      : 'Select the account to connect both sides.'}
+                  </Text>
+                )}
+              </View>
+            ) : null}
             <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: isDark ? LIME : FOREST }]}
+              style={[
+                styles.primaryBtn,
+                { backgroundColor: needsAccount ? (isDark ? 'rgba(255,255,255,0.12)' : '#C9D4CE') : isDark ? LIME : FOREST },
+              ]}
               onPress={handleConfirm}
+              disabled={needsAccount}
               activeOpacity={0.85}
+              accessibilityState={{ disabled: needsAccount }}
             >
-              <Text style={[styles.primaryBtnText, { color: isDark ? FOREST : LIME }]}>
+              <Text style={[styles.primaryBtnText, { color: needsAccount ? (isDark ? 'rgba(255,255,255,0.45)' : '#7B9488') : isDark ? FOREST : LIME }]}>
                 Tag as {currentCat.label}
               </Text>
             </TouchableOpacity>
@@ -676,6 +792,16 @@ const styles = StyleSheet.create({
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
+  transferBox: { marginBottom: 12 },
+  transferTitle: { fontSize: 13, fontWeight: '700', marginBottom: 8 },
+  transferField: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 52, borderRadius: 16, borderWidth: 1, paddingHorizontal: 12 },
+  transferEmpty: { width: 28, height: 28, borderRadius: 14, borderWidth: 1.5, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
+  transferFieldText: { flex: 1, fontSize: 15, fontWeight: '600' },
+  transferList: { marginTop: 6, borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
+  transferOption: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 10 },
+  transferOptionName: { fontSize: 14, fontWeight: '600' },
+  transferOptionSub: { fontSize: 12, marginTop: 1 },
+  transferNote: { fontSize: 12, fontWeight: '600', marginTop: 8 },
   primaryBtn: {
     height: 54,
     borderRadius: 27,

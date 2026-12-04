@@ -254,10 +254,45 @@ export function looksLikePerson(merchant?: string | null): boolean {
   return words.length <= 3 && words.every((w) => /^[a-z]+$/.test(w)) && SURNAMES.includes(words[words.length - 1]);
 }
 
+/** The user's own money coming back to the account: not income. */
+const OWN_MONEY_IN_PHRASES = [
+  'cash deposit', 'deposited in cash', 'deposited by cash', 'cash dep', 'by cash',
+  'fd matur', 'fixed deposit matur', 'rd matur', 'recurring deposit matur', 'matured', 'maturity proceeds',
+  'fd closure', 'premature closure',
+];
+
+/** A bank debit that pays a credit card bill: "towards HDFC Bank Credit Card XX4321 payment". */
+const CARD_BILL_BODY = [
+  /\btowards (?:[a-z0-9]+ ){0,4}credit card\b/,
+  /\bcredit card (?:(?:ending|no) )?(?:x*\d+ )?(?:bill )?payment\b/,
+];
+
+/** "from A/c XX5039 (self)": the bank's own mark for a transfer between the user's accounts. */
+const SELF_MARK = /\(\s*self\s*\)/i;
+
+/**
+ * The tag for a message kind the SMS parser decided (see SmsKind in smsParser.ts). Kinds that
+ * aren't listed (plain account debits/credits, card spends) are tagged from the merchant.
+ */
+export const KIND_TAGS: Record<string, string> = {
+  cash_withdrawal: 'cash_withdrawals',
+  card_bill_payment: 'card_bill',
+  self_transfer: 'self_transfer',
+  cash_deposit: 'self_transfer',
+  investment_return: 'self_transfer',
+  emi_debit: 'emi_loans',
+  loan_disbursal: 'emi_loans',
+  bank_charge: 'financial_services',
+  refund: 'cashback',
+  card_refund: 'cashback',
+  salary: 'salary',
+};
+
 /** Tag for money coming in. */
 export function creditTag(merchant?: string | null, body?: string | null, isSalary = false): string {
   const text = `${norm(merchant)} ${norm(body)}`.trim();
   if (isSalary || hasAny(text, ['salary', 'payroll', 'stipend', 'wages'])) return 'salary';
+  if (hasAny(text, OWN_MONEY_IN_PHRASES)) return 'self_transfer';
   if (hasAny(text, ['refund', 'reversal', 'reversed', 'cashback', 'reward', 'rewards'])) return 'cashback';
   if (hasAny(text, ['interest', 'int pd', 'sb int'])) return 'interest';
   return 'money_received';
@@ -266,18 +301,25 @@ export function creditTag(merchant?: string | null, body?: string | null, isSala
 /**
  * Tag for a transaction from its merchant (and the SMS text when there is one).
  * Returns 'miscellaneous' when nothing fits. The user's own "Always tag" rules are checked
- * by the caller before this.
+ * by the caller before this. `kind`, when the SMS parser gave one, decides first: the phone
+ * sends it in place of the SMS text, so it is the only wording the server sees.
  */
 export function predictTag(
   merchant?: string | null,
   body?: string | null,
   type: 'debit' | 'credit' = 'debit',
   isSalary = false,
+  kind?: string | null,
 ): string {
+  const fromKind = kind ? KIND_TAGS[kind] : undefined;
+  if (fromKind) return fromKind;
   const m = norm(merchant);
   const b = norm(body);
-  if (hasAny(m, SELF_TRANSFER_PHRASES) || hasAny(b, SELF_TRANSFER_PHRASES)) return 'self_transfer';
+  if (hasAny(m, SELF_TRANSFER_PHRASES) || hasAny(b, SELF_TRANSFER_PHRASES) || SELF_MARK.test(body || '')) {
+    return 'self_transfer';
+  }
   if (type === 'credit') return creditTag(merchant, body, isSalary);
+  if (CARD_BILL_BODY.some((rx) => rx.test(b))) return 'card_bill';
 
   for (const rule of TAG_RULES) {
     if (hasAny(m, rule.merchant, true)) return rule.tag;

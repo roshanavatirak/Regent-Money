@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { isPrimaryMarkedDown, resolveFallbackUrl } from './backendFailover';
 
 const PRODUCTION_RENDER_URL = 'https://regent-money.onrender.com';
 
@@ -7,7 +8,7 @@ const PRODUCTION_RENDER_URL = 'https://regent-money.onrender.com';
  * - Production Release APK (!__DEV__): Always connects to Render (https://regent-money.onrender.com)
  * - Local Development (__DEV__): Connects to your local backend (localhost / 10.0.2.2)
  */
-export const getBackendUrl = (): string => {
+export const getPrimaryBackendUrl = (): string => {
   const envUrl = process.env.EXPO_PUBLIC_BACKEND_URL?.trim();
 
   // In Production Release APK: Always use Render URL
@@ -53,6 +54,27 @@ export const getBackendUrl = (): string => {
 
   // On native release build fallback to live Render backend
   return PRODUCTION_RENDER_URL;
+};
+
+/** Backup server from EXPO_PUBLIC_BACKEND_FALLBACK_URL, or null when failover isn't set up. */
+export const getFallbackBackendUrl = (): string | null =>
+  resolveFallbackUrl(getPrimaryBackendUrl(), process.env.EXPO_PUBLIC_BACKEND_FALLBACK_URL);
+
+/**
+ * The backend to use right now: the main server, or the backup while the main one is down
+ * (see backendFailover.ts). Requests that still target the main server are switched by the
+ * global fetch wrapper, so code that saved this URL once at startup is covered too.
+ */
+export const getBackendUrl = (): string => {
+  const fallback = getFallbackBackendUrl();
+  if (fallback && isPrimaryMarkedDown()) return fallback;
+  return getPrimaryBackendUrl();
+};
+
+/** Every backend server this build may talk to (main first, then backup). */
+export const getAllBackendUrls = (): string[] => {
+  const fallback = getFallbackBackendUrl();
+  return fallback ? [getPrimaryBackendUrl(), fallback] : [getPrimaryBackendUrl()];
 };
 
 export const BACKEND_URL = {

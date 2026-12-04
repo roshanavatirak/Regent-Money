@@ -40,6 +40,7 @@ export const AdminSettingsTab: React.FC = () => {
   const navigation = useNavigation<any>();
   const openEmailPage = () => navigation.navigate('AdminEmailConfig');
   const openHomeCards = () => navigation.navigate('AdminHomeCards');
+  const openAiServices = () => navigation.navigate('AdminAiServices');
   const user = useAuthStore((s) => s.user);
   const { biometricsEnabled, setBiometricsEnabled, autoLockTimeout, setAutoLockTimeout } = useSecurityStore();
 
@@ -229,6 +230,21 @@ export const AdminSettingsTab: React.FC = () => {
             <View style={{ flex: 1 }}>
               <Text style={titleText}>Home cards</Text>
               <Text style={subText}>Cards in the user Home carousel</Text>
+            </View>
+            <Feather name="chevron-right" size={18} color={p.muted} />
+          </TouchableOpacity>
+        </View>
+
+        {/* AI */}
+        <SectionLabel>AI</SectionLabel>
+        <View style={[styles.group, { backgroundColor: p.card, borderColor: p.line }]}>
+          <TouchableOpacity style={styles.row} onPress={openAiServices} activeOpacity={0.7}>
+            <IconTile tint={p.tint.amber}>
+              <Feather name="zap" size={18} color={p.tint.amber.fg} />
+            </IconTile>
+            <View style={{ flex: 1 }}>
+              <Text style={titleText}>AI services</Text>
+              <Text style={subText}>Turn chat, scans and voice on or off</Text>
             </View>
             <Feather name="chevron-right" size={18} color={p.muted} />
           </TouchableOpacity>

@@ -1,3 +1,5 @@
+import { aiStatus } from './aiStatusService';
+
 export class UploadError extends Error {
   constructor(message: string, public status?: number, public body?: any) {
     super(message);
@@ -68,7 +70,10 @@ export async function uploadFile({
       signal: controller.signal,
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new UploadError(extractMessage(json, res.status), res.status, json);
+    if (!res.ok) {
+      if (res.status === 503) aiStatus.report(json);
+      throw new UploadError(extractMessage(json, res.status), res.status, json);
+    }
     return json;
   } catch (e: any) {
     if (e instanceof UploadError) throw e;

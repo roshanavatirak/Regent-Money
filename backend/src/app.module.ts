@@ -5,6 +5,7 @@ import { ThrottlerBehindProxyGuard } from './auth/throttler-behind-proxy.guard';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ScheduleModule } from '@nestjs/schedule';
+import { scheduledJobsEnabled } from './scheduled-jobs';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -41,8 +42,10 @@ import { EmailRecipient } from './mail/entities/email-recipient.entity';
 import { EmailUnsubscribe } from './mail/entities/email-unsubscribe.entity';
 import { MailModule } from './mail/mail.module';
 import { HomeCardsModule } from './home-cards/home-cards.module';
+import { OnboardingTourModule } from './onboarding-tour/tour.module';
 import { AttributionModule } from './attribution/attribution.module';
 import * as dns from 'dns';
+import { BACKEND_ENV_FILE, validateEnv } from './config/env.validation';
 
 // Helper to resolve host to IPv4 address programmatically
 const resolveHostToIPv4 = async (host: string): Promise<string> => {
@@ -60,10 +63,13 @@ const resolveHostToIPv4 = async (host: string): Promise<string> => {
 
 @Module({
   imports: [
-    // Load .env globally and allow system environment variables (Render/Docker)
+    // Load the backend's .env (by path, so the start folder doesn't matter) plus system
+    // environment variables (Render/Docker), and refuse to boot if a required setting is missing
     ConfigModule.forRoot({
       isGlobal: true,
       ignoreEnvVars: false,
+      envFilePath: BACKEND_ENV_FILE,
+      validate: validateEnv,
     }),
 
     // Configure TypeORM with Supabase PostgreSQL (forced IPv4 resolution)
@@ -162,8 +168,11 @@ const resolveHostToIPv4 = async (host: string): Promise<string> => {
     ChatHistoryModule,
     PeerLedgerModule,
     HomeCardsModule,
+    OnboardingTourModule,
     AttributionModule,
-    ScheduleModule.forRoot(),
+    // ConfigModule.forRoot above has already loaded .env, so SCHEDULED_JOBS is readable here.
+    // Without ScheduleModule, @Cron methods are never started (see scheduled-jobs.ts).
+    ...(scheduledJobsEnabled() ? [ScheduleModule.forRoot()] : []),
     ThrottlerModule.forRoot([
       {
         ttl: 60000,

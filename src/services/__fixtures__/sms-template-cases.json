@@ -1,0 +1,42 @@
+[
+  {
+    "sender": "AX-SLICEIT-S",
+    "body": "Repayment of Rs.270.4 received for the slice credit card. The amount has been credited to your card account - slice",
+    "key": "tpl_282c611e"
+  },
+  {
+    "sender": "VM-KOTAKB",
+    "body": "Rs 500.00 credited to a/c XX1234 on 03-Dec-25 from rohit@okaxis. UPI Ref 123456789012",
+    "key": "tpl_a3f67a82"
+  },
+  {
+    "sender": "AD-HDFCBK",
+    "body": "Update! INR 1,250.00 deposited in HDFC Bank A/c XX5678 on 04-DEC-25 for NEFT Cr-ICIC0000123-ACME PVT LTD. Avl bal INR 45,210.50. Cheque deposits in A/C are subject to clearing",
+    "key": "tpl_428b017a"
+  },
+  {
+    "sender": "JM-SBIINB-S",
+    "body": "Dear Customer, your A/c X4321 is debited by Rs.99 on 01Dec25 transfer to Netflix. Ref No 512345678. If not you, call 1800 1234. -SBI",
+    "key": "tpl_fdc33bff"
+  },
+  {
+    "sender": "BP-ICICIT",
+    "body": "ICICI Bank Acct XX111 credited with Rs 15,000.00 on 30-Nov-25; SALARY. Info: https://icici.co/x1 Avl Bal Rs 1,20,000.00",
+    "key": "tpl_6bb9cf4f"
+  },
+  {
+    "sender": "VK-BAJAJF",
+    "body": "We have received your payment of Rs 4,021 towards loan 4021XXXX. Thank you - Bajaj Finance",
+    "key": "tpl_c0061c56"
+  },
+  {
+    "sender": "",
+    "body": "",
+    "key": "tpl_f90c4a3b"
+  },
+  {
+    "sender": "AX-KOTAKB",
+    "body": "Sent Rs.250.00 from Kotak Bank AC X1234 to merchant.pay@ybl on 02-12-25.UPI Ref 533612345678. Not you? https://kotak.com/KBANKT/Fraud",
+    "key": "tpl_e07b626a"
+  }
+]

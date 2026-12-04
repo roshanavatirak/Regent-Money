@@ -10,10 +10,12 @@
 
 import { create } from 'zustand';
 import { mmkvStorage } from '../db/mmkv';
+import type { SalaryPlan } from '../features/salaryPlan/salaryPlanModel';
 
 const MARKS_KEY = 'money_cycle_salary_marks';
 const YEARLY_KEY = 'money_cycle_yearly_costs';
 const UPDATED_KEY = 'money_cycle_updated_at';
+const PLAN_KEY = 'money_cycle_salary_plan';
 const MAX_MARKS = 36;
 
 export interface YearlyCost {
@@ -30,6 +32,8 @@ export interface YearlyCost {
 export interface MoneyCycleData {
   yearlyCosts: YearlyCost[];
   salaryMarks: number[];
+  /** Salary plan (needs / wants / savings); null until the user sets one up or dismisses it. */
+  salaryPlan?: SalaryPlan | null;
   updatedAt: number;
 }
 
@@ -54,6 +58,8 @@ function persist(data: MoneyCycleData) {
     mmkvStorage.setObject(MARKS_KEY, data.salaryMarks);
     mmkvStorage.setObject(YEARLY_KEY, data.yearlyCosts);
     mmkvStorage.setString(UPDATED_KEY, String(data.updatedAt));
+    if (data.salaryPlan) mmkvStorage.setObject(PLAN_KEY, data.salaryPlan);
+    else mmkvStorage.delete(PLAN_KEY);
   } catch {
     // Storage unavailable: the state still works for this session.
   }
@@ -64,8 +70,12 @@ interface MoneyCycleStoreState extends MoneyCycleData {
   undoSalaryMark: (at: number) => void;
   saveYearlyCost: (cost: YearlyCost) => void;
   removeYearlyCost: (id: string) => void;
+  /** Save the salary plan (also synced to the server with the rest of this data). */
+  saveSalaryPlan: (plan: SalaryPlan | null) => void;
   /** Take the server's copy when it is newer than this phone's. */
   hydrate: (data: MoneyCycleData | null | undefined) => void;
+  /** Forget everything on sign-out; the next account loads its own copy from its profile. */
+  reset: () => void;
 }
 
 export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
@@ -76,6 +86,7 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
       const next: MoneyCycleData = {
         yearlyCosts: patch.yearlyCosts ?? s.yearlyCosts,
         salaryMarks: patch.salaryMarks ?? s.salaryMarks,
+        salaryPlan: patch.salaryPlan !== undefined ? patch.salaryPlan : (s.salaryPlan ?? null),
         updatedAt: Date.now(),
       };
       persist(next);
@@ -85,6 +96,7 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
   return {
     salaryMarks: load<number[]>(MARKS_KEY, []),
     yearlyCosts: load<YearlyCost[]>(YEARLY_KEY, []),
+    salaryPlan: load<SalaryPlan | null>(PLAN_KEY, null),
     updatedAt: loadNumber(UPDATED_KEY),
     markSalaryReceived: (at = Date.now()) =>
       change((s) => {
@@ -96,16 +108,28 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
     undoSalaryMark: (at) => change((s) => ({ salaryMarks: s.salaryMarks.filter((m) => m !== at) })),
     saveYearlyCost: (cost) => change((s) => ({ yearlyCosts: [...s.yearlyCosts.filter((c) => c.id !== cost.id), cost] })),
     removeYearlyCost: (id) => change((s) => ({ yearlyCosts: s.yearlyCosts.filter((c) => c.id !== id) })),
+    saveSalaryPlan: (plan) => change(() => ({ salaryPlan: plan })),
     hydrate: (data) =>
       set((s) => {
         if (!data || !(data.updatedAt > s.updatedAt)) return s;
         const next: MoneyCycleData = {
           yearlyCosts: Array.isArray(data.yearlyCosts) ? data.yearlyCosts : [],
           salaryMarks: Array.isArray(data.salaryMarks) ? data.salaryMarks : [],
+          // An older app version's copy has no plan field: keep this phone's plan then
+          salaryPlan: data.salaryPlan !== undefined ? data.salaryPlan : (s.salaryPlan ?? null),
           updatedAt: data.updatedAt,
         };
         persist(next);
         return next;
+      }),
+    reset: () =>
+      set(() => {
+        try {
+          for (const k of [MARKS_KEY, YEARLY_KEY, UPDATED_KEY, PLAN_KEY]) mmkvStorage.delete(k);
+        } catch {
+          // Storage unavailable: memory is still cleared
+        }
+        return { yearlyCosts: [], salaryMarks: [], salaryPlan: null, updatedAt: 0 };
       }),
   };
 });

@@ -303,10 +303,11 @@ class TagLearningService {
     merchant: string,
     body?: string,
     type: 'debit' | 'credit' = 'debit',
-    isSalary: boolean = false
+    isSalary: boolean = false,
+    kind?: string
   ): string {
     this.ensureInitialized();
-    return predictTagForTransaction(merchant, body, type, this.learnedMap!, isSalary);
+    return predictTagForTransaction(merchant, body, type, this.learnedMap!, isSalary, kind);
   }
 }
 

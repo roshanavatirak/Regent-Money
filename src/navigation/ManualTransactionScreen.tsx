@@ -42,6 +42,10 @@ import { VoiceMicButton } from '../features/voice/VoiceMicButton';
 import { openVoiceEntry } from '../features/voice/openVoiceEntry';
 import { useVoiceDiscovery } from '../features/voice/voiceDiscovery';
 import { format, isSameDay } from 'date-fns';
+import { newTransferGroupId } from '../features/transfers/selfTransfer';
+import { SplitBillSheet, type SplitShare } from '../features/split/SplitBillSheet';
+import { myShareRupees } from '../features/split/splitModel';
+import { connectOtherSide, previewOtherSide } from '../features/transfers/linkSelfTransfer';
 
 const BACKEND_URL = getBackendUrl();
 
@@ -110,6 +114,12 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   const [category, setCategory] = useState(initialType === 'credit' ? 'salary' : 'food');
   // Optional return date picked when tagging Lent or Borrowed.
   const [loanDue, setLoanDue] = useState<string | null | undefined>(undefined);
+  // Self transfer: the other account, so both sides get connected
+  const [transferTo, setTransferTo] = useState<string | null>(null);
+  // Split bill: friends' shares, saved to Borrow & Lend once the payment is added
+  const [splitShares, setSplitShares] = useState<SplitShare[]>([]);
+  const [splitOpen, setSplitOpen] = useState(false);
+  const peerContacts = usePeerStore((s) => s.contacts);
   const [note, setNote] = useState('');
   const [when, setWhen] = useState<When>('today');
   const [customDate, setCustomDate] = useState<Date>(new Date());
@@ -199,6 +209,9 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   const overdraw = type === 'debit' && parsedAmount > 0 && newBal < 0;
 
   const isOut = type === 'debit';
+  // Split bill: a spend (not a loan, repayment or transfer) can be shared with friends
+  const canSplit = isOut && !category.startsWith('peer_') && getCategory(category).id !== 'self_transfer';
+  const splitNames = splitShares.map((x) => peerContacts.find((c) => c.id === x.contactId)?.displayName || 'Friend').join(', ');
   const amountColor = isOut ? (isDark ? '#FFA8A8' : '#B42318') : isDark ? LIME : '#0B6B3A';
   const ink = colors.text;
   const muted = colors.textSecondary;
@@ -252,6 +265,9 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
         const isPeer = category.startsWith('peer_');
         const defaultLabel = isPeer ? 'Friend' : getCategory(category).label;
         const label = note.trim() || defaultLabel;
+        const transferOther =
+          category === 'self_transfer' && transferTo ? bankProfiles.find((b) => b.id === transferTo && b.id !== bank.id) : undefined;
+        const transferGroupId = transferOther ? newTransferGroupId() : undefined;
 
         // 1. Enqueue to persistent outbox first (guarantees offline survival)
         outbox.enqueue({
@@ -267,6 +283,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
             timestamp,
             bankProfileId: bank.id,
             status: 'cleared',
+            ...(transferGroupId ? { transferGroupId } : {}),
             updatedAt: Date.now(),
           },
         });
@@ -285,6 +302,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
           bankProfileId: bank.id,
           type,
           status: 'cleared',
+          ...(transferGroupId ? { transferGroupId } : {}),
           updatedAt: Date.now(),
         };
 
@@ -305,6 +323,23 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
           label,
           loanDue !== undefined ? { dueDate: loanDue } : undefined,
         );
+        if (canSplit && splitShares.length) {
+          usePeerStore.getState().splitBill(entityId, dateStr, `Split · ${label}`, splitShares);
+        }
+
+        // Self transfer: link or add the other side in the account picked on the tag sheet
+        if (transferOther && transferGroupId) {
+          connectOtherSide({
+            userId: user.id,
+            groupId: transferGroupId,
+            direction: type === 'debit' ? 'out' : 'in',
+            sourceId: entityId,
+            amount: parsedAmount,
+            timestamp,
+            own: bank,
+            other: transferOther,
+          });
+        }
 
         // 3. Background flush attempt (fire-and-forget; retries automatically if offline)
         syncService.flushOutbox().catch(() => {});
@@ -382,6 +417,9 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
           note.trim() || defaultLabel,
           loanDue !== undefined ? { dueDate: loanDue } : undefined
         );
+        if (canSplit && splitShares.length) {
+          usePeerStore.getState().splitBill(result.record.id, dateStr, `Split · ${note.trim() || getCategory(category).label}`, splitShares);
+        }
       }
 
       const payload = { type, amount: parsedAmount, updatedBalance, record: result.record };
@@ -537,7 +575,11 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
               return (
                 <Pressable
                   key={id}
-                  onPress={() => setCategory(id)}
+                  onPress={() => {
+                    setCategory(id);
+                    // Self transfer: open the sheet so the other account can be picked
+                    if (id === 'self_transfer') setTagSheet(true);
+                  }}
                   style={styles.catItem}
                   accessibilityRole="radio"
                   accessibilityState={{ selected }}
@@ -571,6 +613,24 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
               accessibilityLabel="Note"
             />
           </View>
+
+          {/* Split this bill (a spend only): only the user's share counts as spending */}
+          {canSplit ? (
+            <Pressable
+              onPress={() => (parsedAmount > 0 ? setSplitOpen(true) : setErrorText('Enter the amount first.'))}
+              style={({ pressed }) => [styles.noteBox, { backgroundColor: surface, borderColor: line, marginTop: 10 }, pressed && { opacity: 0.8 }]}
+              accessibilityRole="button"
+              accessibilityLabel={splitShares.length ? `Split with ${splitNames}. Change` : 'Split this bill'}
+            >
+              <Feather name="users" size={16} color={splitShares.length ? (isDark ? LIME : FOREST) : muted} />
+              <Text style={[styles.noteInput, { color: splitShares.length ? ink : muted }]} numberOfLines={1}>
+                {splitShares.length
+                  ? `Split with ${splitNames} · your share ${inr(myShareRupees(parsedAmount, splitShares.reduce((n, x) => n + x.amount, 0)))}`
+                  : 'Split this bill'}
+              </Text>
+              <Feather name="chevron-right" size={16} color={muted} />
+            </Pressable>
+          ) : null}
 
           {/* When */}
           <View style={styles.whenRow}>
@@ -745,6 +805,24 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
         }}
       />
 
+      {splitOpen ? (
+        <SplitBillSheet
+          visible
+          amount={parsedAmount}
+          categoryLabel={getCategory(category).label}
+          initial={splitShares}
+          onClose={() => setSplitOpen(false)}
+          onRemove={splitShares.length ? () => {
+            setSplitShares([]);
+            setSplitOpen(false);
+          } : undefined}
+          onSave={(shares) => {
+            setSplitShares(shares);
+            setSplitOpen(false);
+          }}
+        />
+      ) : null}
+
       {/* Full category picker */}
       <TagPaymentModal
         visible={tagSheet}
@@ -753,11 +831,23 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
         onSelectTag={(tag, _rule, extra) => {
           setCategory(tag);
           setLoanDue(extra ? extra.dueDate : undefined);
+          setTransferTo(tag === 'self_transfer' ? extra?.transferAccountId ?? null : null);
         }}
         transactionType={type}
         merchantName={note.trim() || undefined}
         isDark={isDark}
         colors={colors}
+        transfer={{
+          accounts: bankProfiles,
+          ownAccountId: bank.id,
+          initialOtherId: transferTo,
+          describe: (otherId) => {
+            const other = bankProfiles.find((b) => b.id === otherId);
+            if (!other) return '';
+            const at = when === 'custom' ? customDate.getTime() : when === 'yesterday' ? Date.now() - 86_400_000 : Date.now();
+            return previewOtherSide(type === 'debit' ? 'out' : 'in', other, parsedAmount, at);
+          },
+        }}
       />
     </View>
   );

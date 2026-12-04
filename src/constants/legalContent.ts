@@ -112,10 +112,10 @@ export const TERMS = buildTerms();
 export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO): LegalDocument {
   return {
   title: 'Privacy policy',
-  version: '2.6',
-  effective: 'November 2026',
+  version: '2.7',
+  effective: 'December 2026',
   summary: [
-    'We read only bank messages, on your phone. The message text never leaves it.',
+    'We read only bank messages and, if you turn it on, payment app notifications, on your phone. Their text never leaves it.',
     'Your accounts and transactions sync to your Regent account.',
     'We never sell your data or show ads.',
   ],
@@ -127,6 +127,10 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO): LegalDocume
         {
           title: 'Bank messages',
           text: 'With your permission, Regent reads SMS from known bank senders and any you add, including in the background as they arrive. Each message is read on your phone; only the amount, type, merchant, date, last digits of the account, available balance and bank reference number are sent to your account. The message text never leaves your phone. Personal messages and OTPs are skipped.',
+        },
+        {
+          title: 'Payment app notifications (optional)',
+          text: 'If you turn on payment detection, Regent reads notifications from the payment and bank apps listed in the app (such as Google Pay, PhonePe, Paytm and your bank’s app), including in the background and while your phone is locked. Each notification is read on your phone; only the amount, whether money was paid or received, who it was with, the app’s name, the time, the last digits of the account when shown, and the UPI reference number are sent to your account. The notification text never leaves your phone. Notifications from any other app are never read, including WhatsApp and other chat apps, email, and OTP messages. A list of recently detected payments is kept on your phone so you can see what was found.',
         },
         { title: 'Files you import', text: 'Statements and screenshots you choose to upload, to find the transactions in them. If a statement PDF is password protected, the password you enter is sent with it only to open that file; on your phone it is kept in the device’s secure keystore.' },
         {
@@ -146,6 +150,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO): LegalDocume
       heading: 'How we use it',
       paragraphs: [
         'To track your spending, income and balances; to answer your questions in Regent chat, which uses your balances, budgets and recent transactions; and to send the alerts you turn on.',
+        'When a payment app and your bank both tell us about the same payment, we match the two so it is counted once. Your bank SMS, not the payment app, sets your account balance.',
       ],
     },
     {
@@ -167,6 +172,10 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO): LegalDocume
       heading: 'Your choices',
       points: [
         { title: 'SMS access', text: 'Turn off auto-tracking for a bank in the app, or revoke SMS access any time in your phone’s settings.' },
+        {
+          title: 'Payment app notifications',
+          text: 'Off unless you turn it on. Turn it off, switch off single apps, or clear the list kept on your phone in Settings, then Payment apps, or in Privacy. You can also remove Notification access in your phone’s settings. Transactions already added stay in your account until you delete them.',
+        },
         { title: 'Microphone', text: 'Allow it only if you want to speak instead of type. Revoke it any time in your phone’s settings; everything still works by typing.' },
         { title: 'Regent chat', text: 'Clear your conversation from Privacy in the app.' },
         { title: 'Delete your account', text: `Go to Settings, then Delete account, or email ${c.privacy} from your registered email address. Your account and its data are permanently deleted after 7 days; signing back in before then cancels it.` },

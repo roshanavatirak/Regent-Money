@@ -1146,8 +1146,13 @@ export class AuthService implements OnModuleInit {
     if (dto.moneyCycleData !== undefined) {
       const data = cleanMoneyCycleData(dto.moneyCycleData);
       const current = parseMoneyCycleData(user.moneyCycleData);
-      // Two phones: the newer copy wins.
-      if (data && (!current || data.updatedAt >= current.updatedAt)) user.moneyCycleData = JSON.stringify(data);
+      // Two phones: the newer copy wins. A copy with no plan never erases a saved one: it comes
+      // from an app version without salary plans or a phone that never loaded it. Turning the
+      // plan off is still saved (it sends the plan with active: false).
+      if (data && (!current || data.updatedAt >= current.updatedAt)) {
+        if (!data.salaryPlan && current?.salaryPlan) data.salaryPlan = current.salaryPlan;
+        user.moneyCycleData = JSON.stringify(data);
+      }
     }
     user.updatedAt = Date.now();
 

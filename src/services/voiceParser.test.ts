@@ -1,6 +1,8 @@
 import assert from 'node:assert';
 import { test } from 'node:test';
-import { parseSpokenTransaction, readSpokenLocally, amountWasSpoken, matchAccount, normalizeSpoken } from './voiceParser.ts';
+import { readFileSync } from 'node:fs';
+import { parseSpokenTransaction, amountWasSpoken, matchAccount, normalizeSpoken, cleanPayee } from './voiceParser.ts';
+import { readSpokenLocally } from './voiceLocalRead.ts';
 
 // Mirrors backend/src/ai/voice-parser.spec.ts
 const ACCOUNTS = ['HDFC Bank', 'Kotak Mahindra Bank', 'State Bank of India', 'Cash'];
@@ -60,4 +62,59 @@ test('the rules know when they are enough and when the AI should look', () => {
 test('amountWasSpoken', () => {
   assert.strictEqual(amountWasSpoken('dedh sau ki chai', 150), true);
   assert.strictEqual(amountWasSpoken('450 rupaye', 540), false);
+});
+
+/* ---- Banks by every name, and notes without bank or filler words ---- */
+
+const MINE = ['Kotak Mahindra Bank ••6341', 'State Bank of India ••0918', 'Bank of Baroda ••5604', 'HDFC Bank ••4421', 'HDFC Bank ••7788', 'Cash'];
+const read = (s: string) => readSpokenLocally(s, MINE).draft;
+
+test('SBI is found by every way people say it', () => {
+  for (const s of ['spent 450 on swiggy from sbi', 'maine kal sbi se 1500 rupaye ka grocery liya', 'spent 120 on auto from s b i', 'paid 200 from state bank for petrol', 'एसबीआई से 200 रुपये चाय पर खर्च किए']) {
+    assert.strictEqual(read(s).account, 'State Bank of India ••0918', s);
+  }
+});
+
+test('the word "bank" alone names no account', () => {
+  assert.strictEqual(read('paid 500 at the bank for locker').account, null);
+});
+
+test('two accounts at one bank: the last 4 digits pick one, no digits picks none', () => {
+  assert.strictEqual(read('paid 300 from hdfc 4421 for medicines').account, 'HDFC Bank ••4421');
+  assert.strictEqual(read('paid 300 from hdfc 4421 for medicines').amount, 300);
+  assert.strictEqual(read('bought shoes for 2499 from amazon with my hdfc card').account, null);
+});
+
+test('the note has no bank, card or filler words', () => {
+  assert.strictEqual(read('paid 200 for petrol using bank of baroda').merchant, 'Petrol');
+  assert.strictEqual(read('I bought shoes for 2499 from Amazon with my HDFC card').merchant, 'Amazon');
+  assert.strictEqual(read('spent 450 on swiggy from sbi').merchant, 'Swiggy');
+  assert.strictEqual(read('recharged jio 299 from baroda').merchant, 'Jio');
+});
+
+test('a payee from the AI is cleaned the same way', () => {
+  assert.strictEqual(cleanPayee('Swiggy SBI Card', MINE), 'Swiggy');
+  assert.strictEqual(cleanPayee('Rahul via GPay', MINE), 'Rahul');
+  assert.strictEqual(cleanPayee('Pawar Petroleum', MINE), 'Pawar Petroleum');
+});
+
+test('the voice reader and bank module are the same on the phone and the server', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8').split(String.fromCharCode(13)).join('');
+  const fix = 'Run node scripts/sync-voice-parser.mjs';
+  assert.strictEqual(read('../../backend/src/ai/bank-match.ts'), read('./bankMatch.ts'), fix);
+  const server = read('../../backend/src/ai/voice-parser.ts')
+    .replace("from '../sync/merchant-tag-rules';", "from '../constants/merchantTagRules';")
+    .replace("from './bank-match';", "from './bankMatch';");
+  assert.strictEqual(server, read('./voiceParser.ts'), fix);
+});
+
+test('clear sentences stay on the phone; unsure ones go to the AI', () => {
+  const onPhone = (s: string) => readSpokenLocally(s, MINE).confident;
+  for (const s of ['spent 450 on swiggy from sbi', 'paid 200 for petrol using bank of baroda', 'chai 20 rupees cash', 'recharged jio 299 from baroda']) {
+    assert.strictEqual(onPhone(s), true, s);
+  }
+  // A misheard bank, a payee that would be a guess, a bank with no account here
+  for (const s of ['spent 450 on swiggy from esbiai', 'paid 300 to rahul for the movie tickets yesterday', 'dinner at barbeque nation 3400 from icici']) {
+    assert.strictEqual(onPhone(s), false, s);
+  }
 });

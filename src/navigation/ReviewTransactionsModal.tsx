@@ -1,6 +1,6 @@
 // src/navigation/ReviewTransactionsModal.tsx
 //
-// Review transactions found in a statement or screenshot before importing.
+// Review transactions found in a statement, a screenshot or missed bank SMS before adding them.
 // Compact rows you tick on or off (likely duplicates start unticked), tap a row
 // to fix it, see the balance before and after, then import.
 
@@ -12,7 +12,7 @@ import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useTransactionStore } from '../store';
+import { useTheme, useTransactionStore, useIncomeStore } from '../store';
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { getBackendUrl } from '../config/api';
@@ -39,6 +39,13 @@ export interface EditableTransactionItem {
   category: string;
   balanceAfter: string;
   referenceId?: string;
+  /** SMS identity (missed-SMS review only), so the server applies its SMS duplicate rules. */
+  smsId?: string;
+  contentId?: string;
+  counterpartyKey?: string;
+  /** The SMS's exact time, kept while the user leaves the date and time as found. */
+  sourceTimestamp?: number;
+  sourceWhen?: string;
   selected: boolean;
   duplicate: boolean;
 }
@@ -58,8 +65,15 @@ export interface ReviewTransactionsModalProps {
     category?: string;
     balanceAfter?: number | null;
     referenceId?: string | null;
+    smsId?: string;
+    contentId?: string;
+    counterpartyKey?: string;
+    /** The source already thinks this one is saved: start it unticked. */
+    duplicate?: boolean;
   }>;
   detectedFinalBalance?: number | null;
+  /** 'sms': rows from missed bank messages, saved with SMS duplicate rules. Default 'import'. */
+  source?: 'import' | 'sms';
   onConfirmSuccess: (summary: { addedTransactionsCount: number; addedIncomeCount: number; updatedBalance: number }) => void;
 }
 
@@ -138,7 +152,17 @@ const money = (n: number) => `₹${Math.abs(n).toLocaleString('en-IN', { maximum
 /* Component                                                           */
 /* ------------------------------------------------------------------ */
 
-export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = ({ visible, onClose, bank, rawTransactions, detectedFinalBalance, onConfirmSuccess }) => {
+export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = ({
+  visible,
+  onClose,
+  bank,
+  rawTransactions,
+  detectedFinalBalance,
+  onConfirmSuccess,
+  source = 'import',
+}) => {
+  const fromSms = source === 'sms';
+  const verb = fromSms ? 'add' : 'import';
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
@@ -146,6 +170,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
   const heading = { fontFamily: display, fontWeight: display ? undefined : ('800' as const) };
 
   const existing = useTransactionStore((s) => s.transactions);
+  const existingIncome = useIncomeStore((s) => s.incomeRecords);
   const [items, setItems] = useState<EditableTransactionItem[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [updateBalance, setUpdateBalance] = useState(true);
@@ -158,13 +183,15 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
   const [dateFor, setDateFor] = useState<string | null>(null);
   const [tagFor, setTagFor] = useState<string | null>(null);
 
-  const isDuplicate = (amount: string, merchant: string, date: string) => {
+  const isDuplicate = (amount: string, merchant: string, date: string, type: 'debit' | 'credit') => {
     const amt = parseFloat(amount);
     const norm = (merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     if (isNaN(amt) || amt <= 0 || !norm) return false;
-    return existing.some((tx) => {
+    // Money in is saved as income, money out as transactions
+    const ledger: any[] = type === 'credit' ? existingIncome : existing;
+    return ledger.some((tx) => {
       if (Math.abs(Number(tx.amount) - amt) >= 0.01) return false;
-      if ((tx.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '') !== norm) return false;
+      if ((tx.merchant || tx.source || '').toLowerCase().replace(/[^a-z0-9]/g, '') !== norm) return false;
       const td = new Date(Number(tx.timestamp));
       if (isNaN(td.getTime())) return false;
       const key = `${td.getFullYear()}-${String(td.getMonth() + 1).padStart(2, '0')}-${String(td.getDate()).padStart(2, '0')}`;
@@ -183,7 +210,8 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
       const date = tx.date || format(new Date(), 'yyyy-MM-dd');
       const amount = String(tx.amount || '');
       const merchant = tx.merchant || '';
-      const dup = isDuplicate(amount, merchant, date);
+      const type: 'debit' | 'credit' = tx.type === 'credit' ? 'credit' : 'debit';
+      const dup = !!tx.duplicate || isDuplicate(amount, merchant, date, type);
       return {
         id: tx.id || `item_${Date.now()}_${idx}`,
         date,
@@ -194,6 +222,11 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
         category: tx.category || (tx.type === 'credit' ? 'money_received' : 'miscellaneous'),
         balanceAfter: tx.balanceAfter !== undefined && tx.balanceAfter !== null ? String(tx.balanceAfter) : '',
         referenceId: tx.referenceId ? String(tx.referenceId) : '',
+        smsId: tx.smsId,
+        contentId: tx.contentId,
+        counterpartyKey: tx.counterpartyKey,
+        sourceTimestamp: tx.timestamp ? Number(tx.timestamp) : undefined,
+        sourceWhen: `${date} ${time}`,
         selected: !dup,
         duplicate: dup,
       } as EditableTransactionItem;
@@ -275,7 +308,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
 
   const save = async () => {
     if (!bank?.id) return setErrorText('Account details are missing. Close and try again.');
-    if (selected.length === 0) return setErrorText('Tick at least one transaction to import.');
+    if (selected.length === 0) return setErrorText(`Tick at least one transaction to ${verb}.`);
     for (const it of selected) {
       const amt = parseFloat(it.amount);
       if (isNaN(amt) || amt <= 0 || !it.merchant.trim()) {
@@ -295,21 +328,27 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
         applyBalanceChange: updateBalance,
         transactions: selected.map((it, idx) => {
           const p = parseRowDate(it.date, it.time, idx);
+          // An SMS keeps its exact second: the server tells two payments apart by it
+          const keepTime = fromSms && it.sourceTimestamp && it.sourceWhen === `${it.date} ${it.time}`;
           return {
             amount: parseFloat(it.amount),
             type: it.type,
             date: p.normalizedDate,
             time: it.time.trim() || null,
-            timestamp: p.timestamp,
+            timestamp: keepTime ? it.sourceTimestamp : p.timestamp,
             merchant: it.merchant.trim(),
             category: it.category,
             balanceAfter: it.balanceAfter.trim() ? parseFloat(it.balanceAfter) : null,
             referenceId: it.referenceId ? it.referenceId.trim() : undefined,
+            ...(fromSms && it.smsId ? { smsId: it.smsId } : {}),
+            ...(fromSms && it.contentId ? { contentId: it.contentId } : {}),
+            ...(fromSms && it.counterpartyKey ? { counterpartyKey: it.counterpartyKey } : {}),
           };
         }),
         updatedBalance: updateBalance ? after : undefined,
       };
-      const res = await fetch(`${BACKEND_URL}/sync/ocr-sync`, {
+      // Missed SMS use the same duplicate rules as automatic SMS tracking
+      const res = await fetch(`${BACKEND_URL}/sync/${fromSms ? 'sms-catchup' : 'ocr-sync'}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -471,9 +510,13 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
                   <Text style={[s.title, { color: ink }, heading]}>
                     {items.length} transaction{items.length === 1 ? '' : 's'} found
                   </Text>
-                  <Text style={[s.sub, { color: muted }]}>From your {bank?.bankName || 'bank'} statement. Check, then import.</Text>
+                  <Text style={[s.sub, { color: muted }]}>
+                    {fromSms
+                      ? `From ${bank?.bankName || 'bank'} messages in the last 48 hours. Check, then add.`
+                      : `From your ${bank?.bankName || 'bank'} statement. Check, then import.`}
+                  </Text>
                 </View>
-                <Pressable onPress={onClose} style={[s.close, { backgroundColor: surface }]} accessibilityLabel="Close without importing">
+                <Pressable onPress={onClose} style={[s.close, { backgroundColor: surface }]} accessibilityLabel={fromSms ? 'Close without adding' : 'Close without importing'}>
                   <Feather name="x" size={18} color={ink} />
                 </Pressable>
               </View>
@@ -566,7 +609,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
                     <Text style={{ fontWeight: '700' }}>
                       {dupCount} look{dupCount === 1 ? 's' : ''} like {dupCount === 1 ? 'one' : 'ones'} you already have,
                     </Text>{' '}
-                    so {dupCount === 1 ? 'it’s' : 'they’re'} unticked. Tick to import anyway.
+                    so {dupCount === 1 ? 'it’s' : 'they’re'} unticked. Tick to {verb} anyway.
                   </Text>
                 </View>
               )}
@@ -608,7 +651,9 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
                   <ActivityIndicator color={accentFg} />
                 ) : (
                   <Text style={[s.ctaText, { color: accentFg }]}>
-                    {selected.length ? `Import ${selected.length} transaction${selected.length === 1 ? '' : 's'}` : 'Tick something to import'}
+                    {selected.length
+                      ? `${fromSms ? 'Add' : 'Import'} ${selected.length} transaction${selected.length === 1 ? '' : 's'}`
+                      : `Tick something to ${verb}`}
                   </Text>
                 )}
               </Pressable>

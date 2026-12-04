@@ -1,4 +1,6 @@
-import { Injectable, Logger, BadRequestException, UnauthorizedException, OnModuleInit, GoneException, ConflictException, HttpException, HttpStatus } from '@nestjs/common';
+﻿import { Injectable, Logger, BadRequestException, UnauthorizedException, OnModuleInit, GoneException, ConflictException, HttpException, HttpStatus, ServiceUnavailableException, Optional } from '@nestjs/common';
+import { buildManifest, toPaise } from './sync-manifest';
+import { DataHealthService } from '../health/data-health.service';
 import { Cron } from '@nestjs/schedule';
 import { createHash } from 'node:crypto';
 import { istDay } from '../ai/ai.service';
@@ -10,6 +12,8 @@ import {
   isSameSms,
   isSmsIdentity,
   LedgerRow,
+  NOTIF_SMS_WINDOW_MS,
+  classifyNotification,
   SAME_SMS_WINDOW_MS,
   SmsCandidate,
   smsContentId,
@@ -26,13 +30,22 @@ interface SmsLedgerItem extends SmsCandidate {
   body?: string;
   /** Who it was with ("vpa:rohit.c@okaxis" / "acct:4821"), see counterparty.util.ts. Stored encrypted. */
   counterpartyKey?: string;
+  /** Set when the item comes from a payment-app notification instead of an SMS. */
+  notifId?: string;
+  /** What the SMS is about (SmsKind), decided by the parser; picks the tag when no text is sent. */
+  kind?: string;
+  /** 0–1 from the parser; a low score holds a credit for review. */
+  confidence?: number;
+  /** smsTemplateKey of the SMS: the user's saved answer for that template applies. */
+  templateKey?: string;
 }
 
 /**
  * recorded: new row saved. already_recorded: this SMS was stored before (silent no-op).
+ * merged: the SMS completed a row first created from a payment notification (moves the balance).
  * review: a different SMS that looks like a double payment, user asked. review_pending: already asked.
  */
-type SmsOutcome = 'recorded' | 'already_recorded' | 'review' | 'review_pending';
+type SmsOutcome = 'recorded' | 'already_recorded' | 'merged' | 'review' | 'review_pending';
 import { BankProfile } from './entities/bank-profile.entity';
 import { cleanCounterpartyKey, COUNTERPARTY_ID_PATTERN } from './counterparty.util';
 import { Transaction } from './entities/transaction.entity';
@@ -56,8 +69,10 @@ import { normalizeScanCategory } from '../ai/ai.service';
 /** Tags that only make sense for money coming in. */
 const SCAN_CREDIT_TAGS = new Set(['salary', 'interest', 'cashback', 'money_received', 'self_transfer']);
 import { AiService } from '../ai/ai.service';
-import { parseSMS, detectBankFromSender, isBankSmsSender, ParsedTransaction } from './sms-parser.util';
+import { parseSMS, detectBankFromSender, isBankSmsSender, ParsedTransaction, SmsKind } from './sms-parser.util';
 import { DirectSmsDto } from './dto/direct-sms.dto';
+import { DirectNotificationDto } from './dto/direct-notification.dto';
+import { NOTIFICATION_SOURCES } from './notification-sources';
 import { RedisService } from '../redis/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FieldCipherService } from '../crypto/field-cipher.service';
@@ -79,6 +94,37 @@ export class RejectOp extends Error {}
  *    after 30 days, so an older phone could miss a deletion.
  *  - Above 2,000 changed rows the full data is simpler and no slower.
  */
+/** Below this parser confidence an SMS credit is kept for the user to confirm, not counted as money in. */
+export const REVIEW_CONFIDENCE = 0.7;
+
+/** A credit the parser scored low. No score (an older phone build) means trust it as before. */
+export function isLowConfidenceCredit(type: string, confidence: number | null | undefined): boolean {
+  return type === 'credit' && typeof confidence === 'number' && Number.isFinite(confidence) && confidence < REVIEW_CONFIDENCE;
+}
+
+export type TemplateAnswer = 'money_in' | 'not_money_in' | 'money_out' | 'not_money_out';
+
+/** The answers a user can give for a credit or a spend. */
+export const TEMPLATE_ANSWERS: readonly TemplateAnswer[] = ['money_in', 'not_money_in', 'money_out', 'not_money_out'];
+
+/**
+ * What to do with an SMS: the user's saved answer for its template wins (drop it, or count it
+ * without asking), else a low-confidence credit is held for review. Spends are counted unless
+ * the user said messages like this are not money out.
+ */
+export function smsDecision(
+  type: string,
+  confidence: number | null | undefined,
+  templateKey: string | null | undefined,
+  rules: ReadonlyMap<string, TemplateAnswer>,
+): 'count' | 'review' | 'drop' {
+  const answer = templateKey ? rules.get(templateKey) : undefined;
+  if (type !== 'credit') return answer === 'not_money_out' ? 'drop' : 'count';
+  if (answer === 'not_money_in') return 'drop';
+  if (answer === 'money_in') return 'count';
+  return isLowConfidenceCredit(type, confidence) ? 'review' : 'count';
+}
+
 export const DELTA_OVERLAP_MS = 2 * 60 * 1000;
 export const DELTA_MAX_AGE_MS = 25 * 24 * 60 * 60 * 1000;
 export const DELTA_MAX_ROWS = 2000;
@@ -136,7 +182,9 @@ const ENTITIES = {
       timestamp: 'timestamp',
       bankProfileId: 'bank_profile_id',
       status: 'status',
+      templateKey: 'template_key',
       counterpartyId: 'counterparty_id',
+      transferGroupId: 'transfer_group_id',
     },
   },
   income: {
@@ -149,10 +197,56 @@ const ENTITIES = {
       source: 'source',
       timestamp: 'timestamp',
       bankProfileId: 'bank_profile_id',
+      status: 'status',
+      templateKey: 'template_key',
       counterpartyId: 'counterparty_id',
+      transferGroupId: 'transfer_group_id',
     },
   },
 } as const;
+
+/**
+ * Ids of true duplicate transactions (newest first in, so the first of each kept): the same
+ * bank reference, the same SMS (at the same second when the exact time is known), or, for
+ * rows with neither, the same account, amount, merchant and 2-second window. Rows must be
+ * DECRYPTED: a row whose amount isn't a real number is never called a duplicate, so an
+ * unread row can't be deleted as a copy of another.
+ */
+export function findDuplicateTransactionIds(
+  rows: ReadonlyArray<{ id: string; smsId?: string | null; contentId?: string | null; bankProfileId?: string | null; amount?: unknown; merchant?: string | null; timestamp?: unknown }>,
+): string[] {
+  const seen = new Set<string>();
+  const dupes: string[] = [];
+  for (const tx of rows) {
+    let key: string | null = null;
+    if (tx.smsId && tx.smsId.startsWith('user_confirmed_')) {
+      key = null; // explicitly confirmed repeat: never a duplicate
+    } else if (tx.smsId && tx.smsId.startsWith('ref_')) {
+      key = `ref_${tx.bankProfileId}_${tx.smsId}`;
+    } else if (tx.smsId && tx.smsId.startsWith('notif_')) {
+      // Payment-app notification with no UPI reference: its own hash (app + text + minute) decides
+      key = `notif_${tx.smsId}`;
+    } else if (tx.smsId && tx.smsId.startsWith('sms_')) {
+      // Rows with a content_id hold the exact sent time: identical text at another second is another payment
+      const sentSecond = tx.contentId ? `_${Math.floor(Number(tx.timestamp || 0) / 1000)}` : '';
+      key = `sms_${tx.bankProfileId}_${tx.smsId}${sentSecond}`;
+    } else {
+      const amount = tx.amount == null || tx.amount === '' ? NaN : Number(tx.amount);
+      if (Number.isFinite(amount)) {
+        const tRounded = Math.floor(Number(tx.timestamp || 0) / 2000);
+        const normMerchant = (tx.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        key = `${tx.bankProfileId}_${Math.round(amount * 100)}_${normMerchant}_${tRounded}`;
+      }
+    }
+    if (key === null) continue;
+    if (seen.has(key)) dupes.push(tx.id);
+    else seen.add(key);
+  }
+  return dupes;
+}
+
+/** Links the two sides of a self transfer (HDFC â†’ SBI); made by the app or the global scan. */
+export const TRANSFER_GROUP_ID_PATTERN = /^xfer_[A-Za-z0-9_]{6,60}$/;
 
 @Injectable()
 export class SyncService implements OnModuleInit {
@@ -184,6 +278,7 @@ export class SyncService implements OnModuleInit {
     private readonly redisService: RedisService,
     private readonly notificationsService: NotificationsService,
     private readonly fieldCipherService: FieldCipherService,
+    @Optional() private readonly dataHealth?: DataHealthService,
   ) {}
 
   /**
@@ -288,6 +383,30 @@ export class SyncService implements OnModuleInit {
       `);
       await this.dataSource.query(`
         ALTER TABLE finance.income_records ADD COLUMN IF NOT EXISTS category TEXT;
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE finance.income_records ADD COLUMN IF NOT EXISTS status TEXT;
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE finance.income_records ADD COLUMN IF NOT EXISTS template_key TEXT;
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE finance.transactions ADD COLUMN IF NOT EXISTS template_key TEXT;
+      `);
+      // The user's answers per SMS template (money in / out, or not)
+      await this.dataSource.query(`
+        CREATE TABLE IF NOT EXISTS finance.sms_template_rules (
+          user_id UUID NOT NULL,
+          template_key TEXT NOT NULL,
+          answer TEXT NOT NULL CONSTRAINT sms_template_rules_answer_check CHECK (answer IN ('money_in', 'not_money_in', 'money_out', 'not_money_out')),
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, template_key)
+        );
+      `);
+      // A table made before spends had answers: widen its check
+      await this.dataSource.query(`
+        ALTER TABLE finance.sms_template_rules DROP CONSTRAINT IF EXISTS sms_template_rules_answer_check;
+        ALTER TABLE finance.sms_template_rules ADD CONSTRAINT sms_template_rules_answer_check CHECK (answer IN ('money_in', 'not_money_in', 'money_out', 'not_money_out'));
       `);
       // SMS identity on both ledgers, so a re-scanned SMS is recognised instead of flagged as a duplicate
       await this.dataSource.query(`
@@ -549,6 +668,19 @@ export class SyncService implements OnModuleInit {
         ON finance.income_records (user_id, counterparty_id) WHERE counterparty_id IS NOT NULL;
       `);
 
+      // Notification identity (see migration AddNotificationIdentity1730000016000)
+      for (const table of ['finance.transactions', 'finance.income_records']) {
+        await this.dataSource.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS notif_id TEXT;`);
+      }
+      await this.dataSource.query(`
+        CREATE INDEX IF NOT EXISTS idx_transactions_user_notif_id
+        ON finance.transactions (user_id, notif_id) WHERE notif_id IS NOT NULL;
+      `);
+      await this.dataSource.query(`
+        CREATE INDEX IF NOT EXISTS idx_income_records_user_notif_id
+        ON finance.income_records (user_id, notif_id) WHERE notif_id IS NOT NULL;
+      `);
+
       this.logger.log('BankProfile, SavingsGoal, Budget, Exclusion, AppliedOps & EncryptionAtRest schema checks completed successfully.');
     } catch (e: any) {
       this.logger.error(`Error checking/updating schema: ${e.message}`, e.stack);
@@ -587,6 +719,58 @@ export class SyncService implements OnModuleInit {
     for (let i = 1; i < rows.length; i += batchSize) {
       await Promise.all(rows.slice(i, i + batchSize).map(fn));
     }
+  }
+
+  /**
+   * Last check before a reply: a row whose amount is still not a real number (unreadable, or a
+   * legacy row with no amount at all) joins `unreadable`, so it is never sent as â‚¹0.
+   */
+  private markAmountless(rows: Array<{ id: string; amount?: unknown }>, unreadable: Set<string>, kind: string, userId: string) {
+    for (const r of rows) {
+      if (unreadable.has(r.id)) continue;
+      if (toPaise(r.amount) === null) {
+        unreadable.add(r.id);
+        this.dataHealth?.record('amountless_row', `${kind} row ${r.id} has no readable amount; left out of the reply`, userId);
+      }
+    }
+  }
+
+  /**
+   * Decrypts encrypted rows for a reply to the phone. A row that can't be read is left out and
+   * its id returned, never sent with no amount: the phone would show it as â‚¹0 "Unknown
+   * merchant" and, on a full sync, save that over its good copy. If the user's key itself
+   * can't be loaded (for example the server started without FIELD_MASTER_KEY), no row could be
+   * read, so the reply is a 503 and the phone keeps what it has.
+   */
+  private async readEncryptedRows<T extends { id: string; encAmount?: Buffer | null }>(
+    userId: string,
+    rows: T[],
+    kind: 'transaction' | 'income',
+    read: (row: T) => Promise<void>,
+  ): Promise<Set<string>> {
+    const unreadable = new Set<string>();
+    if (rows.length === 0) return unreadable;
+    // Key version stamped in the envelope (bytes 4â€“7); a shorter value is just an unreadable row
+    const env = rows.find((r) => r.encAmount && r.encAmount.length >= 8)?.encAmount;
+    if (env) {
+      try {
+        await this.fieldCipherService.getKeySession(userId, env.readUInt32BE(4));
+      } catch (e: any) {
+        this.logger.error(`Sync refused for user ${userId}: their encryption key could not be loaded (${e?.message || e})`);
+        this.dataHealth?.record('sync_refused', `encryption key could not be loaded: ${e?.message || e}`, userId);
+        throw new ServiceUnavailableException('Your data cannot be read right now. Please try again in a minute.');
+      }
+    }
+    await this.decryptInBatches(rows, async (row) => {
+      try {
+        await read(row);
+      } catch (e: any) {
+        unreadable.add(row.id);
+        this.logger.error(`Tampering alert: Failed to decrypt ${kind} row ${row.id}`, e?.stack);
+        this.dataHealth?.record('decrypt_failure', `${kind} row ${row.id} could not be decrypted`, userId);
+      }
+    });
+    return unreadable;
   }
 
   /**
@@ -747,39 +931,39 @@ export class SyncService implements OnModuleInit {
     const excludedTransactionIds = new Set((exclusions || []).map((e) => e.transactionId));
 
     const deletedTransactionIds = txRows.filter((t) => t.isDeleted).map((t) => t.id);
-    const transactions: any[] = txRows.filter((t) => !t.isDeleted);
-    for (const tx of transactions) tx.excludedFromBudget = excludedTransactionIds.has(tx.id);
-    await this.decryptInBatches(
-      transactions.filter((tx) => tx.encAmount != null),
+    const liveTransactions: any[] = txRows.filter((t) => !t.isDeleted);
+    for (const tx of liveTransactions) tx.excludedFromBudget = excludedTransactionIds.has(tx.id);
+    const unreadableTx = await this.readEncryptedRows(
+      userId,
+      liveTransactions.filter((tx) => tx.encAmount != null),
+      'transaction',
       async (tx) => {
-        try {
-          const dec = await this.fieldCipherService.readTransactionDualRun(userId, tx);
-          tx.amount = dec.amount;
-          if (dec.merchant) tx.merchant = dec.merchant;
-          await this.exposeCounterparty(userId, 'transactions', tx);
-        } catch (e: any) {
-          this.logger.error(`Tampering alert: Failed to decrypt transaction row ${tx.id}`, e.stack);
-        }
+        const dec = await this.fieldCipherService.readTransactionDualRun(userId, tx);
+        tx.amount = dec.amount;
+        if (dec.merchant) tx.merchant = dec.merchant;
+        await this.exposeCounterparty(userId, 'transactions', tx);
       },
     );
+    this.markAmountless(liveTransactions, unreadableTx, 'transaction', userId);
+    const transactions = liveTransactions.filter((tx) => !unreadableTx.has(tx.id));
 
     // Same legacy mock-income filter as the full sync
     const isMockIncome = (inc: IncomeRecord) => inc.amount === 95000 && /^income_\d+_/.test(inc.id);
     const deletedIncomeIds = incRows.filter((i) => i.isDeleted || isMockIncome(i)).map((i) => i.id);
-    const incomeRecords = incRows.filter((i) => !i.isDeleted && !isMockIncome(i));
-    await this.decryptInBatches(
-      incomeRecords.filter((inc) => inc.encAmount != null),
+    const liveIncome = incRows.filter((i) => !i.isDeleted && !isMockIncome(i));
+    const unreadableInc = await this.readEncryptedRows(
+      userId,
+      liveIncome.filter((inc) => inc.encAmount != null),
+      'income',
       async (inc) => {
-        try {
-          const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
-          inc.amount = dec.amount;
-          if (dec.source) inc.source = dec.source;
-          await this.exposeCounterparty(userId, 'income', inc);
-        } catch (e: any) {
-          this.logger.error(`Tampering alert: Failed to decrypt income row ${inc.id}`, e.stack);
-        }
+        const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
+        inc.amount = dec.amount;
+        if (dec.source) inc.source = dec.source;
+        await this.exposeCounterparty(userId, 'income', inc);
       },
     );
+    this.markAmountless(liveIncome, unreadableInc, 'income', userId);
+    const incomeRecords = liveIncome.filter((inc) => !unreadableInc.has(inc.id));
 
     const now = Date.now();
     for (const bank of bankProfiles) {
@@ -794,6 +978,11 @@ export class SyncService implements OnModuleInit {
       deletedTransactionIds,
       incomeRecords,
       deletedIncomeIds,
+      // Left out because they could not be read: the phone keeps its own copy of these
+      unreadableTransactionIds: [...unreadableTx],
+      unreadableIncomeIds: [...unreadableInc],
+      // Proof of exactly the rows above; the phone checks it before applying
+      manifest: buildManifest(transactions, incomeRecords),
       totals: {
         transactions: Number(counts?.[0]?.transactions ?? -1),
         incomeRecords: Number(counts?.[0]?.income ?? -1),
@@ -809,104 +998,73 @@ export class SyncService implements OnModuleInit {
   async sync(userId: string) {
     this.logger.debug(`Performing data synchronization for user: ${userId}`);
 
-    const [rawTransactions, budgets, goals, bankProfiles, rawIncomeRecords, exclusions] = await Promise.all([
+    const [rawTransactions, budgets, goals, bankProfiles, rawIncomeRecords, exclusions, txTombstones, incTombstones] = await Promise.all([
       this.transactionRepository.find({ where: { userId, isDeleted: false }, order: { timestamp: 'DESC' } }),
       this.budgetDeclarationRepository.find({ where: { userId, isDeleted: false } }),
       this.savingsGoalRepository.find({ where: { userId, isDeleted: false } }),
       this.bankProfileRepository.find({ where: { userId, isDeleted: false } }),
       this.incomeRecordRepository.find({ where: { userId, isDeleted: false }, order: { timestamp: 'DESC' } }),
       this.budgetExclusionRepository.find({ where: { userId, isDeleted: false } }),
+      // Deleted rows (kept 30 days): the phone removes a row only when it is named here
+      this.transactionRepository.find({ where: { userId, isDeleted: true }, select: { id: true } }).catch(() => []),
+      this.incomeRecordRepository.find({ where: { userId, isDeleted: true }, select: { id: true } }).catch(() => []),
     ]);
 
     // Purge any legacy synthetic mock income records
-    const incomeRecords = (rawIncomeRecords || []).filter(
-      (inc) => !(inc.amount === 95000 && /^income_\d+_/.test(inc.id)),
-    );
+    const isMockIncome = (inc: IncomeRecord) => inc.amount === 95000 && /^income_\d+_/.test(inc.id);
+    const liveIncome = (rawIncomeRecords || []).filter((inc) => !isMockIncome(inc));
 
-    // Read and verify encrypted income records (in parallel batches, see decryptInBatches)
-    await this.decryptInBatches(
-      incomeRecords.filter((inc) => inc.encAmount != null),
+    // Read and verify encrypted income records (in parallel batches); unreadable ones are left out
+    const unreadableInc = await this.readEncryptedRows(
+      userId,
+      liveIncome.filter((inc) => inc.encAmount != null),
+      'income',
       async (inc) => {
-        try {
-          const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
-          inc.amount = dec.amount;
-          if (dec.source) inc.source = dec.source;
-          await this.exposeCounterparty(userId, 'income', inc);
-        } catch (e: any) {
-          this.logger.error(`Tampering alert: Failed to decrypt income row ${inc.id}`, e.stack);
-        }
+        const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
+        inc.amount = dec.amount;
+        if (dec.source) inc.source = dec.source;
+        await this.exposeCounterparty(userId, 'income', inc);
       },
     );
+    this.markAmountless(liveIncome, unreadableInc, 'income', userId);
+    const incomeRecords = liveIncome.filter((inc) => !unreadableInc.has(inc.id));
 
     const excludedTransactionIds = new Set((exclusions || []).map((e) => e.transactionId));
 
-    // Deduplicate only true duplicate records (identical reference ID, identical SMS hash, or exact-second collision)
-    const seenTx = new Set<string>();
+    // Decrypt FIRST: the duplicate check below compares amounts and merchants, and on an
+    // encrypted row those are empty until decrypted (two different payments would look the
+    // same). Unreadable rows are left out of the reply and out of the duplicate check.
+    const unreadableTx = await this.readEncryptedRows(
+      userId,
+      rawTransactions.filter((tx) => tx.encAmount != null),
+      'transaction',
+      async (tx) => {
+        const dec = await this.fieldCipherService.readTransactionDualRun(userId, tx);
+        tx.amount = dec.amount;
+        if (dec.merchant) tx.merchant = dec.merchant;
+        await this.exposeCounterparty(userId, 'transactions', tx);
+      },
+    );
+    this.markAmountless(rawTransactions, unreadableTx, 'transaction', userId);
+    const readable = rawTransactions.filter((tx) => !unreadableTx.has(tx.id));
+
+    const duplicateIdsToDelete = findDuplicateTransactionIds(readable);
+    const duplicates = new Set(duplicateIdsToDelete);
     const transactions: any[] = [];
-    const duplicateIdsToDelete: string[] = [];
-
-    for (const tx of rawTransactions) {
-      let isDuplicate = false;
-      if (tx.smsId && tx.smsId.startsWith('user_confirmed_')) {
-        // Explicitly user-confirmed repeat transaction: NEVER drop or purge
-        isDuplicate = false;
-      } else if (tx.smsId && tx.smsId.startsWith('ref_')) {
-        const refKey = `ref_${tx.bankProfileId}_${tx.smsId}`;
-        if (seenTx.has(refKey)) {
-          isDuplicate = true;
-        } else {
-          seenTx.add(refKey);
-        }
-      } else if (tx.smsId && tx.smsId.startsWith('sms_')) {
-        // Rows with a content_id hold the exact sent time: identical text at another second is another payment
-        const sentSecond = tx.contentId ? `_${Math.floor(Number(tx.timestamp || 0) / 1000)}` : '';
-        const hashKey = `sms_${tx.bankProfileId}_${tx.smsId}${sentSecond}`;
-        if (seenTx.has(hashKey)) {
-          isDuplicate = true;
-        } else {
-          seenTx.add(hashKey);
-        }
-      } else {
-        // Fallback: only duplicate if identical bank, amount, merchant, and exact timestamp (within 2 seconds)
-        const tRounded = Math.floor(Number(tx.timestamp || 0) / 2000);
-        const normMerchant = (tx.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const exactSig = `${tx.bankProfileId}_${Math.round(Number(tx.amount) * 100)}_${normMerchant}_${tRounded}`;
-        if (seenTx.has(exactSig)) {
-          isDuplicate = true;
-        } else {
-          seenTx.add(exactSig);
-        }
-      }
-
-      if (isDuplicate) {
-        duplicateIdsToDelete.push(tx.id);
-        continue;
-      }
+    for (const tx of readable) {
+      if (duplicates.has(tx.id)) continue;
       (tx as any).excludedFromBudget = excludedTransactionIds.has(tx.id);
       transactions.push(tx);
     }
 
-    // Decrypt the kept rows (duplicates were skipped above, as before) in parallel batches
-    await this.decryptInBatches(
-      transactions.filter((tx) => tx.encAmount != null),
-      async (tx) => {
-        try {
-          const dec = await this.fieldCipherService.readTransactionDualRun(userId, tx);
-          tx.amount = dec.amount;
-          if (dec.merchant) tx.merchant = dec.merchant;
-          await this.exposeCounterparty(userId, 'transactions', tx);
-        } catch (e: any) {
-          this.logger.error(`Tampering alert: Failed to decrypt transaction row ${tx.id}`, e.stack);
-        }
-      },
-    );
-
     if (duplicateIdsToDelete.length > 0) {
       this.logger.log(`Cleaning up ${duplicateIdsToDelete.length} duplicate transactions for user: ${userId}`);
-      this.transactionRepository.update(
-        { id: In(duplicateIdsToDelete), userId },
-        { isDeleted: true, updatedAt: Date.now() },
-      ).catch((err) => this.logger.warn(`Failed to soft-delete duplicate transactions: ${err.message}`));
+      // One by one through updateLedgerRow: each soft delete raises row_version and re-encrypts
+      (async () => {
+        for (const dupId of duplicateIdsToDelete) {
+          await this.updateLedgerRow(userId, 'transactions', dupId, { isDeleted: true });
+        }
+      })().catch((err) => this.logger.warn(`Failed to soft-delete duplicate transactions: ${err?.message || err}`));
     }
 
     const now = Date.now();
@@ -928,6 +1086,18 @@ export class SyncService implements OnModuleInit {
       bankProfiles,
       incomeRecords,
       excludedTransactionIds: [...excludedTransactionIds],
+      // Left out because they could not be read: the phone keeps its own copy of these
+      unreadableTransactionIds: [...unreadableTx],
+      unreadableIncomeIds: [...unreadableInc],
+      // Rows the phone may remove: deleted ones and the duplicates removed just now. A row
+      // missing from this reply but not named here is not a delete (the phone's guard rails)
+      deletedTransactionIds: [...(txTombstones || []).map((t) => t.id), ...duplicateIdsToDelete],
+      deletedIncomeIds: [
+        ...(incTombstones || []).map((i) => i.id),
+        ...(rawIncomeRecords || []).filter(isMockIncome).map((i) => i.id),
+      ],
+      // Proof of exactly the rows above; the phone checks it before applying
+      manifest: buildManifest(transactions, incomeRecords),
     };
 
     return result;
@@ -1078,19 +1248,18 @@ export class SyncService implements OnModuleInit {
     const filtered = (records || []).filter(
       (inc) => !(inc.amount === 95000 && /^income_\d+_/.test(inc.id)),
     );
-    for (const inc of filtered) {
-      if (inc.encAmount != null) {
-        try {
-          const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
-          inc.amount = dec.amount;
-          if (dec.source) inc.source = dec.source;
-          await this.exposeCounterparty(userId, 'income', inc);
-        } catch (e: any) {
-          this.logger.error(`Tampering alert: Failed to decrypt income row ${inc.id}`, e.stack);
-        }
-      }
-    }
-    return filtered;
+    const unreadable = await this.readEncryptedRows(
+      userId,
+      filtered.filter((inc) => inc.encAmount != null),
+      'income',
+      async (inc) => {
+        const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
+        inc.amount = dec.amount;
+        if (dec.source) inc.source = dec.source;
+        await this.exposeCounterparty(userId, 'income', inc);
+      },
+    );
+    return unreadable.size > 0 ? filtered.filter((inc) => !unreadable.has(inc.id)) : filtered;
   }
 
   async updateTransactionCategory(
@@ -1104,9 +1273,9 @@ export class SyncService implements OnModuleInit {
     if (!tx) {
       throw new BadRequestException('Transaction not found or deleted.');
     }
+    // Through updateLedgerRow: a plain save would not raise row_version (the database refuses that)
+    await this.updateLedgerRow(userId, 'transactions', id, { category });
     tx.category = category;
-    tx.updatedAt = Date.now();
-    await this.transactionRepository.save(tx);
     await this.invalidateUserSyncCache(userId);
 
     const targetMerchant = merchant || tx.merchant;
@@ -1215,6 +1384,90 @@ export class SyncService implements OnModuleInit {
     return { success: true };
   }
 
+  /**
+   * The user's saved answers per SMS template, newest first. Each carries a label: the name on
+   * the latest payment of that template (decrypted for the user), or null if none can be read.
+   */
+  async getSmsTemplateRules(userId: string): Promise<
+    Array<{ templateKey: string; answer: TemplateAnswer; updatedAt: number; label: string | null }>
+  > {
+    let rules: any[] = [];
+    try {
+      rules = await this.dataSource.query(
+        `SELECT template_key, answer, updated_at FROM finance.sms_template_rules WHERE user_id = $1 ORDER BY updated_at DESC`,
+        [userId],
+      );
+    } catch {
+      return [];
+    }
+    if (!rules.length) return [];
+    const labels = new Map<string, string>();
+    try {
+      const keys = rules.map((r) => r.template_key);
+      const latestIncome = await this.dataSource.query(
+        `SELECT DISTINCT ON (template_key) template_key, id, enc_amount, enc_source, row_version
+           FROM finance.income_records
+          WHERE user_id = $1 AND template_key = ANY($2) AND enc_amount IS NOT NULL
+          ORDER BY template_key, timestamp DESC`,
+        [userId, keys],
+      );
+      for (const row of latestIncome || []) {
+        try {
+          const dec = await this.fieldCipherService.decryptIncomeFields(userId, {
+            id: row.id,
+            encAmount: row.enc_amount,
+            encSource: row.enc_source,
+            rowVersion: BigInt(row.row_version ?? 1),
+          } as any);
+          if (dec.source) labels.set(row.template_key, dec.source);
+        } catch {
+          // unreadable: no label
+        }
+      }
+      const missing = keys.filter((k) => !labels.has(k));
+      if (missing.length) {
+        const latestSpend = await this.dataSource.query(
+          `SELECT DISTINCT ON (template_key) template_key, id, enc_amount, enc_merchant, row_version
+             FROM finance.transactions
+            WHERE user_id = $1 AND template_key = ANY($2) AND enc_amount IS NOT NULL
+            ORDER BY template_key, timestamp DESC`,
+          [userId, missing],
+        );
+        for (const row of latestSpend || []) {
+          try {
+            const dec = await this.fieldCipherService.decryptTransactionFields(userId, {
+              id: row.id,
+              encAmount: row.enc_amount,
+              encMerchant: row.enc_merchant,
+              rowVersion: BigInt(row.row_version ?? 1),
+            } as any);
+            if (dec.merchant) labels.set(row.template_key, dec.merchant);
+          } catch {
+            // unreadable: no label
+          }
+        }
+      }
+    } catch {
+      // no labels
+    }
+    return rules.map((r) => ({
+      templateKey: String(r.template_key),
+      answer: r.answer as TemplateAnswer,
+      updatedAt: Number(r.updated_at),
+      label: labels.get(r.template_key) ?? null,
+    }));
+  }
+
+  /** Forgets one saved answer: the next SMS of that template is handled as usual again. */
+  async deleteSmsTemplateRule(userId: string, templateKey: string) {
+    if (!/^tpl_[0-9a-f]{8}$/.test(templateKey || '')) throw new BadRequestException('Unknown message type.');
+    await this.dataSource.query(`DELETE FROM finance.sms_template_rules WHERE user_id = $1 AND template_key = $2`, [
+      userId,
+      templateKey,
+    ]);
+    return { success: true };
+  }
+
   async getUserMerchantTagRules(userId: string) {
     if (!userId) return [];
     return this.userMerchantTagRepository.find({
@@ -1256,24 +1509,21 @@ export class SyncService implements OnModuleInit {
         }),
       ]);
 
-      for (const tx of existingTxs) {
-        if (tx.encAmount != null) {
-          try {
-            const dec = await this.fieldCipherService.readTransactionDualRun(userId, tx);
-            tx.amount = dec.amount;
-            if (dec.merchant) tx.merchant = dec.merchant;
-          } catch {}
-        }
-      }
-      for (const inc of existingIncome) {
-        if (inc.encAmount != null) {
-          try {
-            const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
-            inc.amount = dec.amount;
-            if (dec.source) inc.source = dec.source;
-          } catch {}
-        }
-      }
+      // Existing rows must be READ before the duplicate check: an unread row looks like no row,
+      // and the import would add a copy. Any row that can't be read stops the import (503).
+      const unreadableExisting = new Set<string>([
+        ...(await this.readEncryptedRows(userId, existingTxs.filter((tx) => tx.encAmount != null), 'transaction', async (tx) => {
+          const dec = await this.fieldCipherService.readTransactionDualRun(userId, tx);
+          tx.amount = dec.amount;
+          if (dec.merchant) tx.merchant = dec.merchant;
+        })),
+        ...(await this.readEncryptedRows(userId, existingIncome.filter((inc) => inc.encAmount != null), 'income', async (inc) => {
+          const dec = await this.fieldCipherService.readIncomeDualRun(userId, inc);
+          inc.amount = dec.amount;
+          if (dec.source) inc.source = dec.source;
+        })),
+      ]);
+      if (unreadableExisting.size > 0) this.refuseUnreadable('statement import', unreadableExisting.size, userId);
 
       let addedTransactionsCount = 0;
       let addedIncomeCount = 0;
@@ -1417,7 +1667,7 @@ export class SyncService implements OnModuleInit {
         };
 
         if (item.type === 'debit') {
-          // Exact same SMS or Reference ID already processed — silently skip as idempotent no-op!
+          // Exact same SMS or Reference ID already processed â€” silently skip as idempotent no-op!
           if (existingTxs.some(isIdenticalDebit) || newTransactions.some(isIdenticalDebit)) {
             continue;
           }
@@ -1472,6 +1722,7 @@ export class SyncService implements OnModuleInit {
               timestamp: exactTimestamp,
               bankProfileId: isUnassigned ? null : data.bankProfileId,
               smsId: itemSmsId || 'ocr_extracted',
+              transferGroupId: item.transferGroupId || null,
               isAnomaly: amount > 5000,
               status: 'cleared',
               updatedAt: Date.now(),
@@ -1485,8 +1736,8 @@ export class SyncService implements OnModuleInit {
             // Do NOT silently drop! Dispatch an interactive duplicate alert under 'To review'
             const timeStr = new Date(exactTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             this.notificationsService.sendNotification(userId, {
-              title: `Potential Duplicate: ₹${amount}`,
-              body: `We noticed another ₹${amount} at ${item.merchant || 'Merchant'} around ${timeStr} in your uploaded statement. Add this transaction?`,
+              title: `Potential Duplicate: â‚¹${amount}`,
+              body: `We noticed another â‚¹${amount} at ${item.merchant || 'Merchant'} around ${timeStr} in your uploaded statement. Add this transaction?`,
               type: 'review',
               payload: {
                 action: 'duplicate_transaction_review',
@@ -1506,7 +1757,7 @@ export class SyncService implements OnModuleInit {
             }).catch((err) => this.logger.warn(`Failed to dispatch duplicate alert: ${err.message}`));
           }
         } else if (item.type === 'credit') {
-          // Exact same SMS or Reference ID already processed — silently skip as idempotent no-op!
+          // Exact same SMS or Reference ID already processed â€” silently skip as idempotent no-op!
           if (existingIncome.some(isIdenticalCredit) || newIncomeRecords.some(isIdenticalCredit)) {
             continue;
           }
@@ -1555,6 +1806,7 @@ export class SyncService implements OnModuleInit {
               category: item.category ? item.category.toLowerCase() : 'money_received',
               timestamp: exactTimestamp,
               bankProfileId: isUnassigned ? null : data.bankProfileId,
+              transferGroupId: item.transferGroupId || null,
               updatedAt: Date.now(),
               isDeleted: false,
             });
@@ -1565,8 +1817,8 @@ export class SyncService implements OnModuleInit {
           } else {
             const timeStr = new Date(exactTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             this.notificationsService.sendNotification(userId, {
-              title: `Potential Duplicate: ₹${amount}`,
-              body: `We noticed another credit of ₹${amount} from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`,
+              title: `Potential Duplicate: â‚¹${amount}`,
+              body: `We noticed another credit of â‚¹${amount} from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`,
               type: 'review',
               payload: {
                 action: 'duplicate_transaction_review',
@@ -1672,6 +1924,8 @@ export class SyncService implements OnModuleInit {
     preloadedUserRules?: Array<{ merchantNormalized: string; tag: string }>,
     /** The SMS text, when there is one: lets phrases like "income tax" or "towards credit card" count */
     body?: string,
+    /** The parser's SmsKind ("card_bill_payment", "emi_debit"...), checked after the user's rules */
+    kind?: string,
   ): Promise<string> {
     const name = (merchantName || '')
       .toLowerCase()
@@ -1718,7 +1972,7 @@ export class SyncService implements OnModuleInit {
     }
 
     // 2. Shared auto-tag rules (same as the app: merchant-tag-rules.ts)
-    return predictTag(merchantName, body, 'debit');
+    return predictTag(merchantName, body, 'debit', false, kind);
   }
 
   /**
@@ -1726,7 +1980,7 @@ export class SyncService implements OnModuleInit {
    * shared keyword rules know brands exactly, so they come first; the AI's pick fills in the
    * rest, and only when it is one of the app's tags (never a made-up "General" tag).
    */
-  private async scanCategory(
+  async scanCategory(
     tx: { merchant: string; category?: string; type?: string },
     userId: string,
     userRules?: Array<{ merchantNormalized: string; tag: string }>,
@@ -1861,7 +2115,8 @@ export class SyncService implements OnModuleInit {
     return this.syncStatementFile(userId, bankProfileId, fileBuffer, 'application/pdf', password);
   }
 
-  private async extractTextFromPdfBuffer(buffer: Buffer, password?: string): Promise<string> {
+  /** Also used by GlobalScanService for statements whose account isn't chosen yet. */
+  async extractTextFromPdfBuffer(buffer: Buffer, password?: string): Promise<string> {
     const PDFExtract = await loadPdfExtract();
     const pdfExtract = new PDFExtract();
     const options: PDFExtractOptions = { password };
@@ -2377,7 +2632,7 @@ export class SyncService implements OnModuleInit {
       }
       if (withdrawAmt > cur) {
         this.logger.warn(`[withdrawFromGoal] withdrawAmt (${withdrawAmt}) > cur (${cur}) for goal ${id}`);
-        throw new BadRequestException(`Withdrawal amount (₹${withdrawAmt}) exceeds available savings (₹${cur}).`);
+        throw new BadRequestException(`Withdrawal amount (â‚¹${withdrawAmt}) exceeds available savings (â‚¹${cur}).`);
       }
 
     const now = Date.now();
@@ -2649,10 +2904,13 @@ export class SyncService implements OnModuleInit {
       for (const k of smsReviewKeys(item)) keys.add(k);
       const ref = (item.referenceId || '').trim();
       if (ref) keys.add(ref);
+      if (item.notifId) keys.add(item.notifId);
     }
     const times = items.map((i) => i.timestamp);
-    const from = Math.min(...times) - SAME_SMS_WINDOW_MS;
-    const to = Math.max(...times) + SAME_SMS_WINDOW_MS;
+    // Wide enough for a notification and its SMS arriving minutes apart
+    const window = Math.max(SAME_SMS_WINDOW_MS, NOTIF_SMS_WINDOW_MS);
+    const from = Math.min(...times) - window;
+    const to = Math.max(...times) + window;
     const keyList = Array.from(keys);
 
     const repo: Repository<Transaction | IncomeRecord> =
@@ -2664,9 +2922,9 @@ export class SyncService implements OnModuleInit {
         new Brackets((qb) => {
           qb.where('r.timestamp BETWEEN :from AND :to', { from: String(from), to: String(to) });
           if (keyList.length > 0) {
-            qb.orWhere('r.smsId IN (:...keys)', { keys: keyList }).orWhere('r.contentId IN (:...keys)', {
-              keys: keyList,
-            });
+            qb.orWhere('r.smsId IN (:...keys)', { keys: keyList })
+              .orWhere('r.contentId IN (:...keys)', { keys: keyList })
+              .orWhere('r.notifId IN (:...keys)', { keys: keyList });
           }
         }),
       )
@@ -2689,7 +2947,10 @@ export class SyncService implements OnModuleInit {
             amount = dec.amount;
             party = dec.source || party;
           }
-        } catch {}
+        } catch {
+          // Unread, this row would not match its own SMS and a duplicate would be saved
+          this.refuseUnreadable('SMS duplicate check', 1, userId, entity.id);
+        }
       }
       entities.set(entity.id, entity);
       rows.push({
@@ -2701,6 +2962,7 @@ export class SyncService implements OnModuleInit {
         party,
         bankProfileId: entity.bankProfileId ?? null,
         isDeleted: !!entity.isDeleted,
+        notifId: entity.notifId ?? null,
       });
     }
     return { entities, rows };
@@ -2708,10 +2970,12 @@ export class SyncService implements OnModuleInit {
 
   /**
    * The single SMS ingestion path, shared by the live receiver and inbox re-scans.
-   * - Same SMS already stored → silent no-op (and any stale review for it is closed).
-   * - Row stored before SMS identities existed → claimed: the SMS identity is written onto it.
-   * - A different SMS, same amount and merchant within 2 minutes → one duplicate review, asked once.
-   * - Otherwise → new row.
+   * - Same SMS already stored â†’ silent no-op (and any stale review for it is closed).
+   * - Row stored before SMS identities existed â†’ claimed: the SMS identity is written onto it.
+   * - A different SMS, same amount and merchant within 2 minutes â†’ one duplicate review, asked once.
+   * - Completes a row created from a payment notification (merged): identity + account written,
+   *   amount counted in insertedTotal because the notification never moved the balance.
+   * - Otherwise â†’ new row.
    * Callers hold the user lock and apply balance changes for the rows returned in `inserted`.
    */
   private async ingestSmsItems(
@@ -2759,6 +3023,47 @@ export class SyncService implements OnModuleInit {
         }
         recordedKeys.push(...smsReviewKeys(item));
         outcomes[idx] = 'already_recorded';
+        continue;
+      }
+
+      if (match.kind === 'merge') {
+        // The payment notification came first; this SMS confirms it. Write the SMS identity and
+        // account onto that row. The notification never moved a balance, so this SMS does.
+        claimed.add(match.row.id);
+        const patch: {
+          smsId?: string;
+          contentId?: string;
+          bankProfileId?: string;
+          timestamp?: number;
+          encCounterparty?: Buffer;
+        } = {};
+        if (item.smsId) patch.smsId = item.smsId;
+        if (item.contentId) {
+          patch.contentId = item.contentId;
+          // A row with a content_id holds that SMS's exact sent time (isSameSms relies on it), and
+          // the bank's time is the authoritative one anyway
+          patch.timestamp = item.timestamp;
+        }
+        if (item.bankProfileId && !match.row.bankProfileId) patch.bankProfileId = item.bankProfileId;
+        const stored = entities.get(match.row.id);
+        if (item.counterpartyKey && stored && !stored.encCounterparty) {
+          patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(
+            userId,
+            ledger,
+            match.row.id,
+            item.counterpartyKey,
+          );
+        }
+        if (Object.keys(patch).length > 0) {
+          await repo.update({ id: match.row.id, userId }, { ...patch, updatedAt: Date.now() });
+          if (patch.smsId) match.row.smsId = patch.smsId;
+          if (patch.contentId) match.row.contentId = patch.contentId;
+          if (patch.bankProfileId) match.row.bankProfileId = patch.bankProfileId;
+          if (patch.timestamp) match.row.timestamp = patch.timestamp;
+        }
+        recordedKeys.push(...smsReviewKeys(item));
+        insertedTotal += item.amount;
+        outcomes[idx] = 'merged';
         continue;
       }
 
@@ -2815,7 +3120,7 @@ export class SyncService implements OnModuleInit {
       const category =
         item.category ||
         (item.merchant || item.body
-          ? await this.classifyCategory(item.merchant, userId, options.preloadedRules, item.body)
+          ? await this.classifyCategory(item.merchant, userId, options.preloadedRules, item.body, item.kind)
           : 'miscellaneous');
       const enc = await this.fieldCipherService.encryptTransactionFields(userId, txId, {
         amount: item.amount,
@@ -2837,6 +3142,7 @@ export class SyncService implements OnModuleInit {
         contentId: item.contentId ?? null,
         isAnomaly: item.amount > 5000,
         status: options.status || 'cleared',
+        templateKey: item.templateKey ?? null,
         updatedAt: Date.now(),
         isDeleted,
       });
@@ -2863,11 +3169,13 @@ export class SyncService implements OnModuleInit {
       // Same rules as the app: salary, refund/cashback, interest, money from yourself, else Money in
       category: item.category
         ? item.category.toLowerCase()
-        : predictTag(item.merchant, item.body, 'credit', !!item.isSalary),
+        : predictTag(item.merchant, item.body, 'credit', !!item.isSalary, item.kind),
       timestamp: item.timestamp,
       bankProfileId: item.bankProfileId ?? null,
       smsId: item.smsId || item.contentId || null,
       contentId: item.contentId ?? null,
+      status: options.status === 'needs_review' ? 'needs_review' : null,
+      templateKey: item.templateKey ?? null,
       updatedAt: Date.now(),
       isDeleted,
     });
@@ -2882,10 +3190,10 @@ export class SyncService implements OnModuleInit {
     const timeStr = new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const isCredit = item.type === 'credit';
     await this.notificationsService.sendNotification(userId, {
-      title: `Potential Duplicate: ₹${item.amount}`,
+      title: `Potential Duplicate: â‚¹${item.amount}`,
       body: isCredit
-        ? `We received another ₹${item.amount} credit from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`
-        : `We detected another ₹${item.amount} payment to ${item.merchant || 'Merchant'} around ${timeStr}. Was this a second payment?`,
+        ? `We received another â‚¹${item.amount} credit from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`
+        : `We detected another â‚¹${item.amount} payment to ${item.merchant || 'Merchant'} around ${timeStr}. Was this a second payment?`,
       type: 'review',
       payload: {
         action: 'duplicate_transaction_review',
@@ -2945,27 +3253,43 @@ export class SyncService implements OnModuleInit {
           contentId: t.contentId,
           bankProfileId,
           counterpartyKey: cleanCounterpartyKey(t.counterpartyKey),
+          kind: t.kind,
+          confidence: t.confidence,
+          templateKey: t.templateKey,
         };
       };
       const items = data.transactions.map(toItem).filter((i): i is SmsLedgerItem => !!i);
+
+      // Credits: the user's template answers first, then the confidence guard (as for real-time SMS)
+      const templateRules = items.some((i) => i.templateKey)
+        ? await this.loadTemplateRules(userId)
+        : new Map<string, TemplateAnswer>();
+      const decide = (i: SmsLedgerItem) => smsDecision(i.type, i.confidence, i.templateKey, templateRules);
 
       const preloadedRules = await this.userMerchantTagRepository.find({ where: { userId } }).catch(() => []);
       const debits = await this.ingestSmsItems(
         userId,
         'transactions',
-        items.filter((i) => i.type === 'debit'),
+        items.filter((i) => i.type === 'debit' && decide(i) !== 'drop'),
         { preloadedRules },
       );
       const credits = await this.ingestSmsItems(
         userId,
         'income',
-        items.filter((i) => i.type === 'credit'),
+        items.filter((i) => i.type === 'credit' && decide(i) === 'count'),
         { preloadedRules },
+      );
+      // Held for review: saved, but they never move the balance by their amount
+      const held = await this.ingestSmsItems(
+        userId,
+        'income',
+        items.filter((i) => i.type === 'credit' && decide(i) === 'review'),
+        { preloadedRules, status: 'needs_review' },
       );
 
       const addedTransactionsCount = debits.inserted.length;
-      const addedIncomeCount = credits.inserted.length;
-      const all = [...debits.outcomes, ...credits.outcomes];
+      const addedIncomeCount = credits.inserted.length + held.inserted.length;
+      const all = [...debits.outcomes, ...credits.outcomes, ...held.outcomes];
 
       if (bank) {
         if (data.applyBalanceChange === false) {
@@ -2976,8 +3300,23 @@ export class SyncService implements OnModuleInit {
           bank.lastSyncTimestamp = Date.now();
           bank.updatedAt = Date.now();
           await this.bankProfileRepository.save(bank);
+          // When that balance was stated: a credit held for review before it is already included
+          const statedAt = Math.max(
+            0,
+            ...data.transactions
+              .filter((t) => t.availableBalance !== undefined && t.availableBalance !== null)
+              .map((t) => Number(t.timestamp) || 0),
+          );
+          if (statedAt > 0) {
+            await this.dataSource
+              .query(
+                `UPDATE core.bank_profiles SET balance_as_of = GREATEST(COALESCE(balance_as_of, 0), $3) WHERE id = $1 AND user_id = $2`,
+                [bank.id, userId, Math.min(statedAt, Date.now() + 5 * 60 * 1000)],
+              )
+              .catch(() => undefined);
+          }
         } else if (addedTransactionsCount > 0 || addedIncomeCount > 0) {
-          // Only rows actually inserted move the balance
+          // Only rows actually inserted move the balance (not credits held for review)
           const change = credits.insertedTotal - debits.insertedTotal;
           if (change !== 0) {
             bank.currentBalance = Math.round((parseFloat(String(bank.currentBalance || 0)) + change) * 100) / 100;
@@ -2995,6 +3334,7 @@ export class SyncService implements OnModuleInit {
         addedIncomeCount,
         alreadyRecordedCount: all.filter((o) => o === 'already_recorded').length,
         reviewCount: all.filter((o) => o === 'review').length,
+        needsReviewCount: held.inserted.length,
         updatedBalance: bank ? bank.currentBalance : null,
       };
     });
@@ -3014,13 +3354,25 @@ export class SyncService implements OnModuleInit {
     }
 
     // Current apps parse on the phone and send only the extracted fields; legacy apps send the text
-    const parsed: ParsedTransaction | null = data.parsed
-      ? { ...data.parsed }
-      : parseSMS(data.sender, data.body || '');
+    // Apps older than message kinds send neither kind nor confidence
+    const parsed: (Omit<ParsedTransaction, 'kind' | 'confidence'> & Partial<Pick<ParsedTransaction, 'kind' | 'confidence'>>) | null =
+      data.parsed ? { ...data.parsed, kind: data.parsed.kind as SmsKind | undefined } : parseSMS(data.sender, data.body || '');
     if (!parsed) {
       this.logger.log(`Direct SMS ignored: Not a financial transaction pattern`);
       return { success: false, reason: 'not_transaction_pattern' };
     }
+    // Shadow mode: confidence is measured before anything acts on it (no message content logged)
+    this.logger.log(`Direct SMS parsed: kind=${parsed.kind ?? 'none'} confidence=${parsed.confidence ?? 'none'}`);
+    // A credit the parser isn't sure is real money in (a card repayment, a lender's message...)
+    // is kept but asked about, never counted or announced on its own. Older phones send no score.
+    const templateKey = data.parsed?.templateKey;
+    const rules = templateKey ? await this.loadTemplateRules(userId) : new Map<string, TemplateAnswer>();
+    const decision = smsDecision(parsed.type, parsed.confidence, templateKey, rules);
+    if (decision === 'drop') {
+      this.logger.log(`Direct SMS ignored: the user marked this template as not ${parsed.type === 'credit' ? 'money in' : 'money out'}`);
+      return { success: false, reason: 'user_template_rule' };
+    }
+    const needsReview = decision === 'review';
 
     const parsedSuffix = (parsed.accountSuffix || '').replace(/\D/g, '').slice(-4);
 
@@ -3083,11 +3435,18 @@ export class SyncService implements OnModuleInit {
       contentId,
       bankProfileId: matchedBank ? matchedBank.id : null,
       counterpartyKey: cleanCounterpartyKey(parsed.counterpartyKey),
+      kind: parsed.kind,
+      confidence: parsed.confidence,
+      templateKey,
     };
 
     if (!matchedBank) {
       // Review Queue (bankProfileId: null) without touching any bank balance; a retried SMS is still a no-op
       const { outcomes } = await this.ingestSmsItems(userId, 'transactions', [smsItem], { status: 'pending_review' });
+      if (outcomes[0] === 'merged') {
+        await this.invalidateUserSyncCache(userId);
+        return { success: true, merged: true, message: 'Matched to the payment notification' };
+      }
       if (outcomes[0] !== 'recorded') {
         return {
           success: true,
@@ -3118,7 +3477,12 @@ export class SyncService implements OnModuleInit {
     }
 
     const ledger = parsed.type === 'debit' ? 'transactions' : 'income';
-    const { outcomes } = await this.ingestSmsItems(userId, ledger, [smsItem]);
+    const { outcomes } = await this.ingestSmsItems(
+      userId,
+      ledger,
+      [smsItem],
+      needsReview ? { status: 'needs_review' } : {},
+    );
     const outcome = outcomes[0];
 
     if (outcome === 'already_recorded') {
@@ -3138,18 +3502,32 @@ export class SyncService implements OnModuleInit {
       parsed.availableBalance !== undefined && !isNaN(parsed.availableBalance) && parsed.availableBalance >= 0
         ? parsed.availableBalance
         : undefined;
-    const newBalance = await this.applySmsBalance(
-      userId,
-      matchedBank,
-      Math.min(txTime, Date.now() + 5 * 60 * 1000), // a phone clock set ahead can't block later SMS
-      statedBalance !== undefined ? { absolute: statedBalance } : { delta: parsed.type === 'debit' ? -parsed.amount : parsed.amount },
-    );
+    // A credit under review moves the balance only by a balance the bank states, never by its amount
+    const balanceChange =
+      statedBalance !== undefined
+        ? { absolute: statedBalance }
+        : needsReview && outcome !== 'merged'
+          ? null
+          : { delta: parsed.type === 'debit' ? -parsed.amount : parsed.amount };
+    const newBalance = balanceChange
+      ? await this.applySmsBalance(
+          userId,
+          matchedBank,
+          Math.min(txTime, Date.now() + 5 * 60 * 1000), // a phone clock set ahead can't block later SMS
+          balanceChange,
+        )
+      : null;
 
     await this.invalidateUserSyncCache(userId);
 
+    const underReview = needsReview && outcome !== 'merged';
     return {
       success: true,
-      ingested,
+      // A merged SMS completed a payment the notification already announced: no second alert.
+      // A credit under review isn't announced as money received either.
+      ingested: outcome === 'merged' || underReview ? false : ingested,
+      merged: outcome === 'merged' || undefined,
+      needsReview: underReview || undefined,
       type: parsed.type,
       amount: parsed.amount,
       updatedBalance: newBalance,
@@ -3158,6 +3536,149 @@ export class SyncService implements OnModuleInit {
       merchant: parsed.merchant,
     };
     });
+  }
+
+  /**
+   * A payment-app notification (GPay, PhonePe, a bank app...) parsed on the phone.
+   *
+   * Notifications usually arrive seconds before the bank SMS for the same payment, and some
+   * users get no SMS at all. One payment must be one row, so (sms-dedupe.util.ts):
+   *  - already announced (retry, or a second app with the same UPI reference) → no-op
+   *  - SMS already stored → the notification is attached to that row
+   *  - otherwise → a new row, which the SMS completes when it arrives (`merged`)
+   * Notifications never move a balance: the bank SMS carries the real one.
+   */
+  async ingestDirectNotification(userId: string, data: DirectNotificationDto) {
+    return this.withUserLock(userId, async () => {
+      const source = NOTIFICATION_SOURCES[data.source];
+      if (!source) {
+        this.logger.log(`Direct notification ignored: ${data.source} is not a supported app`);
+        return { success: false, reason: 'unsupported_source' };
+      }
+
+      const parsed = data.parsed;
+      const bankProfiles = await this.bankProfileRepository.find({ where: { userId, isDeleted: false } });
+      const suffix = (parsed.accountSuffix || '').replace(/\D/g, '').slice(-4);
+      const sourceBank = (source.bankName || '').toLowerCase();
+      const ofSourceBank = sourceBank
+        ? bankProfiles.filter((b) => (b.bankName || '').toLowerCase().includes(sourceBank))
+        : bankProfiles;
+
+      let matchedBank: BankProfile | null = null;
+      if (/^\d{4}$/.test(suffix)) {
+        matchedBank =
+          ofSourceBank.find((b) => (b.accountNumberSuffix || '').replace(/\D/g, '').slice(-4) === suffix) ||
+          ofSourceBank.find((b) => this.debitCardsOf(b).includes(suffix)) ||
+          null;
+      } else if (sourceBank && ofSourceBank.length === 1) {
+        // A bank app with one account at that bank
+        matchedBank = ofSourceBank[0];
+      }
+      if (matchedBank && matchedBank.smsConsent === false) {
+        return { success: false, reason: 'consent_disabled' };
+      }
+
+      // A phone clock set ahead can't place a payment in the future
+      const timestamp = Math.min(Number(data.timestamp) || Date.now(), Date.now() + 5 * 60 * 1000);
+      const ref = (parsed.referenceId || '').trim() || undefined;
+      const ledger = parsed.type === 'debit' ? 'transactions' : 'income';
+      const item: SmsLedgerItem = {
+        type: parsed.type,
+        amount: parsed.amount,
+        merchant: parsed.merchant || '',
+        timestamp,
+        referenceId: ref,
+        // The UPI reference is the identity the bank SMS will carry too
+        smsId: ref ? `ref_${ref}` : data.notifId,
+        bankProfileId: matchedBank ? matchedBank.id : null,
+        counterpartyKey: cleanCounterpartyKey(parsed.counterpartyKey),
+        notifId: data.notifId,
+      };
+
+      const { rows, entities } = await this.loadSmsLedgerRows(userId, ledger, [item]);
+      const match = classifyNotification(rows, {
+        amount: item.amount,
+        timestamp,
+        notifId: data.notifId,
+        referenceId: ref,
+        bankProfileId: item.bankProfileId,
+      });
+      const repo: Repository<any> = ledger === 'transactions' ? this.transactionRepository : this.incomeRecordRepository;
+
+      if (match.kind === 'same') {
+        return { success: true, duplicate: true, idempotent: true };
+      }
+
+      if (match.kind === 'attach') {
+        const patch: { notifId: string; updatedAt: number; encCounterparty?: Buffer } = {
+          notifId: data.notifId,
+          updatedAt: Date.now(),
+        };
+        const stored = entities.get(match.row.id);
+        if (item.counterpartyKey && stored && !stored.encCounterparty) {
+          patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(
+            userId,
+            ledger,
+            match.row.id,
+            item.counterpartyKey,
+          );
+        }
+        await repo.update({ id: match.row.id, userId }, patch);
+        await this.invalidateUserSyncCache(userId);
+        return { success: true, duplicate: true, merged: true };
+      }
+
+      const entity = await this.buildSmsLedgerEntity(userId, ledger, item, {
+        status: 'cleared',
+        idPrefix: ledger === 'transactions' ? 'tx_notif_' : 'income_notif_',
+      });
+      entity.notifId = data.notifId;
+      await repo.save(entity);
+      await this.invalidateUserSyncCache(userId);
+
+      return {
+        success: true,
+        ingested: true,
+        type: parsed.type,
+        amount: parsed.amount,
+        merchant: parsed.merchant,
+        appName: source.appName,
+        bankName: matchedBank ? matchedBank.bankName : null,
+        accountSuffix: matchedBank ? matchedBank.accountNumberSuffix : null,
+      };
+    });
+  }
+
+  /** Saves the user's answer for the template of an income row's SMS (no-op when it has none). */
+  private async saveTemplateRule(
+    m: EntityManager,
+    userId: string,
+    entity: 'income' | 'transaction',
+    rowId: string,
+    answer: TemplateAnswer,
+  ) {
+    const table = entity === 'income' ? 'finance.income_records' : 'finance.transactions';
+    const [row] = await m.query(`SELECT template_key FROM ${table} WHERE id = $1 AND user_id = $2`, [rowId, userId]);
+    const key = row?.template_key;
+    if (!key || !/^tpl_[0-9a-f]{8}$/.test(key)) return;
+    await m.query(
+      `INSERT INTO finance.sms_template_rules (user_id, template_key, answer, updated_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, template_key) DO UPDATE SET answer = EXCLUDED.answer, updated_at = EXCLUDED.updated_at`,
+      [userId, key, answer, Date.now()],
+    );
+  }
+
+  /** The user's saved answers per SMS template. Unreadable table: no rules (never blocks an SMS). */
+  private async loadTemplateRules(userId: string): Promise<Map<string, TemplateAnswer>> {
+    try {
+      const rows = await this.dataSource.query(
+        `SELECT template_key, answer FROM finance.sms_template_rules WHERE user_id = $1`,
+        [userId],
+      );
+      return new Map((rows || []).map((r: any) => [String(r.template_key), r.answer as TemplateAnswer]));
+    } catch {
+      return new Map();
+    }
   }
 
   /**
@@ -3233,7 +3754,7 @@ export class SyncService implements OnModuleInit {
   private async promptDebitCardLink(
     userId: string,
     cardSuffix: string,
-    parsed: ParsedTransaction,
+    parsed: Pick<ParsedTransaction, 'amount' | 'merchant' | 'type' | 'bankName'>,
     candidateBanks: BankProfile[],
   ) {
     const key = `debit_card_prompt:${userId}:${cardSuffix}`;
@@ -3244,7 +3765,7 @@ export class SyncService implements OnModuleInit {
     const where = parsed.merchant && !/^(?:spends|credits)$/i.test(parsed.merchant) ? ` at ${parsed.merchant}` : '';
     await this.notificationsService.sendNotification(userId, {
       title: `New ${bankName} debit card spotted`,
-      body: `₹${parsed.amount} was spent${where} with card ••${cardSuffix}. Link it to your account so card spends are tracked automatically.`,
+      body: `â‚¹${parsed.amount} was spent${where} with card â€¢â€¢${cardSuffix}. Link it to your account so card spends are tracked automatically.`,
       type: 'review',
       payload: {
         action: 'link_debit_card',
@@ -3274,7 +3795,7 @@ export class SyncService implements OnModuleInit {
       if (other.id === bank.id) continue;
       const clash = clean.find((s) => this.debitCardsOf(other).includes(s));
       if (clash) {
-        throw new BadRequestException(`Card ••${clash} is already linked to ${other.bankName} ••${other.accountNumberSuffix}.`);
+        throw new BadRequestException(`Card â€¢â€¢${clash} is already linked to ${other.bankName} â€¢â€¢${other.accountNumberSuffix}.`);
       }
     }
 
@@ -3623,6 +4144,44 @@ export class SyncService implements OnModuleInit {
     );
   }
 
+  /**
+   * Amount and text (merchant or source) of an existing outbox row, read from its encrypted
+   * copy, or from the legacy plaintext columns for a row that was never encrypted. Refuses
+   * (503) when neither can be read, so nothing is ever re-saved as ₹0.
+   */
+  private async outboxRowFields(
+    userId: string,
+    entity: string,
+    entityId: string,
+    row: any,
+    rowVersion: bigint,
+  ): Promise<{ amount: number; text: string | null }> {
+    if (!row.enc_amount) {
+      if (row.amount == null || isNaN(Number(row.amount))) return this.refuseUnreadable('outbox row (no amount)', 1, userId, entityId);
+      return { amount: Number(row.amount), text: row.text_field ?? null };
+    }
+    try {
+      if (entity === 'transaction') {
+        const dec = await this.fieldCipherService.decryptTransactionFields(userId, {
+          id: entityId,
+          encAmount: row.enc_amount,
+          encMerchant: row.enc_text,
+          rowVersion,
+        } as any);
+        return { amount: Number(dec.amount), text: dec.merchant };
+      }
+      const dec = await this.fieldCipherService.decryptIncomeFields(userId, {
+        id: entityId,
+        encAmount: row.enc_amount,
+        encSource: row.enc_text,
+        rowVersion,
+      } as any);
+      return { amount: Number(dec.amount), text: dec.source };
+    } catch {
+      return this.refuseUnreadable('outbox row', 1, userId, entityId);
+    }
+  }
+
   /** Plain amount of an existing outbox row (stored encrypted-only for manual entries). */
   private async outboxRowAmount(
     userId: string,
@@ -3651,8 +4210,91 @@ export class SyncService implements OnModuleInit {
       } as any);
       return Math.abs(Number(dec.amount) || 0);
     } catch {
-      return 0;
+      // Returning 0 here would leave the old amount on the account balance forever
+      return this.refuseUnreadable('outbox balance update', 1, userId, entityId);
     }
+  }
+
+  /**
+   * Changes plain columns (category, deleted flag, transfer group) on a transaction or income
+   * row the way the database requires: every update raises row_version by exactly 1 (trigger
+   * finance.enforce_row_version_rules), and row_version is bound into each encrypted field, so
+   * the row is decrypted and re-encrypted under the next version in the same UPDATE. Locked
+   * while it changes, and written only if nobody changed it meanwhile. Returns false when the
+   * row doesn't exist (or isn't this user's); refuses (503) when it can't be read.
+   */
+  async updateLedgerRow(
+    userId: string,
+    ledger: 'transactions' | 'income',
+    id: string,
+    changes: { category?: string; isDeleted?: boolean; transferGroupId?: string | null },
+  ): Promise<boolean> {
+    const table = ledger === 'transactions' ? 'finance.transactions' : 'finance.income_records';
+    const textCol = ledger === 'transactions' ? 'enc_merchant' : 'enc_source';
+    const idxCol = ledger === 'transactions' ? 'merchant_idx' : 'source_idx';
+
+    return this.dataSource.transaction(async (m) => {
+      const [row] = await m.query(
+        `SELECT id, row_version, enc_amount, ${textCol} AS enc_text, enc_note, amount
+           FROM ${table} WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [id, userId],
+      );
+      if (!row) return false;
+      const ver = BigInt(row.row_version ?? 1);
+
+      let enc: { encAmount: Buffer; encText: Buffer | null; encNote: Buffer | null; idx: Buffer | null; rowVersion: bigint };
+      if (row.enc_amount) {
+        try {
+          if (ledger === 'transactions') {
+            const d = await this.fieldCipherService.decryptTransactionFields(userId, { id, encAmount: row.enc_amount, encMerchant: row.enc_text, encNote: row.enc_note, rowVersion: ver } as any);
+            const e = await this.fieldCipherService.encryptTransactionFields(userId, id, { amount: d.amount, merchant: d.merchant, note: d.note }, ver);
+            enc = { encAmount: e.encAmount, encText: e.encMerchant, encNote: e.encNote, idx: e.merchantIdx, rowVersion: e.rowVersion };
+          } else {
+            const d = await this.fieldCipherService.decryptIncomeFields(userId, { id, encAmount: row.enc_amount, encSource: row.enc_text, encNote: row.enc_note, rowVersion: ver } as any);
+            const e = await this.fieldCipherService.encryptIncomeFields(userId, id, { amount: d.amount, source: d.source, note: d.note }, ver);
+            enc = { encAmount: e.encAmount, encText: e.encSource, encNote: e.encNote, idx: e.sourceIdx, rowVersion: e.rowVersion };
+          }
+        } catch {
+          return this.refuseUnreadable(`update ${ledger} row`, 1, userId, id);
+        }
+      } else {
+        // A legacy row with no encrypted copy: nothing is bound to its version
+        enc = { encAmount: null as any, encText: null, encNote: null, idx: null, rowVersion: ver + 1n };
+      }
+
+      const sets: string[] = ['row_version = $3', 'updated_at = $4'];
+      const params: any[] = [id, userId, enc.rowVersion.toString(), Date.now(), ver.toString()];
+      if (row.enc_amount) {
+        params.push(enc.encAmount, enc.encText, enc.encNote, enc.idx);
+        sets.push(`enc_amount = $${params.length - 3}`, `${textCol} = $${params.length - 2}`, `enc_note = $${params.length - 1}`, `${idxCol} = $${params.length}`);
+      }
+      if (changes.category !== undefined) { params.push(changes.category); sets.push(`category = $${params.length}`); }
+      if (changes.isDeleted !== undefined) { params.push(changes.isDeleted); sets.push(`is_deleted = $${params.length}`); }
+      if (changes.transferGroupId !== undefined) { params.push(changes.transferGroupId); sets.push(`transfer_group_id = $${params.length}`); }
+
+      const res = await m.query(
+        `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $1 AND user_id = $2 AND row_version = $5 RETURNING 1`,
+        params,
+      );
+      if (!Array.isArray(res) || res.length === 0) {
+        throw new ServiceUnavailableException('This entry changed while it was being saved. Please try again.');
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Stops a request that would act on a row it could not read: raises an alert and answers
+   * 503, so the phone keeps the change in its outbox and retries, instead of the server
+   * guessing 0 (a wrong balance, a row re-saved as â‚¹0, or a duplicate).
+   */
+  private refuseUnreadable(where: string, rows: number, userId: string, rowId?: string): never {
+    this.dataHealth?.record(
+      'decrypt_failure',
+      `${where}: ${rows} row(s) could not be read${rowId ? ` (${rowId})` : ''}; request refused`,
+      userId,
+    );
+    throw new ServiceUnavailableException('Some of your data cannot be read right now. Please try again in a minute.');
   }
 
   private async applyOne(m: EntityManager, userId: string, op: any): Promise<OpResult> {
@@ -3678,7 +4320,7 @@ export class SyncService implements OnModuleInit {
 
     // 2. Lock the row so two devices editing it are serialized, then check ownership.
     const [row] = await m.query(
-      `SELECT user_id, updated_at, row_version, amount, ${spec.textField} as text_field, enc_amount, ${textCol} as enc_text, bank_profile_id, is_deleted FROM ${spec.table} WHERE id=$1 FOR UPDATE`,
+      `SELECT user_id, updated_at, row_version, amount, ${spec.textField} as text_field, enc_amount, ${textCol} as enc_text, bank_profile_id, is_deleted, status, timestamp FROM ${spec.table} WHERE id=$1 FOR UPDATE`,
       [op.entityId],
     );
     if (row && row.user_id !== userId) throw new RejectOp('forbidden');
@@ -3708,11 +4350,15 @@ export class SyncService implements OnModuleInit {
         let encText: Buffer | null = null;
         let textIdx: Buffer | null = null;
 
+        // The deletion marker keeps the row's real amount and text, read from its encrypted
+        // copy (the plaintext columns are empty: re-encrypting them would save ₹0 and a blank
+        // name over the deleted row). Unreadable: the delete is refused and retried.
+        const kept = await this.outboxRowFields(userId, op.entity, op.entityId, row, expectedRowVersion);
         if (op.entity === 'transaction') {
           const enc = await this.fieldCipherService.encryptTransactionFields(
             userId,
             op.entityId,
-            { amount: Number(row.amount ?? 0), merchant: row.text_field },
+            { amount: kept.amount, merchant: kept.text },
             expectedRowVersion,
           );
           encAmount = enc.encAmount;
@@ -3722,7 +4368,7 @@ export class SyncService implements OnModuleInit {
           const enc = await this.fieldCipherService.encryptIncomeFields(
             userId,
             op.entityId,
-            { amount: Number(row.amount ?? 0), source: row.text_field },
+            { amount: kept.amount, source: kept.text },
             expectedRowVersion,
           );
           encAmount = enc.encAmount;
@@ -3739,12 +4385,18 @@ export class SyncService implements OnModuleInit {
         if (Array.isArray(res) && res.length === 0) throw new Error('delete_concurrency_race');
 
         // Same balance effect as deleteTransactionEntry: a removed spend goes back to the
-        // account, a removed income comes off it. Skipped if the row was already deleted.
-        if (!wasDeleted && rowBankProfileId) {
+        // account, a removed income comes off it. Skipped if the row was already deleted, and
+        // for a credit still under review: its amount was never added to the balance.
+        const neverCounted = op.entity === 'income' && row.status === 'needs_review';
+        if (!wasDeleted && rowBankProfileId && !neverCounted) {
           const amount = await this.outboxRowAmount(userId, op.entity, op.entityId, row, expectedRowVersion);
           if (amount) {
             await this.adjustBankBalance(m, userId, rowBankProfileId, op.entity === 'transaction' ? amount : -amount);
           }
+        }
+        // "Not money in" / "not money out" for every SMS like this one
+        if (op.payload?.rememberTemplate === true) {
+          await this.saveTemplateRule(m, userId, op.entity, op.entityId, op.entity === 'income' ? 'not_money_in' : 'not_money_out');
         }
       }
       return { idemKey: op.idemKey, status: 'applied' }; // unknown id: nothing to tombstone
@@ -3826,6 +4478,8 @@ export class SyncService implements OnModuleInit {
       let targetText = f[spec.textField];
 
       if ((targetAmount == null || targetText == null) && row.enc_amount) {
+        // An edit that doesn't send the amount keeps the stored one. If it can't be read, the
+        // edit is refused: falling through would re-save the row as â‚¹0.
         if (op.entity === 'transaction') {
           try {
             const dec = await this.fieldCipherService.decryptTransactionFields(userId, {
@@ -3836,7 +4490,9 @@ export class SyncService implements OnModuleInit {
             } as any);
             if (targetAmount == null) targetAmount = dec.amount;
             if (targetText == null) targetText = dec.merchant;
-          } catch {}
+          } catch {
+            this.refuseUnreadable('outbox edit', 1, userId, op.entityId);
+          }
         } else {
           try {
             const dec = await this.fieldCipherService.decryptIncomeFields(userId, {
@@ -3847,11 +4503,17 @@ export class SyncService implements OnModuleInit {
             } as any);
             if (targetAmount == null) targetAmount = dec.amount;
             if (targetText == null) targetText = dec.source;
-          } catch {}
+          } catch {
+            this.refuseUnreadable('outbox edit', 1, userId, op.entityId);
+          }
         }
       }
 
-      if (targetAmount == null) targetAmount = Number(row.amount ?? 0);
+      // No amount sent and none stored to keep: refuse rather than save the row as ₹0
+      if (targetAmount == null) {
+        if (row.amount == null || isNaN(Number(row.amount))) this.refuseUnreadable('outbox edit (no amount)', 1, userId, op.entityId);
+        targetAmount = Number(row.amount);
+      }
       if (targetText == null) targetText = row.text_field ?? '';
 
       let encAmount: Buffer;
@@ -3906,6 +4568,24 @@ export class SyncService implements OnModuleInit {
         if (oldBankId) await this.adjustBankBalance(m, userId, oldBankId, cents(-sign * oldAmount));
         if (newBankId) await this.adjustBankBalance(m, userId, newBankId, cents(sign * newAmount));
       }
+
+      // "Yes, money in" for a credit held back for review: its amount was never added to the
+      // balance. Add it now, unless the bank stated a balance at or after that SMS (that
+      // balance already includes it).
+      if (op.entity === 'income' && row.status === 'needs_review' && f.status === 'cleared' && newBankId && newAmount) {
+        await m.query(
+          `UPDATE core.bank_profiles
+              SET current_balance = ROUND((COALESCE(current_balance, 0) + $3)::numeric, 2),
+                  last_sync_timestamp = $5, updated_at = $5
+            WHERE id = $1 AND user_id = $2 AND is_deleted = false
+              AND (balance_as_of IS NULL OR balance_as_of < $4)`,
+          [newBankId, userId, cents(newAmount), Math.min(Number(row.timestamp) || 0, Date.now() + 5 * 60 * 1000), Date.now()],
+        );
+      }
+      // "Money in" / "money out" for every SMS like this one: never asked about again
+      if (f.status === 'cleared' && op.payload?.rememberTemplate === true) {
+        await this.saveTemplateRule(m, userId, op.entity, op.entityId, op.entity === 'income' ? 'money_in' : 'money_out');
+      }
     }
     return { idemKey: op.idemKey, status: 'applied' };
   }
@@ -3950,8 +4630,19 @@ export class SyncService implements OnModuleInit {
     str('category', 40, isInsert);
     str(spec.textField, 120, isInsert);
     if (spec.table === 'finance.transactions' && p.status != null) {
-      if (!['cleared', 'pending'].includes(p.status)) throw new RejectOp('bad_status');
+      if (!['cleared', 'pending', 'needs_review_counted'].includes(p.status)) throw new RejectOp('bad_status');
       out.status = p.status;
+    }
+    // Income: the app answers a review ("yes, money in" → cleared), or flags an older row the
+    // new parser doubts (needs_review_counted: its amount is already in the balance). Only the
+    // server holds a new credit back (needs_review), since only it knows the balance wasn't moved.
+    if (spec.table === 'finance.income_records' && p.status != null) {
+      if (p.status !== 'cleared' && p.status !== 'needs_review_counted') throw new RejectOp('bad_status');
+      out.status = p.status;
+    }
+    if (p.templateKey != null) {
+      if (typeof p.templateKey !== 'string' || !/^tpl_[0-9a-f]{8}$/.test(p.templateKey)) throw new RejectOp('bad_template');
+      out.templateKey = p.templateKey;
     }
     if ('bankProfileId' in p) {
       if (
@@ -3971,6 +4662,16 @@ export class SyncService implements OnModuleInit {
         throw new RejectOp('bad_counterparty');
       }
       out.counterpartyId = p.counterpartyId;
+    }
+    // Self transfer: both sides carry the same id; null unlinks this side
+    if ('transferGroupId' in p) {
+      if (
+        p.transferGroupId !== null &&
+        (typeof p.transferGroupId !== 'string' || !TRANSFER_GROUP_ID_PATTERN.test(p.transferGroupId))
+      ) {
+        throw new RejectOp('bad_transfer_group');
+      }
+      out.transferGroupId = p.transferGroupId;
     }
     return out;
   }

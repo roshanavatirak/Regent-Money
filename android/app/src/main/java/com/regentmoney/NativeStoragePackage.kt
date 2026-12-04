@@ -14,7 +14,8 @@ class NativeStoragePackage : ReactPackage {
             SmsModule(reactContext),
             AttributionModule(reactContext),
             VoiceRecognizerModule(reactContext),
-            PhoneHintModule(reactContext)
+            PhoneHintModule(reactContext),
+            com.regentmoney.notif.NotificationAccessModule(reactContext)
         )
     }
 

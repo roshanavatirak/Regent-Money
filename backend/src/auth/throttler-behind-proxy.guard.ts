@@ -34,7 +34,8 @@ export function signedUserIdOf(req: Record<string, any>): string | null {
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return null;
   const parts = header.slice(7).split('.');
   if (parts.length !== 3) return null;
-  const secret = process.env.JWT_SECRET || 'default-jwt-secret-key-1234';
+  // Required at boot (config/env.validation.ts), so there is no guessable fallback
+  const secret = process.env.JWT_SECRET as string;
   try {
     const head = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
     if (head?.alg !== 'HS256') return null;

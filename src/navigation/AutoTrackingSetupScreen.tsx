@@ -32,7 +32,9 @@ import Animated, {
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
-import { useTheme, usePrivacyModalStore, useBankStore } from '../store';
+import { useTheme, usePrivacyModalStore, useBankStore, useTransactionStore } from '../store';
+import { AddBankModal } from './AddBankModal';
+import { getCategory } from '../constants/categories';
 import { mmkvStorage } from '../db/mmkv';
 import { smsPermissionService } from '../services/smsPermissionService';
 import { smsCatchupService } from '../services/smsCatchupService';
@@ -51,7 +53,7 @@ const BACKEND_URL = getBackendUrl();
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
 
-type Phase = 'intro' | 'scanning' | 'review_banks' | 'done';
+type Phase = 'intro' | 'scanning' | 'review_banks' | 'done' | 'another_way';
 
 interface AutoTrackingSetupScreenProps {
   navigation: any;
@@ -136,6 +138,36 @@ export const AutoTrackingSetupScreen: React.FC<AutoTrackingSetupScreenProps> = (
     goToMain();
   };
 
+  // No SMS (Not now, or denied): offer another way in instead of an empty dashboard
+  const [addBankOpen, setAddBankOpen] = useState(false);
+  const [banksAdded, setBanksAdded] = useState(0);
+  const anotherWay = () => {
+    if (Platform.OS === 'android' && (useBankStore.getState().bankProfiles || []).length === 0) setPhase('another_way');
+    else finish();
+  };
+  const addPaymentFirst = () => {
+    finish();
+    setTimeout(() => navigation.navigate('ManualTransaction'), 350);
+  };
+
+  // "You spent ₹X in the last 30 days. Food took the most." for the done screen
+  const transactions = useTransactionStore((st) => st.transactions);
+  const story = useMemo(() => {
+    const since = Date.now() - 30 * 86_400_000;
+    const byCat = new Map<string, number>();
+    let total = 0;
+    for (const t of transactions as any[]) {
+      if (!t || t.isDeleted || t.type === 'credit' || Number(t.timestamp) < since) continue;
+      const amt = Math.abs(Number(t.amount) || 0);
+      total += amt;
+      const cat = getCategory(String(t.category || 'other')).label;
+      byCat.set(cat, (byCat.get(cat) || 0) + amt);
+    }
+    if (!(total > 0)) return null;
+    const top = [...byCat.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    return { total: `₹${Math.round(total).toLocaleString('en-IN')}`, top };
+  }, [transactions]);
+
   const allow = async () => {
     if (Platform.OS !== 'android') {
       finish();
@@ -144,7 +176,7 @@ export const AutoTrackingSetupScreen: React.FC<AutoTrackingSetupScreenProps> = (
     try {
       const granted = await smsPermissionService.requestSmsPermissions();
       if (!granted) {
-        finish();
+        anotherWay();
         return;
       }
 
@@ -386,7 +418,7 @@ export const AutoTrackingSetupScreen: React.FC<AutoTrackingSetupScreenProps> = (
 
           <Animated.View entering={FadeInDown.delay(380).duration(450)}>
             <PrimaryButton label="Allow SMS access" onPress={allow} />
-            <Pressable onPress={finish} style={s.secondary} accessibilityRole="button">
+            <Pressable onPress={anotherWay} style={s.secondary} accessibilityRole="button">
               <Text style={[s.secondaryText, { color: muted }]}>Not now</Text>
             </Pressable>
           </Animated.View>
@@ -664,7 +696,11 @@ export const AutoTrackingSetupScreen: React.FC<AutoTrackingSetupScreenProps> = (
                 <Text style={[s.stateTitle, { color: ink, marginTop: 6, fontFamily: display, fontWeight: display ? undefined : '800' }]}>
                   transaction{found === 1 ? '' : 's'} added
                 </Text>
-                <Text style={[s.stateSub, { color: muted }]}>From the last 30 days. New payments will appear as they happen.</Text>
+                <Text style={[s.stateSub, { color: muted }]}>
+                  {story
+                    ? `You spent ${story.total} in the last 30 days.${story.top ? ` ${story.top} took the most.` : ''}`
+                    : 'From the last 30 days. New payments will appear as they happen.'}
+                </Text>
               </>
             ) : (
               <>
@@ -683,6 +719,75 @@ export const AutoTrackingSetupScreen: React.FC<AutoTrackingSetupScreenProps> = (
         </>
       )}
 
+      {phase === 'another_way' && (
+        <>
+          <ScrollView style={s.scroll} contentContainerStyle={s.body} showsVerticalScrollIndicator={false}>
+            <Animated.View entering={FadeInDown.duration(400)}>
+              <Text style={[s.wayTitle, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}>
+                No problem.{'\n'}Start another way.
+              </Text>
+              <Text style={[s.waySub, { color: muted }]}>Regent works without SMS. You add your banks, it does the sums.</Text>
+            </Animated.View>
+            <Animated.View entering={FadeInDown.delay(120).duration(400)} style={{ gap: 10, marginTop: 22 }}>
+              <Pressable
+                onPress={() => setAddBankOpen(true)}
+                style={({ pressed }) => [s.wayOption, { backgroundColor: surface, borderColor: accent, borderWidth: 1.5 }, pressed && { opacity: 0.85 }]}
+                accessibilityRole="button"
+              >
+                <View style={[s.wayIcon, { backgroundColor: soft }]}>
+                  <Feather name="home" size={18} color={accent} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.wayOptionTitle, { color: ink }]}>{banksAdded > 0 ? 'Add another bank' : 'Add your bank'}</Text>
+                  <Text style={[s.wayOptionSub, { color: muted }]}>Bank, last 4 digits, balance</Text>
+                </View>
+                <Feather name="chevron-right" size={18} color={muted} />
+              </Pressable>
+              <Pressable
+                onPress={addPaymentFirst}
+                style={({ pressed }) => [s.wayOption, { backgroundColor: surface, borderColor: line, borderWidth: 1 }, pressed && { opacity: 0.85 }]}
+                accessibilityRole="button"
+              >
+                <View style={[s.wayIcon, { backgroundColor: isDark ? 'rgba(125,184,255,0.16)' : '#DCEBFF' }]}>
+                  <Feather name="mic" size={18} color={isDark ? '#7DB8FF' : '#1450A3'} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.wayOptionTitle, { color: ink }]}>Add a payment</Text>
+                  <Text style={[s.wayOptionSub, { color: muted }]}>Type it, or say it to Regent</Text>
+                </View>
+                <Feather name="chevron-right" size={18} color={muted} />
+              </Pressable>
+              {banksAdded > 0 && (
+                <View style={[s.wayAdded, { backgroundColor: soft }]}>
+                  <Feather name="check-circle" size={16} color={accent} />
+                  <Text style={[s.wayOptionSub, { color: accent, fontWeight: '700' }]}>
+                    {banksAdded} bank{banksAdded === 1 ? '' : 's'} added
+                  </Text>
+                </View>
+              )}
+            </Animated.View>
+          </ScrollView>
+          <Animated.View entering={FadeInDown.delay(240).duration(400)}>
+            {banksAdded > 0 ? <PrimaryButton label="Continue to dashboard" onPress={finish} /> : null}
+            <Pressable onPress={allow} style={s.secondary} accessibilityRole="button">
+              <Text style={[s.secondaryText, { color: accent }]}>Turn on SMS instead</Text>
+            </Pressable>
+            {banksAdded === 0 && (
+              <Pressable onPress={finish} style={s.secondary} accessibilityRole="button">
+                <Text style={[s.secondaryText, { color: muted }]}>Skip, I'll look around</Text>
+              </Pressable>
+            )}
+          </Animated.View>
+          <AddBankModal
+            visible={addBankOpen}
+            onClose={() => setAddBankOpen(false)}
+            onSuccess={() => {
+              setAddBankOpen(false);
+              setBanksAdded((n) => n + 1);
+            }}
+          />
+        </>
+      )}
     </View>
   );
 };
@@ -718,6 +823,13 @@ const s = StyleSheet.create({
   secondaryText: { fontSize: 15, fontWeight: '600' },
 
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
+  wayTitle: { fontSize: 30, lineHeight: 35, letterSpacing: -0.8 },
+  waySub: { fontSize: 15, lineHeight: 21, marginTop: 10 },
+  wayOption: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 20, padding: 14, minHeight: 68 },
+  wayIcon: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  wayOptionTitle: { fontSize: 15.5, fontWeight: '700' },
+  wayOptionSub: { fontSize: 12.5, marginTop: 2 },
+  wayAdded: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, alignSelf: 'flex-start' },
   hero: { width: 120, height: 120, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', width: 120, height: 120, borderRadius: 60, borderWidth: 1 },
   pulse: { position: 'absolute', width: 88, height: 88, borderRadius: 44, borderWidth: 2 },

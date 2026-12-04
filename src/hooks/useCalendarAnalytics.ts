@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTransactionStore, useBankStore, useAuthStore } from '../store';
-import { isExcludedFromBudget } from '../utils/budget';
+import { isExcludedFromBudget, spendAmount } from '../utils/budget';
 import { recurringBillsFrom } from '../services/budgetService';
 import { spendableBalance } from '../services/moneyCycleService';
 import { billsDueBetween } from '../utils/recurringBills';
@@ -294,7 +294,7 @@ export function useCalendarAnalytics(currentDate: Date, userCreatedAt?: string |
     dailyDataMap.forEach((entry, dateKey) => {
       // Find peak day (ignoring user-excluded one-offs)
       const validTxs = entry.txs.filter((t: any) => t.type === 'debit' && !excludedRecordTxIds.has(t.id));
-      const dailySpend = validTxs.reduce((sum: number, t: any) => sum + Number(t.amount || 0), 0);
+      const dailySpend = validTxs.reduce((sum: number, t: any) => sum + spendAmount(t), 0);
 
       if (dailySpend > 0 && (!peakDay || dailySpend > peakDay.amount)) {
         // Find biggest single transaction on this day for context

@@ -44,6 +44,8 @@ import { smsCatchupService } from '../services/smsCatchupService';
 import { smsPermissionService } from '../services/smsPermissionService';
 import { uploadFile, UploadError, isPasswordRequired } from '../services/uploadFile';
 import { statementVaultService } from '../services/statementVaultService';
+import { aiStatus, useAiService } from '../services/aiStatusService';
+import { AiServiceNotice } from '../components/AiServiceNotice';
 import { counterpartyName } from '../services/counterpartyService';
 
 const BACKEND_URL = getBackendUrl();
@@ -116,6 +118,9 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
   const [searchQuery, setSearchQuery] = useState('');
   const [isRevalidatingIncome, setIsRevalidatingIncome] = useState(false);
   const [processing, setProcessing] = useState(false);
+  // Imports use AI: when it's busy or paused the buttons grey out under one notice
+  const scanAi = useAiService('scan', visible);
+  const statementAi = useAiService('statement', visible);
   const [statusText, setStatusText] = useState('');
 
   const [passwordSheet, setPasswordSheet] = useState(false);
@@ -125,6 +130,8 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
   const [errorSheet, setErrorSheet] = useState<{ title: string; message: string } | null>(null);
   const [reviewVisible, setReviewVisible] = useState(false);
   const [extracted, setExtracted] = useState<any[]>([]);
+  // Where the rows on the review page came from: a file import, or missed bank SMS
+  const [reviewSource, setReviewSource] = useState<'import' | 'sms'>('import');
   const [detectedFinalBalance, setDetectedFinalBalance] = useState<number | null>(null);
   const [selectedTx, setSelectedTx] = useState<any | null>(null);
   const [isEditingBank, setIsEditingBank] = useState(false);
@@ -387,15 +394,38 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
         setErrorSheet({ title: 'Not available in this build', message: 'This version of the app can’t read SMS. Update to the latest version.' });
         return;
       }
-      const res = await smsCatchupService.reconcile(true, 48, activeBank.id);
-      await fetchIncomeRecords();
-      await syncService.sync(true).catch(() => {});
-      showGlobalAlert(
-        res && res.syncedCount > 0 ? `${res.syncedCount} transaction${res.syncedCount > 1 ? 's' : ''} added` : 'You’re up to date',
-        res && res.syncedCount > 0
-          ? `Missed transactions for •• ${activeBank.accountNumberSuffix} were added and the balance updated.`
-          : `No missed transactions for •• ${activeBank.accountNumberSuffix} in the last 48 hours.`
+      // Nothing is saved yet: the user reviews the rows and ticks what to add
+      const rows = await smsCatchupService.findMissed(activeBank.id, 48);
+      if (rows === null) {
+        setErrorSheet({ title: 'Check failed', message: 'Could not read bank messages. Try again.' });
+        return;
+      }
+      if (rows.length === 0) {
+        showGlobalAlert('You’re up to date', `No missed transactions for •• ${activeBank.accountNumberSuffix} in the last 48 hours.`);
+        return;
+      }
+      const newestBalance = rows.find((r) => typeof r.availableBalance === 'number' && r.availableBalance >= 0)?.availableBalance;
+      setExtracted(
+        rows.map((r, i) => ({
+          id: `${r.smsId}_${i}`,
+          date: r.date,
+          time: r.time.slice(0, 5),
+          timestamp: r.timestamp,
+          amount: r.amount,
+          type: r.type,
+          merchant: r.merchant,
+          category: r.category,
+          balanceAfter: r.availableBalance ?? null,
+          referenceId: r.referenceId ?? null,
+          smsId: r.smsId,
+          contentId: r.contentId,
+          counterpartyKey: r.counterpartyKey,
+          duplicate: r.looksRecorded,
+        })),
       );
+      setDetectedFinalBalance(newestBalance ?? null);
+      setReviewSource('sms');
+      setReviewVisible(true);
     } catch (err: any) {
       setErrorSheet({ title: 'Check failed', message: err?.message || 'Could not read bank messages. Try again.' });
     } finally {
@@ -432,10 +462,15 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
       }
 
       setExtracted(txs);
+      setReviewSource('import');
       setDetectedFinalBalance(json.detectedFinalBalance ?? null);
       setPasswordError(null);
       setReviewVisible(true);
     } catch (e: any) {
+      // Busy or paused: the notice under the import buttons explains it
+      if (e instanceof UploadError && e.body?.code === 'AI_UNAVAILABLE') return;
+      // A file no AI could read may mean they're all at their limits: check, so the notice shows
+      if (e instanceof UploadError && !isPasswordRequired(e.body)) aiStatus.refresh(true);
       if (e instanceof UploadError && isPasswordRequired(e.body)) {
         // If a stored password failed, clear it so user can supply the new password
         if (password && activeBank?.id) {
@@ -491,9 +526,13 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
       const txs = json.transactions || [];
       if (txs.length === 0) throw new UploadError('No transactions were found in this screenshot.', 422);
       setExtracted(txs);
+      setReviewSource('import');
       setDetectedFinalBalance(json.detectedFinalBalance ?? null);
       setReviewVisible(true);
     } catch (e: any) {
+      if (e instanceof UploadError && e.body?.code === 'AI_UNAVAILABLE') return;
+      // A scan that no AI could read may mean they're all at their limits: check, so the notice shows
+      aiStatus.refresh(true);
       const msg = e?.message || 'Try a clearer screenshot of your bank app.';
       const lower = msg.toLowerCase();
       let title = 'Couldn’t read this screenshot';
@@ -574,15 +613,47 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
 
       {/* Imports */}
       <Animated.View entering={hasEntered ? undefined : FadeInDown.delay(80).duration(380)} style={s.importRow}>
-        <Pressable onPress={importScreenshot} style={({ pressed }) => [s.importBtn, { backgroundColor: surface, borderColor: line }, pressed && { opacity: 0.7 }]}>
-          <Feather name="image" size={16} color={ink} />
-          <Text style={[s.importText, { color: ink }]}>Import screenshot</Text>
+        <Pressable
+          onPress={importScreenshot}
+          disabled={!scanAi.live}
+          accessibilityState={{ disabled: !scanAi.live }}
+          style={({ pressed }) => [
+            s.importBtn,
+            { backgroundColor: surface, borderColor: line },
+            !scanAi.live && { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#EEF3F0' },
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          <Feather name="image" size={16} color={scanAi.live ? ink : muted} />
+          <Text style={[s.importText, { color: scanAi.live ? ink : muted }]}>Import screenshot</Text>
         </Pressable>
-        <Pressable onPress={importStatement} style={({ pressed }) => [s.importBtn, { backgroundColor: surface, borderColor: line }, pressed && { opacity: 0.7 }]}>
-          <Feather name="file-text" size={16} color={ink} />
-          <Text style={[s.importText, { color: ink }]}>Import statement</Text>
+        <Pressable
+          onPress={importStatement}
+          disabled={!statementAi.live}
+          accessibilityState={{ disabled: !statementAi.live }}
+          style={({ pressed }) => [
+            s.importBtn,
+            { backgroundColor: surface, borderColor: line },
+            !statementAi.live && { backgroundColor: isDark ? 'rgba(255,255,255,0.03)' : '#EEF3F0' },
+            pressed && { opacity: 0.7 },
+          ]}
+        >
+          <Feather name="file-text" size={16} color={statementAi.live ? ink : muted} />
+          <Text style={[s.importText, { color: statementAi.live ? ink : muted }]}>Import statement</Text>
         </Pressable>
       </Animated.View>
+
+      {!scanAi.live || !statementAi.live ? (
+        <View style={{ marginTop: 10 }}>
+          <AiServiceNotice
+            service={!statementAi.live ? 'statement' : 'scan'}
+            status={!statementAi.live ? statementAi.status : scanAi.status}
+            alt="SMS sync still works"
+            onRetry={!statementAi.live ? statementAi.retry : scanAi.retry}
+            retrying={!statementAi.live ? statementAi.retrying : scanAi.retrying}
+          />
+        </View>
+      ) : null}
 
       {/* Search + filter */}
       <Animated.View entering={hasEntered ? undefined : FadeInDown.delay(140).duration(380)} style={s.filterRow}>
@@ -1076,11 +1147,12 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
         bank={activeBank}
         rawTransactions={extracted}
         detectedFinalBalance={detectedFinalBalance}
+        source={reviewSource}
         onConfirmSuccess={async (summary: any) => {
           await syncService.sync();
           await fetchIncomeRecords();
           showGlobalAlert(
-            'Import complete',
+            reviewSource === 'sms' ? 'Transactions added' : 'Import complete',
             `${summary.addedTransactionsCount} out and ${summary.addedIncomeCount} in added. Balance is now ${inr(summary.updatedBalance, 2)}.`
           );
         }}

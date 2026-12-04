@@ -2,8 +2,8 @@ import { DataSource } from 'typeorm';
 import * as dotenv from 'dotenv';
 import * as path from 'path';
 
-// Load .env
-dotenv.config();
+// Load the backend's .env by path, so running migrations from another folder still finds it
+dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
 
 const dbUrl = process.env.DATABASE_URL;
 const supabaseCa = process.env.SUPABASE_CA_CERT?.replace(/\\n/g, '\n');

@@ -120,6 +120,18 @@ export interface IncomeRecordType {
   counterpartyKey?: string;
   /** The person or merchant the user linked this to. */
   counterpartyId?: string;
+  /** Self transfer: shared with the debit in the other account. */
+  transferGroupId?: string;
+  /**
+   * 'needs_review': a bank SMS credit the parser wasn't sure was money in (a card repayment,
+   * a lender's message...). Left out of Money in until the user answers.
+   */
+  status?: 'needs_review' | 'needs_review_counted' | 'cleared' | null;
+  /** Hash of the SMS wording (smsTemplateKey): an answer can be remembered for the next one. */
+  templateKey?: string;
+  /** SMS identity: matches the row to its message when older rows are re-checked. */
+  smsId?: string;
+  contentId?: string;
 }
 
 export interface IncomeState {
@@ -568,10 +580,11 @@ export interface UserProfile {
     secondPayday?: number | null;
     secondLabel?: string | null;
   } | null;
-  /** Yearly costs and "Salary received" marks, synced (see store/moneyCycleStore). */
+  /** Yearly costs, "Salary received" marks and the salary plan, synced (see store/moneyCycleStore). */
   moneyCycleData?: {
     yearlyCosts: Array<{ id: string; name: string; amount: number; month: number; category?: string | null }>;
     salaryMarks: number[];
+    salaryPlan?: import('../features/salaryPlan/salaryPlanModel').SalaryPlan | null;
     updatedAt: number;
   } | null;
   termsAccepted?: boolean;
@@ -1224,17 +1237,23 @@ export interface SyncStatusState {
   setConnecting: (connecting: boolean) => void;
 }
 
+const LAST_SYNCED_KEY = 'sync_last_success_at';
+
 export const useSyncStatusStore = create<SyncStatusState>((set) => ({
   status: 'idle',
   lastError: null,
-  lastSyncedAt: null,
+  // Kept across restarts, so "Last synced" is honest right after the app opens
+  lastSyncedAt: mmkvStorage.getNumber(LAST_SYNCED_KEY) || null,
   connecting: false,
   setConnecting: (connecting) => set({ connecting }),
-  setSyncStatus: (status, error = null) =>
+  setSyncStatus: (status, error = null) => {
+    const at = status === 'success' ? Date.now() : null;
+    if (at) mmkvStorage.setNumber(LAST_SYNCED_KEY, at);
     set({
       status,
       lastError: error,
-      ...(status === 'success' ? { lastSyncedAt: Date.now() } : {}),
-    }),
+      ...(at ? { lastSyncedAt: at } : {}),
+    });
+  },
 }));
 

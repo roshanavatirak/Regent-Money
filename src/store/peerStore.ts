@@ -66,6 +66,16 @@ export interface PeerState {
 
   /** Mark a loan as not expected back (or expected again): stays listed, not counted as owed. */
   setNotExpectedBack: (entryId: string, notExpected: boolean) => void;
+  /**
+   * Split a bill: replaces the payment's friends' shares with these (paise). Each becomes a
+   * LEND entry linked with source { type: 'split' }. An empty list removes the split.
+   */
+  splitBill: (
+    txnId: string,
+    date: DateString,
+    note: string,
+    shares: Array<{ contactId: string; amount: Paise }>
+  ) => void;
 
   // Stored manual allocation actions
   addStoredAllocation: (allocation: Omit<StoredAllocation, 'id' | 'createdAt'>) => void;
@@ -406,6 +416,24 @@ export const usePeerStore = create<PeerState>((set, get) => ({
       pendingSettlements: loadCached<PendingSettlement[]>('cache_peer_pending_settlements', []),
       tombstones: loadCached<Tombstone[]>('cache_peer_tombstones', []),
     });
+  },
+
+  splitBill: (txnId, date, note, shares) => {
+    // Shares already saved for this payment are replaced (edit or remove the split)
+    for (const e of get().entries) {
+      if (!e.deletedAt && e.source.type === 'split' && e.source.txnId === txnId) get().softDeletePeerEntry(e.id);
+    }
+    for (const s of shares) {
+      if (!(s.amount > 0) || !get().contacts.some((c) => c.id === s.contactId)) continue;
+      get().addPeerEntry({
+        contactId: s.contactId,
+        kind: 'LEND',
+        amount: Math.round(s.amount),
+        date,
+        source: { type: 'split', txnId },
+        ...(note ? { note } : {}),
+      });
+    }
   },
 
   setNotExpectedBack: (entryId, notExpected) => {

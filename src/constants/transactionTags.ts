@@ -348,7 +348,9 @@ export function predictTagForTransaction(
   body?: string,
   type: 'debit' | 'credit' = 'debit',
   arg4?: boolean | Record<string, string>,
-  arg5?: boolean | Record<string, string>
+  arg5?: boolean | Record<string, string>,
+  /** The SMS parser's kind (SmsKind), checked after the user's own rules. */
+  kind?: string
 ): string {
   let isSalary = false;
   let userLearnedTags: Record<string, string> | undefined;
@@ -377,7 +379,7 @@ export function predictTagForTransaction(
     }
   }
 
-  return predictTag(merchant, body, type, isSalary);
+  return predictTag(merchant, body, type, isSalary, kind);
 }
 
 /**

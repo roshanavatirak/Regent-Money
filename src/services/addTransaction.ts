@@ -27,6 +27,8 @@ export interface NewTransactionResult {
   updatedBalance: number;
 }
 
+import { countTypedPayment } from '../features/tour/useHomeTour';
+
 const randomPart = () => Math.random().toString(36).substring(2, 9);
 
 export async function addTransaction(input: NewTransactionInput): Promise<NewTransactionResult> {
@@ -94,6 +96,8 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
 
     // 3. Send in the background (retries by itself when offline)
     syncService.flushOutbox().catch(() => {});
+    // Typed payments count toward offering SMS (see features/tour/useHomeTour)
+    if (type === 'debit') countTypedPayment();
     return { id: entityId, updatedBalance: newBal };
   }
 
@@ -146,5 +150,57 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
     format(new Date(recordTs), 'yyyy-MM-dd'),
     note || (isPeer ? 'Friend' : undefined),
   );
+  // Typed payments count toward offering SMS (see features/tour/useHomeTour)
+  if (type === 'debit') countTypedPayment();
   return { id: result.record.id, updatedBalance };
+}
+
+/**
+ * Deletes one transaction, the same way the transaction detail screen does: income comes off
+ * the account's balance, a spend goes back to it.
+ */
+export async function deleteTransaction(input: { id: string; type: 'credit' | 'debit'; bankProfileId?: string; amount: number }): Promise<void> {
+  const { id, type, bankProfileId } = input;
+  const isCredit = type === 'credit';
+  const amt = Math.abs(Number(input.amount) || 0);
+
+  if (isOutboxEnabled()) {
+    const user = useAuthStore.getState().user;
+    if (user) {
+      outbox.enqueue({
+        idemKey: `op_del_${Date.now()}_${randomPart()}`,
+        userId: user.id,
+        entity: isCredit ? 'income' : 'transaction',
+        op: 'delete',
+        entityId: id,
+        payload: { updatedAt: Date.now() },
+      });
+      syncService.flushOutbox().catch(() => {});
+    }
+    if (bankProfileId) {
+      const acct = useBankStore.getState().bankProfiles.find((b) => b.id === bankProfileId);
+      if (acct) {
+        const cur = Number(acct.currentBalance) || 0;
+        useBankStore.getState().updateBankBalance(bankProfileId, Math.round((isCredit ? cur - amt : cur + amt) * 100) / 100);
+      }
+    }
+    if (isCredit) useIncomeStore.getState().removeIncomeRecordState(id);
+    else useTransactionStore.getState().removeTransactionState(id);
+    return;
+  }
+
+  const token = authService.getAccessToken();
+  if (!token) throw new Error('Sign in again to delete transactions.');
+  const response = await fetch(`${getBackendUrl()}/sync/transaction-entry/${id}?type=${type}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.message || 'Could not delete this transaction. Try again.');
+  }
+  const res = await response.json();
+  if (bankProfileId && res.updatedBalance !== undefined) useBankStore.getState().updateBankBalance(bankProfileId, res.updatedBalance);
+  if (isCredit) useIncomeStore.getState().removeIncomeRecordState(id);
+  else useTransactionStore.getState().removeTransactionState(id);
 }

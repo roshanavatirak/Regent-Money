@@ -46,6 +46,14 @@ import { BankIcon } from '../components/BankIcon';
 import { getCashProfile } from '../services/cashService';
 import { getCategory } from '../constants/categories';
 import { tagLearningService } from '../services/tagLearningService';
+import { newTransferGroupId } from '../features/transfers/selfTransfer';
+import { SplitBillSheet } from '../features/split/SplitBillSheet';
+import { ForgotSplitSheet, type ForgotBill } from '../features/split/ForgotSplitSheet';
+import { billCandidates } from '../features/split/forgotSplit';
+import { splitOwedIndex } from '../features/split/splitModel';
+import { computeContactSummary } from '../services/peerLedgerSelectors';
+import { myShareRupees } from '../features/split/splitModel';
+import { connectOtherSide, previewOtherSide } from '../features/transfers/linkSelfTransfer';
 import { AddBankModal } from './AddBankModal';
 import { PersonPickerSheet, Avatar } from '../components/PersonPickerSheet';
 import { LinkSimilarSheet, type SimilarItem } from '../components/LinkSimilarSheet';
@@ -60,6 +68,8 @@ import {
 } from '../services/counterpartyService';
 import { resolveCounterparty, findSimilarRows, countRecognisedRows, normalizeName } from '../services/counterpartyResolver';
 import { getBankCode } from '../constants/bankBrand';
+import { isNeedsReview, reviewHint, answerWords, MONEY_IN_CATEGORIES } from '../features/needsReview/needsReviewModel';
+import { answerReviews } from '../features/needsReview/answerReview';
 
 const BACKEND_URL = getBackendUrl();
 const FOREST = '#0B3D2C';
@@ -201,6 +211,28 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   const [category, setCategory] = useState(originalCategory);
   // Optional return date picked when tagging Lent or Borrowed (undefined = not touched).
   const [loanDue, setLoanDue] = useState<string | null | undefined>(undefined);
+  // Self transfer: the other account. A linked transfer starts on the account it's linked to.
+  const linkedGroupId: string | undefined = (transaction as any).transferGroupId || undefined;
+  const linkedOtherId = useMemo(() => {
+    if (!linkedGroupId) return null;
+    const pool: any[] =
+      transaction.type === 'credit' ? useTransactionStore.getState().transactions : useIncomeStore.getState().incomeRecords;
+    return pool.find((r) => r.transferGroupId === linkedGroupId && r.id !== transaction.id)?.bankProfileId ?? null;
+  }, [linkedGroupId, transaction.id, transaction.type]);
+  const [transferTo, setTransferTo] = useState<string | null>(linkedOtherId);
+  // Split bill: friends' shares of this payment live in Borrow & Lend (source 'split')
+  const [splitOpen, setSplitOpen] = useState(false);
+  // "Was this for a shared bill?" after tagging money in as Friend repaid
+  const [forgot, setForgot] = useState<{ contactId: string; name: string; bills: ForgotBill[] } | null>(null);
+  const peerEntries = usePeerStore((s) => s.entries);
+  const peerContacts = usePeerStore((s) => s.contacts);
+  const splitShares = useMemo(
+    () =>
+      peerEntries.filter(
+        (e) => !e.deletedAt && e.kind === 'LEND' && e.source.type === 'split' && e.source.txnId === transaction.id,
+      ),
+    [peerEntries, transaction.id],
+  );
   const [note, setNote] = useState(originalNote);
   const [timestamp, setTimestamp] = useState<number>(originalTimestamp);
   const [rememberRule, setRememberRule] = useState<boolean>(initialHasActiveRule);
@@ -268,6 +300,10 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   const ledger: 'transaction' | 'income' = transaction?.type === 'credit' ? 'income' : 'transaction';
   const storedTx = useTransactionStore((s) => (ledger === 'transaction' ? s.transactions.find((t: any) => t.id === transaction?.id) : undefined));
   const storedInc = useIncomeStore((s) => (ledger === 'income' ? s.incomeRecords.find((r) => r.id === transaction?.id) : undefined));
+  // Needs review: apply the answer to every SMS of the same template (on unless unticked)
+  const [rememberTemplate, setRememberTemplate] = useState(true);
+  const reviewRow: any = ledger === 'income' ? (storedInc ? { ...storedInc, type: 'credit' } : null) : storedTx ? { ...storedTx, type: 'debit' } : null;
+  const reviewWords = answerWords({ type: ledger === 'income' ? 'credit' : 'debit' });
   const contacts = usePeerStore((s) => s.contacts);
   const counterpartyIndex = useCounterpartyIndex();
   const [whoSheet, setWhoSheet] = useState(false);
@@ -298,10 +334,20 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
     note.trim() !== originalNote.trim() ||
     Math.abs(timestamp - originalTimestamp) > 60000 ||
     rememberRule !== initialHasActiveRule ||
-    selectedBankProfileId !== initialBankProfileId;
+    selectedBankProfileId !== initialBankProfileId ||
+    (getCategory(category).id === 'self_transfer' && transferTo !== linkedOtherId);
 
   const payee = niceName(note.trim() || transaction.merchant) || (isCredit ? 'Money received' : 'Payment');
   const catLabel = getCategory(category).label;
+  // Split bill: a spend (not a loan, repayment or transfer) can be shared with friends
+  const catId = getCategory(category).id;
+  const canSplit = !isCredit && !!transaction.id && !catId.startsWith('peer_') && catId !== 'self_transfer';
+  const splitOwedPaise = splitShares.reduce((n, e) => n + (e.notExpectedBack ? 0 : e.amount), 0);
+  const splitOwedTotal = splitShares.reduce((n, e) => n + e.amount, 0) / 100;
+  const splitMine = myShareRupees(Number(transaction.amount) || 0, splitOwedPaise);
+  const splitNames = splitShares
+    .map((e) => peerContacts.find((c) => c.id === e.contactId)?.displayName || 'Friend')
+    .join(', ');
   const when = formatWhen(timestamp);
 
   // Balance effect of an edited amount
@@ -389,6 +435,27 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
     } else if (usual && !rememberRule && initialHasActiveRule && usual.defaultTag === category) {
       usePeerStore.getState().updateContact(usual.id, { defaultTag: undefined });
     }
+    return entry;
+  };
+
+  /**
+   * Money in tagged Friend repaid from someone with nothing open: probably their share of a
+   * bill the user forgot to split. Returns what to ask, or null.
+   */
+  const forgotSplitFor = (entry: any): { contactId: string; name: string; bills: ForgotBill[] } | null => {
+    if (!entry || entry.kind !== 'REPAY_RECEIVED' || getCategory(originalCategory).id === 'peer_lent_repaid') return null;
+    const st = usePeerStore.getState();
+    const contact = st.contacts.find((c) => c.id === entry.contactId);
+    if (!contact) return null;
+    const others = st.entries.filter((e) => e.id !== entry.id);
+    const open = computeContactSummary(contact, others, st.storedAllocations).totalLentPending;
+    if (open >= entry.amount) return null;
+    const bills = billCandidates(
+      useTransactionStore.getState().transactions as any[],
+      { amount: entry.amount, timestamp },
+      splitOwedIndex(st.entries),
+    ) as ForgotBill[];
+    return bills.length ? { contactId: contact.id, name: contact.displayName, bills } : null;
   };
 
   /* ---------------- Actions ---------------- */
@@ -409,6 +476,17 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         const idemKey = `op_edit_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         const payeeName = note.trim() || transaction.merchant || (transaction as any).source || (category.startsWith('peer_') ? 'Friend' : category);
 
+        // Self transfer: keep the link, connect a newly picked account, or unlink when the tag changes
+        const isTransfer = getCategory(category).id === 'self_transfer';
+        const transferOther =
+          isTransfer && transferTo && transferTo !== selectedBankProfileId
+            ? bankProfiles.find((b) => b.id === transferTo)
+            : undefined;
+        const connectNew = !!transferOther && transferTo !== linkedOtherId;
+        const groupId = connectNew ? newTransferGroupId() : isTransfer && transferOther ? linkedGroupId : undefined;
+        const groupPatch =
+          groupId !== linkedGroupId ? { transferGroupId: groupId ?? null } : {};
+
         outbox.enqueue({
           idemKey,
           userId: user.id,
@@ -421,6 +499,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             [isCredit ? 'source' : 'merchant']: payeeName,
             timestamp,
             bankProfileId: selectedBankProfileId || null,
+            ...groupPatch,
             updatedAt: Date.now(),
           },
         });
@@ -447,8 +526,27 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           });
         }
 
+        if ('transferGroupId' in groupPatch) {
+          const patch = { transferGroupId: groupPatch.transferGroupId ?? undefined };
+          if (isCredit) useIncomeStore.getState().updateIncomeRecordState(transaction.id, patch);
+          else useTransactionStore.getState().updateTransactionState(transaction.id, patch);
+        }
+        if (connectNew && transferOther && groupId) {
+          connectOtherSide({
+            userId: user.id,
+            groupId,
+            direction: isCredit ? 'in' : 'out',
+            sourceId: transaction.id,
+            amount: parsedAmount,
+            timestamp,
+            own: bankProfiles.find((b) => b.id === selectedBankProfileId) || null,
+            other: transferOther,
+          });
+        }
+
         const dateStr = format(new Date(timestamp), 'yyyy-MM-dd');
-        syncPeerLedger(dateStr, payeeName);
+        const peerEntry = syncPeerLedger(dateStr, payeeName);
+        const askForgot = isCredit ? forgotSplitFor(peerEntry) : null;
 
         if (payeeName && rememberRule) {
           tagLearningService.saveLearnedTag(payeeName, category).catch(() => {});
@@ -470,6 +568,10 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         if (typeof props.onSuccess === 'function') props.onSuccess('updated', payload);
         else if (typeof route?.params?.onSuccess === 'function') route.params.onSuccess('updated', payload);
 
+        if (askForgot) {
+          setForgot(askForgot);
+          return;
+        }
         setSaved(true);
         setTimeout(handleGoBack, 1100);
         return;
@@ -709,6 +811,18 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             </Animated.Text>
           ) : null}
 
+          {splitShares.length > 0 && !isCredit ? (
+            <Pressable
+              onPress={() => setSplitOpen(true)}
+              style={[styles.shareChip, { backgroundColor: isDark ? LIME : FOREST }]}
+              accessibilityRole="button"
+              accessibilityLabel={`Your share ${inr(splitMine)}. Change split`}
+            >
+              <Feather name="users" size={13} color={isDark ? FOREST : LIME} />
+              <Text style={[styles.shareChipText, { color: isDark ? FOREST : LIME }]}>Your share {inr(splitMine)}</Text>
+            </Pressable>
+          ) : null}
+
           <View style={styles.metaRow}>
             {when ? (
               <Pressable
@@ -770,6 +884,89 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             )}
           </View>
         </Animated.View>
+
+        {/* A payment we weren't sure about (money in, or an older spend): not counted until answered */}
+        {reviewRow && isNeedsReview(reviewRow) ? (
+          <Animated.View
+            entering={FadeInDown.delay(80).duration(380)}
+            style={[styles.group, { backgroundColor: colors.card, borderColor: line, padding: 14 }]}
+          >
+            <View style={{ flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
+              <View style={[styles.reviewIcon, { backgroundColor: isDark ? 'rgba(245,159,0,0.18)' : '#FFF1D6' }]}>
+                <Feather name="help-circle" size={18} color={isDark ? '#FFD27A' : '#8A5A00'} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.reviewTitle, { color: ink }]}>{reviewWords.question}</Text>
+                <Text style={[styles.reviewWhy, { color: muted }]}>
+                  Not counted in {isCredit ? 'Money in' : 'Money out'} yet. {reviewHint(reviewRow).why}
+                </Text>
+              </View>
+            </View>
+            {reviewRow.templateKey ? (
+              <Pressable
+                onPress={() => setRememberTemplate((v) => !v)}
+                style={styles.reviewRemember}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: rememberTemplate }}
+              >
+                <Text style={[styles.reviewRememberText, { color: ink }]}>Treat messages like this the same way</Text>
+                <View
+                  style={[
+                    styles.reviewCheck,
+                    rememberTemplate
+                      ? { backgroundColor: isDark ? LIME : FOREST, borderColor: isDark ? LIME : FOREST }
+                      : { borderColor: isDark ? colors.border : '#DCE5E0' },
+                  ]}
+                >
+                  {rememberTemplate && <Feather name="check" size={13} color={isDark ? FOREST : LIME} />}
+                </View>
+              </Pressable>
+            ) : null}
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+              <Pressable
+                onPress={() => {
+                  try {
+                    answerReviews([{ row: reviewRow, answer: 'not_money_in', remember: rememberTemplate }]);
+                  } catch (e: any) {
+                    setErrorText(e?.message || 'Could not save. Try again.');
+                    return;
+                  }
+                  const payload = { id: transaction.id, type: transaction.type, amount: originalAmount };
+                  if (typeof props.onSuccess === 'function') props.onSuccess('deleted', payload);
+                  else if (typeof route?.params?.onSuccess === 'function') route.params.onSuccess('deleted', payload);
+                  handleGoBack();
+                }}
+                style={({ pressed }) => [styles.reviewBtn, { borderColor: isDark ? colors.border : '#DCE5E0', backgroundColor: colors.card }, pressed && { opacity: 0.75 }]}
+                accessibilityRole="button"
+                accessibilityLabel={`${reviewWords.no}. Removes this entry`}
+              >
+                <Text style={[styles.reviewBtnText, { color: ink }]}>{reviewWords.no}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  try {
+                    const picked = getCategory(category).id;
+                    answerReviews([
+                      {
+                        row: reviewRow,
+                        answer: 'money_in',
+                        category: isCredit && MONEY_IN_CATEGORIES.includes(picked) ? picked : null,
+                        remember: rememberTemplate,
+                      },
+                    ]);
+                  } catch (e: any) {
+                    setErrorText(e?.message || 'Could not save. Try again.');
+                  }
+                }}
+                style={({ pressed }) => [styles.reviewBtn, { borderWidth: 0, backgroundColor: isDark ? LIME : FOREST }, pressed && { opacity: 0.85 }]}
+                accessibilityRole="button"
+                accessibilityLabel={`Yes, ${reviewWords.yes.toLowerCase()}. Counts it in ${isCredit ? 'Money in' : 'Money out'}`}
+              >
+                <Text style={[styles.reviewBtnText, { color: isDark ? FOREST : LIME }]}>Yes, {reviewWords.yes.toLowerCase()}</Text>
+              </Pressable>
+            </View>
+          </Animated.View>
+        ) : null}
 
         {/* Details */}
         <Animated.View
@@ -836,6 +1033,37 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             <Text style={[styles.rowAction, { color: muted }]}>Change</Text>
             <Feather name="chevron-right" size={16} color={muted} />
           </Pressable>
+
+          {/* Split this bill: only the user's share counts as spending */}
+          {canSplit ? (
+            <Pressable
+              onPress={() => setSplitOpen(true)}
+              style={({ pressed }) => [styles.row, shownName ? { borderBottomColor: line, borderBottomWidth: StyleSheet.hairlineWidth } : null, pressed && { opacity: 0.7 }]}
+              accessibilityRole="button"
+              accessibilityLabel={splitShares.length ? `Split with ${splitNames}. Change` : 'Split this bill'}
+            >
+              {splitShares.length === 1 ? (
+                <Avatar name={splitNames} size={38} />
+              ) : (
+                <View style={[styles.noteIcon, { backgroundColor: isDark ? 'rgba(184,243,107,0.12)' : '#E3F2E8' }]}>
+                  <Feather name="users" size={16} color={isDark ? LIME : FOREST} />
+                </View>
+              )}
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowLabel, { color: muted }]}>{splitShares.length ? 'Split with' : 'Shared with friends?'}</Text>
+                <Text style={[styles.rowValue, { color: ink }]} numberOfLines={1}>
+                  {splitShares.length ? splitNames : 'Split this bill'}
+                </Text>
+                {splitShares.length ? (
+                  <Text style={[styles.splitOwed, { color: isDark ? LIME : '#0B6B3A' }]} numberOfLines={1}>
+                    {splitShares.length === 1 ? 'Owes you' : 'Owe you'} {inr(splitOwedTotal)} · Borrow &amp; Lend
+                  </Text>
+                ) : null}
+              </View>
+              <Text style={[styles.rowAction, { color: muted }]}>{splitShares.length ? 'Change' : 'Add'}</Text>
+              <Feather name="chevron-right" size={16} color={muted} />
+            </Pressable>
+          ) : null}
 
           {shownName ? (
             <View style={styles.row}>
@@ -911,6 +1139,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         onSelectTag={(tag, updateRule, extra) => {
           setLoanDue(extra ? extra.dueDate : undefined);
           setCategory(tag);
+          setTransferTo(tag === 'self_transfer' ? extra?.transferAccountId ?? null : null);
           if (updateRule !== undefined) {
             setRememberRule(Boolean(updateRule));
           } else {
@@ -924,7 +1153,71 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         transactionType={transaction.type}
         isDark={isDark}
         colors={colors}
+        transfer={{
+          accounts: bankProfiles,
+          ownAccountId: selectedBankProfileId || null,
+          initialOtherId: transferTo,
+          describe: (otherId) => {
+            if (linkedGroupId && otherId === linkedOtherId) return 'Already connected.';
+            const other = bankProfiles.find((b) => b.id === otherId);
+            return other ? previewOtherSide(isCredit ? 'in' : 'out', other, parsedAmount, timestamp, transaction.id) : '';
+          },
+        }}
       />
+
+      {forgot ? (
+        <ForgotSplitSheet
+          visible
+          friendName={forgot.name}
+          amount={parsedAmount}
+          bills={forgot.bills}
+          onSkip={() => {
+            setForgot(null);
+            setSaved(true);
+            setTimeout(handleGoBack, 1100);
+          }}
+          onPick={(bill) => {
+            // Split the bill after the fact: this friend's share = the money they sent back
+            const st = usePeerStore.getState();
+            const existing = st.entries
+              .filter((e) => !e.deletedAt && e.kind === 'LEND' && e.source.type === 'split' && e.source.txnId === bill.id)
+              .map((e) => ({ contactId: e.contactId, amount: e.amount }));
+            st.splitBill(
+              bill.id,
+              format(new Date(bill.timestamp), 'yyyy-MM-dd'),
+              `Split · ${niceName(bill.merchant || '') || 'a bill'}`,
+              [...existing, { contactId: forgot.contactId, amount: Math.round(parsedAmount * 100) }],
+            );
+            setForgot(null);
+            setSaved(true);
+            setTimeout(handleGoBack, 1100);
+          }}
+        />
+      ) : null}
+
+      {splitOpen ? (
+        <SplitBillSheet
+          visible
+          amount={Number(transaction.amount) || 0}
+          categoryLabel={catLabel}
+          initial={splitShares.map((e) => ({ contactId: e.contactId, amount: e.amount }))}
+          onClose={() => setSplitOpen(false)}
+          onRemove={splitShares.length ? () => {
+            usePeerStore.getState().splitBill(transaction.id, format(new Date(originalTimestamp), 'yyyy-MM-dd'), '', []);
+            setSplitOpen(false);
+          } : undefined}
+          onSave={(shares) => {
+            const label = niceName(transaction.merchant || (transaction as any).source || '') || 'a bill';
+            usePeerStore.getState().splitBill(
+              transaction.id,
+              format(new Date(originalTimestamp), 'yyyy-MM-dd'),
+              `Split · ${label}`,
+              shares,
+            );
+            setSplitOpen(false);
+          }}
+        />
+      ) : null}
 
       <PersonPickerSheet
         visible={whoSheet}
@@ -1114,6 +1407,9 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
 };
 
 const styles = StyleSheet.create({
+  shareChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 30, paddingHorizontal: 12, borderRadius: 15, marginTop: 6 },
+  shareChipText: { fontSize: 13, fontWeight: '700' },
+  splitOwed: { fontSize: 12, fontWeight: '600', marginTop: 2 },
   band: { borderBottomLeftRadius: 32, borderBottomRightRadius: 32, paddingHorizontal: 16, paddingBottom: 24, alignItems: 'center' },
   headerRow: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   roundBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
@@ -1130,6 +1426,14 @@ const styles = StyleSheet.create({
   impact: { fontSize: 12, fontWeight: '600', marginTop: 4 },
 
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 14 },
+  reviewIcon: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  reviewTitle: { fontSize: 15, fontWeight: '700' },
+  reviewWhy: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  reviewBtn: { flex: 1, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  reviewBtnText: { fontSize: 14, fontWeight: '700' },
+  reviewRemember: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 12, minHeight: 32 },
+  reviewRememberText: { flex: 1, fontSize: 13, fontWeight: '600' },
+  reviewCheck: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   metaChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 12, borderRadius: 17, maxWidth: 220 },
   metaText: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
 

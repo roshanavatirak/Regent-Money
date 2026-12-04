@@ -40,6 +40,7 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
   let mockBankProfiles: Map<string, any>;
   let invalidateCacheCalls: string[];
   let erasedIds: Set<string>;
+  let templateRules: Map<string, string>;
 
   beforeEach(async () => {
     appliedOps = new Map();
@@ -48,6 +49,7 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
     mockBankProfiles = new Map();
     invalidateCacheCalls = [];
     erasedIds = new Set();
+    templateRules = new Map();
 
     // Pre-populate bank profile for tests
     mockBankProfiles.set('bank_hdfc_123', {
@@ -58,6 +60,17 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
     const mockEntityManager = {
       query: jest.fn(async (sql: string, params: any[] = []) => {
         const cleanSql = sql.replace(/\s+/g, ' ').trim();
+
+        // Template answers ("remember for messages like this")
+        if (cleanSql.includes('SELECT template_key FROM finance.')) {
+          const table = cleanSql.includes('finance.transactions') ? mockTransactions : mockIncomeRecords;
+          const row = table.get(params[0]);
+          return row ? [{ template_key: row.template_key ?? null }] : [];
+        }
+        if (cleanSql.includes('INSERT INTO finance.sms_template_rules')) {
+          templateRules.set(`${params[0]}:${params[1]}`, params[2]);
+          return [];
+        }
 
         // 0. Erased-row lookup (30-day purge)
         if (cleanSql.includes('FROM finance.erased_rows')) {
@@ -150,6 +163,8 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
             row.updated_at = updatedAt;
             row.row_version = nextVer;
             row.is_deleted = false;
+            // Like the real table: an update writes the new encrypted copy
+            if (encAmount) row.enc_amount = encAmount;
             row.amount = vals[0] ?? row.amount;
             row.category = vals[1] ?? row.category;
             if (isTx) {
@@ -163,6 +178,7 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
             const setPart = cleanSql.split(/\bSET\b/i)[1]?.split(/\bWHERE\b/i)[0] || '';
             for (const m of setPart.matchAll(/(\w+)=\$(\d+)/g)) {
               if (m[1] === 'counterparty_id') row.counterparty_id = params[Number(m[2]) - 1];
+              if (m[1] === 'transfer_group_id') row.transfer_group_id = params[Number(m[2]) - 1];
             }
             return [{ '?column?': 1 }];
           }
@@ -173,6 +189,10 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
         if (cleanSql.includes('UPDATE core.bank_profiles')) {
           const [id, userId, delta] = params;
           const bank = mockBankProfiles.get(id);
+          // Like the real query: a balance the bank stated at or after this time wins
+          if (cleanSql.includes('balance_as_of < $4') && bank?.balance_as_of != null && bank.balance_as_of >= params[3]) {
+            return [];
+          }
           if (bank && bank.user_id === userId) {
             bank.current_balance = Math.round(((Number(bank.current_balance) || 0) + Number(delta)) * 100) / 100;
             return [{ '?column?': 1 }];
@@ -243,6 +263,14 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
         {
           provide: FieldCipherService,
           useValue: {
+            // Reading a stored row back: the server now refuses instead of guessing ₹0 when a
+            // row can't be decrypted, so the fake cipher must be able to read what it wrote.
+            decryptTransactionFields: jest.fn().mockImplementation((_u, tx) =>
+              Promise.resolve({ amount: Number(mockTransactions.get(tx.id)?.amount ?? 4000), paise: 0n, merchant: 'mock merchant', note: null }),
+            ),
+            decryptIncomeFields: jest.fn().mockImplementation((_u, inc) =>
+              Promise.resolve({ amount: Number(mockIncomeRecords.get(inc.id)?.amount ?? 4000), paise: 0n, source: 'mock source', note: null }),
+            ),
             encryptTransactionFields: jest.fn().mockImplementation((userId, id, data, currentVer) => {
               const rowVersion = currentVer != null ? currentVer + 1n : 1n;
               return Promise.resolve({
@@ -579,6 +607,120 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
     expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(1380);
   });
 
+  describe('A credit held back for review', () => {
+    const T = 1_764_000_000_000;
+    const held = () =>
+      mockIncomeRecords.set('income_sms_rev', {
+        id: 'income_sms_rev',
+        user_id: 'user_A',
+        amount: 270.4,
+        updated_at: 1000,
+        row_version: 1,
+        bank_profile_id: 'bank_hdfc_123',
+        is_deleted: false,
+        status: 'needs_review',
+        timestamp: T,
+      });
+    const answer = (key: string, op: 'upsert' | 'delete', payload: Record<string, unknown> = {}) => ({
+      idemKey: key,
+      entity: 'income',
+      op,
+      entityId: 'income_sms_rev',
+      payload: { ...payload, updatedAt: Date.now() },
+    });
+
+    it('"Money in" adds its amount to the balance once', async () => {
+      mockBankProfiles.get('bank_hdfc_123').current_balance = 1000;
+      held();
+      await service.applyOutbox('user_A', [answer('op_rev_in_1', 'upsert', { status: 'cleared', category: 'money_received' })]);
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(1270.4);
+      // The row is no longer under review: a later edit doesn't add it again
+      mockIncomeRecords.get('income_sms_rev').status = 'cleared';
+      await service.applyOutbox('user_A', [answer('op_rev_in_2', 'upsert', { status: 'cleared', category: 'salary' })]);
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(1270.4);
+    });
+
+    it('"Money in" leaves a balance the bank stated at or after that SMS alone', async () => {
+      Object.assign(mockBankProfiles.get('bank_hdfc_123'), { current_balance: 5400, balance_as_of: T });
+      held();
+      await service.applyOutbox('user_A', [answer('op_rev_in_3', 'upsert', { status: 'cleared' })]);
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(5400);
+    });
+
+    it('a remembered answer is saved for the SMS template', async () => {
+      held();
+      mockIncomeRecords.get('income_sms_rev').template_key = 'tpl_0a1b2c3d';
+      await service.applyOutbox('user_A', [answer('op_rev_rule_1', 'delete', { rememberTemplate: true })]);
+      expect(templateRules.get('user_A:tpl_0a1b2c3d')).toBe('not_money_in');
+
+      held();
+      mockIncomeRecords.get('income_sms_rev').template_key = 'tpl_0a1b2c3d';
+      await service.applyOutbox('user_A', [answer('op_rev_rule_2', 'upsert', { status: 'cleared', rememberTemplate: true })]);
+      expect(templateRules.get('user_A:tpl_0a1b2c3d')).toBe('money_in');
+    });
+
+    it('an older row flagged by the phone comes off the balance when it is not money in', async () => {
+      mockBankProfiles.get('bank_hdfc_123').current_balance = 1270.4;
+      held();
+      mockIncomeRecords.get('income_sms_rev').status = 'needs_review_counted';
+      await service.applyOutbox('user_A', [answer('op_rev_old_1', 'delete')]);
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(1000);
+    });
+
+    it('"Not money in" deletes it without touching the balance', async () => {
+      mockBankProfiles.get('bank_hdfc_123').current_balance = 1000;
+      held();
+      await service.applyOutbox('user_A', [answer('op_rev_out_1', 'delete')]);
+      expect(mockIncomeRecords.get('income_sms_rev').is_deleted).toBe(true);
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(1000);
+    });
+  });
+
+  describe('A spend the phone doubted', () => {
+    const doubted = () =>
+      mockTransactions.set('tx_sms_rev', {
+        id: 'tx_sms_rev',
+        user_id: 'user_A',
+        amount: 499,
+        updated_at: 1000,
+        row_version: 1,
+        bank_profile_id: 'bank_hdfc_123',
+        is_deleted: false,
+        status: 'needs_review_counted',
+        template_key: 'tpl_5e6f7a8b',
+      });
+    const answer = (key: string, op: 'upsert' | 'delete', payload: Record<string, unknown> = {}) => ({
+      idemKey: key,
+      entity: 'transaction',
+      op,
+      entityId: 'tx_sms_rev',
+      payload: { ...payload, updatedAt: Date.now() },
+    });
+
+    it('"Not money out", remembered: the money comes back and the template is saved', async () => {
+      mockBankProfiles.get('bank_hdfc_123').current_balance = 501;
+      doubted();
+      await service.applyOutbox('user_A', [answer('op_tx_rev_1', 'delete', { rememberTemplate: true })]);
+      expect(mockTransactions.get('tx_sms_rev').is_deleted).toBe(true);
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(1000);
+      expect(templateRules.get('user_A:tpl_5e6f7a8b')).toBe('not_money_out');
+    });
+
+    it('"Money out", remembered: saved as money out, balance unchanged', async () => {
+      mockBankProfiles.get('bank_hdfc_123').current_balance = 501;
+      doubted();
+      await service.applyOutbox('user_A', [answer('op_tx_rev_2', 'upsert', { status: 'cleared', rememberTemplate: true })]);
+      expect(templateRules.get('user_A:tpl_5e6f7a8b')).toBe('money_out');
+      expect(mockBankProfiles.get('bank_hdfc_123').current_balance).toBe(501);
+    });
+
+    it('without the box ticked nothing is saved', async () => {
+      doubted();
+      await service.applyOutbox('user_A', [answer('op_tx_rev_3', 'delete')]);
+      expect(templateRules.size).toBe(0);
+    });
+  });
+
   it('11. Balance: deleting a manual spend puts the money back, deleting it twice does not', async () => {
     mockBankProfiles.get('bank_hdfc_123').current_balance = 880;
     mockTransactions.set('tx_manual_del_011', {
@@ -689,7 +831,8 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
     expect(res.results).toEqual([{ idemKey: 'op_cp_link_0001', status: 'applied' }]);
     expect(mockTransactions.get('tx_sms_link01').counterparty_id).toBe('contact_1731000000000_ab12c');
 
-    await service.applyOutbox('user_A', [link('op_cp_unlink_002', null)]);
+    const unlink = await service.applyOutbox('user_A', [link('op_cp_unlink_002', null)]);
+    expect(unlink.results).toEqual([{ idemKey: 'op_cp_unlink_002', status: 'applied' }]);
     expect(mockTransactions.get('tx_sms_link01').counterparty_id).toBeNull();
   });
 
@@ -712,5 +855,34 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
       },
     ]);
     expect(res.results).toEqual([{ idemKey: 'op_cp_bad_00003', status: 'rejected', reason: 'bad_counterparty' }]);
+  });
+
+  it('Self transfer: tagging an SMS row stores its transfer group, null unlinks, junk is rejected', async () => {
+    mockTransactions.set('tx_sms_xfer01', {
+      id: 'tx_sms_xfer01',
+      user_id: 'user_A',
+      amount: 5000,
+      updated_at: 1000,
+      row_version: 1,
+      bank_profile_id: 'bank_hdfc_123',
+      is_deleted: false,
+    });
+    const op = (key: string, transferGroupId: string | null) => ({
+      idemKey: key,
+      entity: 'transaction',
+      op: 'upsert',
+      entityId: 'tx_sms_xfer01',
+      payload: { category: 'self_transfer', transferGroupId, updatedAt: Date.now() },
+    });
+
+    const res = await service.applyOutbox('user_A', [op('op_xfer_link_01', 'xfer_mf3k2a9x7q')]);
+    expect(res.results).toEqual([{ idemKey: 'op_xfer_link_01', status: 'applied' }]);
+    expect(mockTransactions.get('tx_sms_xfer01').transfer_group_id).toBe('xfer_mf3k2a9x7q');
+
+    await service.applyOutbox('user_A', [op('op_xfer_unlink2', null)]);
+    expect(mockTransactions.get('tx_sms_xfer01').transfer_group_id).toBeNull();
+
+    const bad = await service.applyOutbox('user_A', [op('op_xfer_bad_003', 'not a group')]);
+    expect(bad.results).toEqual([{ idemKey: 'op_xfer_bad_003', status: 'rejected', reason: 'bad_transfer_group' }]);
   });
 });

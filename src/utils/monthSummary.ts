@@ -1,5 +1,5 @@
 import { toMinor, fromMinor } from './money';
-import { isExcludedFromBudget } from './budget';
+import { isExcludedFromBudget, spendAmount } from './budget';
 import type { DashboardCategory } from '../navigation/HomeDashboard';
 
 const toLabel = (key: string): string =>
@@ -27,6 +27,8 @@ export interface SummaryOptions {
    */
   prevWindows?: Array<{ start: number; end: number }>;
   hideComparison?: boolean;
+  /** Last millisecond to count (a past cycle). Without it, everything from `monthStart` on counts. */
+  end?: number;
   /**
    * When a debit counts, for cycle bucketing (a bill paid early counts on its due day).
    * A time later than now means it belongs to a cycle that hasn't started: left out for now.
@@ -39,6 +41,9 @@ export interface SummaryOptions {
    */
   isYearly?: (tx: any) => boolean;
 }
+
+/** A compared cycle with less than this share of this cycle's spending (same days) is too thin to count. */
+export const THIN_CYCLE_SHARE = 0.25;
 
 const WINDFALL_WORDS = /bonus|arrear|incentive|variable pay|joining|award|ex.?gratia/;
 const SALARY_WORDS = /salary|payroll|stipend/;
@@ -122,7 +127,10 @@ export function monthSummary(
     const ts = options?.timeOf ? options.timeOf(tx) : raw;
     // Paid early for a cycle that hasn't started yet.
     if (ts !== raw && ts > nowMs) continue;
-    const m = Math.abs(toMinor(tx.amount));
+    // Viewing a past cycle: nothing after it
+    if (options?.end !== undefined && ts > options.end) continue;
+    // Only the user's share of a split bill is their spending
+    const m = Math.abs(toMinor(spendAmount(tx)));
     const key = (tx.category || 'other').toLowerCase().trim();
 
     if (options?.isYearly && options.isYearly(tx)) {
@@ -149,6 +157,7 @@ export function monthSummary(
       !inc ||
       inc.isDeleted ||
       Number(inc.timestamp) < monthStart ||
+      (options?.end !== undefined && Number(inc.timestamp) > options.end) ||
       isExcludedFromBudget(inc)
     ) continue;
     if (activeBankIds.size > 0 && inc.bankProfileId && !activeBankIds.has(inc.bankProfileId)) continue;
@@ -159,7 +168,24 @@ export function monthSummary(
     if (isWindfall(inc)) windfallMinor += m;
   }
 
-  const prevFor = (key: string) => median(prevMaps.map((map) => map.get(key) ?? 0));
+  // "Your usual" leaves out cycles with almost nothing tracked (the app was new then, or an
+  // account wasn't added yet): under a quarter of what this cycle has spent so far, over the
+  // same days. Measured against now, not the busiest past cycle, so one expensive cycle can't
+  // make normal ones look thin. With a single window it is kept as is; if every window would
+  // go, they all stay.
+  const kept = windows
+    .map((_, i) => i)
+    .filter((i) => windows.length === 1 || (prevTotals[i] > 0 && prevTotals[i] >= outMinor * THIN_CYCLE_SHARE));
+  const keptMaps = (kept.length > 0 ? kept : windows.map((_, i) => i)).map((i) => prevMaps[i]);
+  const keptTotals = (kept.length > 0 ? kept : windows.map((_, i) => i)).map((i) => prevTotals[i]);
+
+  // A category is "new" only when it had nothing in every cycle compared; otherwise its usual
+  // is the median of the cycles it appeared in (rent seen last cycle isn't "new" this one).
+  const usualOf = (values: number[]) => {
+    const seen = values.filter((v) => v > 0);
+    return seen.length > 0 ? median(seen) : 0;
+  };
+  const prevFor = (key: string) => usualOf(keptMaps.map((map) => map.get(key) ?? 0));
 
   const sorted = [...mapMinor.entries()]
     .filter(([, v]) => v > 0)
@@ -177,8 +203,8 @@ export function monthSummary(
   if (rest.length > 0) {
     const topKeys = new Set(top.map((c) => c.key));
     const othersValueMinor = rest.reduce((s, [, v]) => s + v, 0);
-    const othersPrevValueMinor = median(
-      prevMaps.map((map) => [...map.entries()].filter(([k]) => !topKeys.has(k)).reduce((s, [, v]) => s + v, 0))
+    const othersPrevValueMinor = usualOf(
+      keptMaps.map((map) => [...map.entries()].filter(([k]) => !topKeys.has(k)).reduce((s, [, v]) => s + v, 0))
     );
 
     top.push({
@@ -196,6 +222,6 @@ export function monthSummary(
     windfallIn: fromMinor(windfallMinor),
     yearlyOut: fromMinor(yearlyMinor),
     categories: top,
-    previousSpentSamePeriod: isEarlyMonth ? undefined : fromMinor(median(prevTotals)),
+    previousSpentSamePeriod: isEarlyMonth ? undefined : fromMinor(median(keptTotals)),
   };
 }

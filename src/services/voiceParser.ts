@@ -1,7 +1,6 @@
-// src/services/voiceParser.ts
-//
-// The phone's copy of backend/src/ai/voice-parser.ts. Keep the two the same: the cases in
-// voiceParser.test.ts mirror backend/src/ai/voice-parser.spec.ts.
+// The voice sentence reader. One file, two homes: src/services/voiceParser.ts (the phone) and
+// backend/src/ai/voice-parser.ts (the server) are the same except their two import paths, and
+// a test fails if they differ. Change the phone's copy and run scripts/sync-voice-parser.mjs.
 //
 // Reads a spoken transaction ("Swiggy pe 450 rupaye kharch kiye HDFC se") without any AI.
 //
@@ -12,6 +11,7 @@
 // Understands Hindi, English and the usual mix of both, in Latin or Devanagari script.
 
 import { predictTag } from '../constants/merchantTagRules';
+import { accountTokenPositions, joinSpelledLetters, labelLast4, resolveAccount } from './bankMatch';
 
 export interface VoiceDraft {
   type: 'debit' | 'credit';
@@ -31,13 +31,13 @@ const DEVANAGARI_DIGITS = '०१२३४५६७८९';
 
 /** Lower-cases, turns Devanagari digits into 0-9, and joins "1,200" into "1200". */
 export const normalizeSpoken = (raw: string): string =>
-  String(raw || '')
+  joinSpelledLetters(String(raw || '')
     .toLowerCase()
     .replace(/[०-९]/g, (d) => String(DEVANAGARI_DIGITS.indexOf(d)))
     .replace(/(\d),(?=\d)/g, '$1')
     .replace(/[“”"'‘’।|]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim());
 
 /* ------------------------------------------------------------------ */
 /* Numbers said as words                                               */
@@ -216,7 +216,7 @@ interface NumberHit {
   nearRupee: boolean;
 }
 
-const tokenize = (text: string): string[] =>
+export const tokenize = (text: string): string[] =>
   text
     .replace(/₹\s*/g, ' ₹ ')
     .replace(/(\d)(k|rs|sau|hazaar|hazar|lakh)\b/g, '$1 $2')
@@ -665,6 +665,29 @@ const NOISE = new Set([
   'यूपीआई',
 ]);
 
+/** Words that are never a payee: how it was paid, verbs, and asides. */
+const FILLER = new Set([
+  'using', 'use', 'used', 'via', 'through', 'thru', 'card', 'cards', 'wallet', 'account',
+  'accounts', 'savings', 'gpay', 'phonepe', 'bhim', 'netbanking', 'neft', 'imps', 'rtgs',
+  'transfer', 'transferred', 'payment', 'payments', 'purchased', 'ordered', 'order', 'got',
+  'recharged', 'recharge', 'renewed', 'booked',
+  'just', 'some', 'mine', 'your', 'his', 'her', 'our', 'their', 'rupee', 'rupees', 'worth',
+  'around', 'about', 'approx', 'only', 'today', 'yesterday', 'tonight', 'morning', 'evening',
+  'night', 'lagaya', 'lagaye', 'laga', 'lage', 'kharide', 'khareeda', 'khareedi', 'karna',
+  'kiya', 'kara', 'karaya', 'wali', 'wala', 'wale', 'se', 'mein', 'me', 'pe', 'par',
+  'कार्ड', 'खाते', 'खाता', 'अकाउंट', 'वाला', 'वाली',
+]);
+
+/** Shops and apps people name by brand: when one is said, it is the payee. */
+const KNOWN_MERCHANTS = new Set([
+  'swiggy', 'zomato', 'blinkit', 'zepto', 'instamart', 'bigbasket', 'dunzo', 'amazon', 'flipkart',
+  'myntra', 'ajio', 'nykaa', 'meesho', 'uber', 'ola', 'rapido', 'irctc', 'redbus', 'makemytrip',
+  'netflix', 'hotstar', 'spotify', 'youtube', 'dmart', 'jiomart', 'starbucks', 'dominos', 'mcdonalds',
+  'kfc', 'subway', 'pharmeasy', 'netmeds', 'apollo', 'bookmyshow', 'decathlon', 'ikea', 'croma',
+  'tanishq', 'lenskart', 'urbanclap', 'urbancompany', 'chai', 'petrol', 'diesel',
+  'jio', 'airtel', 'vi', 'bsnl', 'tatasky', 'dishtv',
+]);
+
 const hasWord = (text: string, word: string) =>
   // \b does not work around Devanagari, so compare whole space-separated pieces instead
   ` ${text} `.includes(` ${word} `);
@@ -684,7 +707,7 @@ export const istToday = (now = Date.now()): Date => {
 const titleCase = (s: string) =>
   s.replace(/(^|\s)([a-z])/g, (_, a, b) => a + b.toUpperCase());
 
-/** The first word of an account name, the way people say it: "HDFC Bank" -> "hdfc". */
+/** The first word of an account name. Kept for callers that still key by it. */
 export const accountKey = (label: string) =>
   String(label || '')
     .toLowerCase()
@@ -692,26 +715,26 @@ export const accountKey = (label: string) =>
     .trim()
     .split(/\s+/)[0] || '';
 
-/** Which of the user's accounts was named in the sentence, 'cash', or null. */
-export const matchAccount = (
-  text: string,
-  accounts: string[],
-): string | null => {
-  // Full stops and commas from speech-to-text must not hide a name ("from HDFC.")
-  let t = ` ${text.replace(/[.,!?;:()]/g, ' ')} `;
-  for (const [dev, latin] of Object.entries(DEVANAGARI_BANKS))
-    t = t.split(dev).join(` ${latin} `);
-  t = t.replace(/\s+/g, ' ');
-  for (const label of accounts) {
-    const key = accountKey(label);
-    if (key && key !== 'cash' && key.length >= 2 && hasWord(t.trim(), key))
-      return label;
-  }
-  if (CASH_WORDS.some((w) => hasWord(t.trim(), w))) {
-    return accounts.find((a) => accountKey(a) === 'cash') || 'cash';
-  }
-  return null;
-};
+/**
+ * Which of the user's accounts was named in the sentence, 'cash', or null. Banks are known by
+ * all their names ("SBI", "State Bank", "Baroda") and accounts by their last 4 digits; see bank-match.
+ */
+export const matchAccount = (text: string, accounts: string[]): string | null =>
+  resolveAccount(text, accounts).account;
+
+/** What the rules were unsure about in a sentence, so the app knows when to ask the AI. */
+export interface ReadingNotes {
+  /** The payee is a known shop or app. */
+  brand: boolean;
+  /** Words the rules couldn't place (not the amount, account, payee or filler). */
+  leftover: string[];
+  /** Candidate payee words before picking: more than a few means the rules are guessing. */
+  payeeWords: number;
+  /** A bank was named, but no account here fits it (or several do). */
+  accountUnclear: boolean;
+  /** Accounts that all fit when the bank was said but not which one. */
+  accountChoices: string[];
+}
 
 /**
  * One spoken sentence as a draft transaction. `amount` is null when no amount was heard:
@@ -721,15 +744,30 @@ export const parseSpokenTransaction = (
   raw: string,
   accounts: string[] = [],
   now = Date.now(),
-): VoiceDraft => {
+): VoiceDraft => readSentence(raw, accounts, now).draft;
+
+/** The draft plus what the rules were unsure about. */
+export const readSentence = (
+  raw: string,
+  accounts: string[] = [],
+  now = Date.now(),
+): { draft: VoiceDraft; notes: ReadingNotes } => {
   const text = normalizeSpoken(raw);
   const tokens = tokenize(text);
   const joined = tokens.join(' ');
 
   // Amount: the number next to a rupee word wins, otherwise the largest one that is not a clock time
-  const numbers = findNumbers(tokens).filter(
+  const accountDigits = new Set(accounts.map(labelLast4).filter(Boolean) as string[]);
+  const allNumbers = findNumbers(tokens).filter(
     (n) => n.value > 0 && n.value < 100000000,
   );
+  // A bank's own name ("Kotak 811") or an account's last 4 digits are never the amount
+  const accountSpots = accountTokenPositions(tokens, accounts);
+  const isAccountDigits = (n: NumberHit) =>
+    accountSpots.has(n.start) ||
+    (n.start === n.end && /^\d{4}$/.test(tokens[n.start]) && accountDigits.has(tokens[n.start]));
+  const numbers =
+    allNumbers.length > 1 ? allNumbers.filter((n) => !isAccountDigits(n)) : allNumbers;
   const best =
     numbers.find((n) => n.nearRupee) ||
     [...numbers].sort((a, b) => b.value - a.value)[0] ||
@@ -740,7 +778,8 @@ export const parseSpokenTransaction = (
   const debit = DEBIT_WORDS.some((w) => hasWord(joined, w));
   const type: 'debit' | 'credit' = credit && !debit ? 'credit' : 'debit';
 
-  const account = matchAccount(joined, accounts);
+  const named = resolveAccount(joined, accounts);
+  const account = named.account;
 
   // Day: kal / yesterday, parso / day before. "kal" is always the past here: nobody logs tomorrow's spend.
   const today = istToday(now);
@@ -760,16 +799,11 @@ export const parseSpokenTransaction = (
   }
 
   // Merchant: what is left after taking out numbers, money words, account names and filler
-  const used = new Set<number>();
+  const used = accountTokenPositions(tokens, accounts);
   if (best) for (let k = best.start; k <= best.end; k++) used.add(k);
-  const accountWords = new Set<string>([
-    ...accounts.map(accountKey),
-    ...CASH_WORDS,
-    ...Object.values(DEVANAGARI_BANKS),
-  ]);
   const kept = tokens.filter((t, idx) => {
     if (used.has(idx)) return false;
-    if (RUPEE_WORDS.test(t) || NOISE.has(t) || accountWords.has(t))
+    if (RUPEE_WORDS.test(t) || NOISE.has(t) || FILLER.has(t) || CASH_WORDS.includes(t))
       return false;
     if (CREDIT_WORDS.includes(t) || DEBIT_WORDS.includes(t)) return false;
     if (t in MULTIPLIERS || /^\d/.test(t)) return false;
@@ -788,7 +822,10 @@ export const parseSpokenTransaction = (
     }
   }
 
-  const merchantRaw = kept.slice(0, 4).join(' ').trim();
+  // A known shop or app named anywhere wins; otherwise at most 3 leftover words.
+  // An empty name is better than a wrong one: the app then shows the category instead.
+  const brand = kept.find((w) => KNOWN_MERCHANTS.has(w));
+  const merchantRaw = (brand ? brand : kept.slice(0, 3).join(' ')).trim();
   const merchant = /[a-z]/.test(merchantRaw)
     ? titleCase(merchantRaw)
     : merchantRaw;
@@ -813,48 +850,51 @@ export const parseSpokenTransaction = (
     category = 'money_received';
   }
 
+  const payee = new Set((brand ? [brand] : kept.slice(0, 3)).map((w) => w));
+  const leftover = kept.filter((w) => !payee.has(w) && !KNOWN_MERCHANTS.has(w));
+
   return {
-    type,
-    amount,
-    merchant: merchant.slice(0, 50),
-    category,
-    account,
-    date,
-    time: null,
+    draft: {
+      type,
+      amount,
+      merchant: merchant.slice(0, 50),
+      category,
+      account,
+      date,
+      time: null,
+    },
+    notes: {
+      brand: !!brand,
+      leftover,
+      payeeWords: kept.length,
+      accountUnclear: named.mentioned && !named.account,
+      accountChoices: named.candidates,
+    },
   };
+};
+
+/**
+ * A payee name from anywhere (the AI included) with bank names, account digits, how it was
+ * paid and filler taken out: "Swiggy from SBI card" -> "Swiggy". Keeps the name's own capitals.
+ */
+export const cleanPayee = (name: string, accounts: string[] = []): string => {
+  const words = String(name || '').replace(/\s+/g, ' ').replace(/[<>{}]/g, '').trim().split(' ').filter(Boolean);
+  const lower = words.map((w) => normalizeSpoken(w).replace(/[.,!?;:()]/g, ''));
+  const drop = accountTokenPositions(lower, accounts);
+  const kept = words.filter((w, i) => {
+    const t = lower[i];
+    if (!t || drop.has(i)) return false;
+    if (FILLER.has(t) || CASH_WORDS.includes(t) || RUPEE_WORDS.test(t)) return false;
+    return true;
+  });
+  // Filler at the edges only ("from", "for"): "Bank of Baroda" style names in the middle stay
+  while (kept.length && NOISE.has(normalizeSpoken(kept[0]))) kept.shift();
+  while (kept.length && NOISE.has(normalizeSpoken(kept[kept.length - 1]))) kept.pop();
+  return kept.slice(0, 4).join(' ').slice(0, 50);
 };
 
 /** True when `amount` is a number the person actually said (digits or words). */
 export const amountWasSpoken = (raw: string, amount: number): boolean => {
   const numbers = findNumbers(tokenize(normalizeSpoken(raw)));
   return numbers.some((n) => Math.abs(n.value - amount) < 0.005);
-};
-
-/** A draft plus how sure the rules are, so the app knows whether to ask the AI. */
-export interface LocalVoiceRead {
-  draft: VoiceDraft;
-  /**
-   * True when the rules alone are enough: exactly one clear amount, a name in English letters
-   * or a known category, and no sign of a second transaction in the same sentence.
-   */
-  confident: boolean;
-}
-
-const DEVANAGARI = /[ऀ-ॿ]/;
-
-export const readSpokenLocally = (raw: string, accounts: string[] = [], now = Date.now()): LocalVoiceRead => {
-  const draft = parseSpokenTransaction(raw, accounts, now);
-  const text = normalizeSpoken(raw);
-  const numbers = findNumbers(tokenize(text)).filter((n) => n.value > 0);
-  const oneAmount = numbers.length === 1 || numbers.filter((n) => n.nearRupee).length === 1;
-  const severalItems = numbers.length > 1 && / (aur|and|और|phir|then|plus) /.test(` ${text} `);
-  const namedInEnglish = !!draft.merchant && !DEVANAGARI.test(draft.merchant);
-  const knownCategory = draft.category !== 'miscellaneous' && draft.category !== 'money_received';
-  const confident =
-    draft.amount !== null &&
-    oneAmount &&
-    !severalItems &&
-    !DEVANAGARI.test(draft.merchant) &&
-    (knownCategory || (namedInEnglish && draft.category === 'money_received'));
-  return { draft, confident };
 };

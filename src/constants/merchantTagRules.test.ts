@@ -50,6 +50,36 @@ test('brand mix-ups that used to happen', () => {
   assert.strictEqual(predictTag('Zerodha'), 'investment');
 });
 
+test('own money coming back and card bill payments are not income or spending', () => {
+  assert.strictEqual(predictTag('Credits', 'Your FD A/c XX9911 matured. Rs 1,05,230.00 credited to A/c XX5039.', 'credit'), 'self_transfer');
+  assert.strictEqual(predictTag('Credits', 'Rs.5000 deposited in cash to your A/c XX5039 on 03Dec26.', 'credit'), 'self_transfer');
+  assert.strictEqual(
+    predictTag('Credits', 'Your A/c XX6090 is credited with INR 2,000.00 from A/c XX5039 (self). IMPS Ref 433398765432', 'credit'),
+    'self_transfer',
+  );
+  assert.strictEqual(
+    predictTag('Spends', 'Rs 15,000.00 debited from A/c XX1234 towards HDFC Bank Credit Card XX4321 payment.'),
+    'card_bill',
+  );
+  // A purchase made with a credit card is not a card bill
+  assert.strictEqual(
+    predictTag('Amazon', 'Thank you for using your credit card XX1234 for payment of Rs 500 at AMAZON'),
+    'shopping',
+  );
+  // Money from a person stays income
+  assert.strictEqual(predictTag('RAHUL SHARMA', 'Rs 5000 credited to A/c XX5039 from RAHUL SHARMA', 'credit'), 'money_received');
+});
+
+test('the kind the parser decided picks the tag even without the SMS text', () => {
+  assert.strictEqual(predictTag('Credits', undefined, 'credit', false, 'investment_return'), 'self_transfer');
+  assert.strictEqual(predictTag('Spends', undefined, 'debit', false, 'card_bill_payment'), 'card_bill');
+  assert.strictEqual(predictTag('NACH for loan', undefined, 'debit', false, 'emi_debit'), 'emi_loans');
+  assert.strictEqual(predictTag('KOTAK ATM', undefined, 'debit', false, 'cash_withdrawal'), 'cash_withdrawals');
+  // A plain debit is tagged from its merchant
+  assert.strictEqual(predictTag('Swiggy', undefined, 'debit', false, 'account_debit'), 'food');
+  assert.strictEqual(predictTag('Amazon', undefined, 'debit', false, 'card_spend'), 'shopping');
+});
+
 test('phrases in the SMS text count only for wording banks never use in boilerplate', () => {
   assert.strictEqual(predictTag('Spends', 'Rs 5,000 debited from A/c XX5039 towards Credit Card XX1234 payment'), 'card_bill');
   assert.strictEqual(predictTag('Spends', 'Rs 2000 withdrawn at ATM S1BW000123'), 'cash_withdrawals');

@@ -24,6 +24,10 @@ object SmsParser {
         val isDebitCard: Boolean = false,
         /** "vpa:rohit.c@okaxis" or "acct:4821": who the money went to or came from. */
         val counterpartyKey: String? = null,
+        /** What the SMS is about (SmsKind in smsParser.ts): "account_debit", "card_bill_payment"... */
+        val kind: String = "account_debit",
+        /** 0.05–0.99: how sure the parser is that this is a real movement on the user's account. */
+        val confidence: Double = 0.0,
     )
 
     // Counterparty key, kept identical in src/services/smsParser.ts and backend sms-parser.util.ts.
@@ -75,11 +79,131 @@ object SmsParser {
 
     private val NOT_COMPLETED = Regex("\\b(?:will be credited|will be debited|will be refunded|will be initiated|will be reversed|is scheduled|request has been placed|subject to clearing|declined|failed|unsuccessful|bounced|rejected|cancelled|canceled)\\b", I)
     private val SPAM = Regex("\\b(?:pre-approved\\s*loan|apply\\s*now|claim\\s*your\\s*reward|congratulations!?\\s*you\\s*are\\s*eligible)\\b", I)
+    // Notices that are not money moving in or out of the user's bank account, kept identical in
+    // src/services/smsParser.ts and backend sms-parser.util.ts. See docs/plans/sms-parser-hardening.md.
+    // A card issuer or lender confirming a repayment: the bank debit that paid it is the real
+    // movement, and the "received"/"credited" wording here must never become income.
+    private val LIABILITY = Regex("\\b(?:credit\\s*card|card\\s*(?:account|a\\/c)|loan|emi|outstanding|pay\\s*later|bnpl|limit)\\b")
+    private val REPAYMENT_RECEIVED = Regex("\\b(?:re)?payment\\s+(?:of\\s+)?(?:(?:rs\\.?|inr|₹)\\s*)?[\\d,]*(?:\\.\\d+)?\\s*(?:has\\s+been\\s+|is\\s+|was\\s+)?received\\b")
+    private val RECEIVED_YOUR_PAYMENT = Regex("\\b(?:received|receipt\\s+of)\\s+(?:your\\s+|the\\s+)?(?:emi\\s+|loan\\s+|card\\s+|bill\\s+)?(?:re)?payment\\b")
+    private val PAYMENT_CREDITED_TO_CARD = Regex("\\b(?:re)?payment\\b.*\\bcredited\\s+(?:to|in|into)\\s+(?:your\\s+)?(?:[a-z]+\\s+){0,3}?(?:credit\\s*)?card\\b")
+    private val THANKS_FOR_PAYMENT = Regex("\\bthank\\s*(?:you|s)\\s+for\\s+(?:your\\s+|the\\s+)?(?:re)?payment\\b")
+    private val BANK_ACCOUNT_CREDIT = Regex("\\b(?:credited\\s+(?:to|in|into)\\s+(?:your\\s+)?(?:bank\\s+|savings\\s+)?(?:a\\/c|acct|account|ac)\\b|(?:in|to|into)\\s+your\\s+(?:bank\\s+|savings\\s+)?(?:a\\/c|acct|account)\\b)")
+    // Collect requests ask for money; nothing has moved yet
+    private val COLLECT_REQUEST = Regex("\\b(?:collect\\s+request|(?:has\\s+)?requested\\s+(?:money|a\\s+payment|payment|rs|inr)|money\\s+request|payment\\s+request)")
+    // Due reminders and statements carry an amount but are not a transaction
+    private val DUE_NOTICE = Regex("\\b(?:is\\s+due|due\\s+(?:on|by|date)|min(?:imum)?\\s*(?:amount\\s*)?due|total\\s*(?:amount\\s*)?due|amount\\s+due|overdue|statement\\s+(?:for|of|is|has)|bill\\s+(?:is\\s+|has\\s+been\\s+)?generated|payment\\s+reminder)")
+    private val COMPLETED_MOVE = Regex("\\b(?:debited|credited|deducted|spent|withdrawn|deposited|charged|transferred|used\\s+(?:at|for|on)|done\\s+(?:at|on|for)|purchase|txn\\s+(?:of|at)|transaction\\s+(?:of|at))\\b")
+    private val CHEQUE_RETURNED = Regex("\\b(?:cheque|chq)\\b.*\\b(?:returned|dishono(?:u)?red|unpaid)\\b")
+    private val DEBITED_WORD = Regex("\\bdebited\\b")
+    private val MOVED_WORD = Regex("\\b(?:debited|credited|deducted)\\b")
+    // The user's own account, named as where the money landed or left: "credited to A/c XX5039"
+    private val CREDITED_TO_ACCOUNT = Regex("\\bcredited\\s+(?:to|in|into)\\s+(?:your\\s+)?(?:a\\/c|acct|account|ac)\\.?\\s*(?:no\\.?\\s*)?[x*.]*(\\d{3,18})\\b", RegexOption.IGNORE_CASE)
+    private val DEBITED_FROM_ACCOUNT = Regex("\\bdebited\\s+from\\s+(?:your\\s+)?(?:a\\/c|acct|account|ac)\\.?\\s*(?:no\\.?\\s*)?[x*.]*(\\d{3,18})\\b", RegexOption.IGNORE_CASE)
+
+    private val RECEIVED_OR_CREDITED = Regex("\\b(?:received|credited)\\b")
+    private val CASHBACK_WORD = Regex("\\b(?:cashback|reward|rewards)\\b")
+    // A cheque-return or similar charge: "Charges Rs 236 debited"
+    private val CHARGE_AMOUNT = Regex("\\b(?:charges?|penalty|fee)\\s*(?:of\\s*)?(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
+
+    // Lenders, BNPL and card-only issuers. Their messages are about what the user owes, so a
+    // "received"/"credited" from them is a repayment, never money into a bank account.
+    private val LENDER_SENDER = Regex("(?:LAZYP|LZYPAY|SIMPL|BAJAJ|BAJFIN|KREDIT|KRDTBE|MONEYV|MNYVW|HOMECR|TATACAP|HDBFS|KISSHT|ZESTMN|CASHE|DMIFIN)")
+    private val CARD_ISSUER_SENDER = Regex("(?:SBICRD|SBICARD|ONECRD|ONECARD|UNICRD|UNICARD|AMEX)")
+    private val SENDER_PREFIX = Regex("^[A-Z]{2}-")
+    private val NON_ALNUM_UPPER = Regex("[^A-Z0-9]")
+
+    /** "lender", "card_issuer" or "other", from the SMS DLT header ("VM-BAJAJF" → lender). */
+    fun senderType(sender: String): String {
+        val core = sender.uppercase().replace(SENDER_PREFIX, "").replace(NON_ALNUM_UPPER, "")
+        return when {
+            LENDER_SENDER.containsMatchIn(core) -> "lender"
+            CARD_ISSUER_SENDER.containsMatchIn(core) -> "card_issuer"
+            else -> "other"
+        }
+    }
+
+    /** Why a money-looking SMS is not a transaction on the user's account, or null when it may be one. */
+    fun nonTransactionReason(lower: String, fromSender: String = "other"): String? {
+        val owedTo = fromSender != "other"
+        if (
+            (LIABILITY.containsMatchIn(lower) || owedTo) &&
+            !REVERSAL.containsMatchIn(lower) &&
+            !CASHBACK_WORD.containsMatchIn(lower) &&
+            !DEBITED_WORD.containsMatchIn(lower) &&
+            !BANK_ACCOUNT_CREDIT.containsMatchIn(lower) &&
+            (REPAYMENT_RECEIVED.containsMatchIn(lower) ||
+                RECEIVED_YOUR_PAYMENT.containsMatchIn(lower) ||
+                PAYMENT_CREDITED_TO_CARD.containsMatchIn(lower) ||
+                THANKS_FOR_PAYMENT.containsMatchIn(lower) ||
+                (owedTo && RECEIVED_OR_CREDITED.containsMatchIn(lower)))
+        ) {
+            return "repayment_ack"
+        }
+        if (COLLECT_REQUEST.containsMatchIn(lower) && !MOVED_WORD.containsMatchIn(lower)) return "collect_request"
+        if (DUE_NOTICE.containsMatchIn(lower) && !COMPLETED_MOVE.containsMatchIn(lower)) return "due_notice"
+        if (CHEQUE_RETURNED.containsMatchIn(lower)) return "cheque_returned"
+        return null
+    }
+
+    // Kind rules, kept identical in src/services/smsParser.ts and backend sms-parser.util.ts
+    private val KIND_CASH_WITHDRAWAL = Regex("\\b(?:atm\\s*(?:wdl|withdrawal|txn|cash)|cash\\s*(?:wdl|withdrawal|withdrawn)|withdrawn\\b[^.]{0,40}\\batm|at\\s+atm)\\b")
+    private val KIND_CARD_BILL = Regex("\\btowards\\s+(?:[a-z0-9]+\\s+){0,4}credit\\s*card\\b|\\bcredit\\s*card\\s+(?:(?:ending|no\\.?)\\s+)?(?:[x*]*\\d+\\s+)?(?:bill\\s+)?payment\\b")
+    private val KIND_SELF = Regex("\\(\\s*self\\s*\\)|\\bself\\s*(?:transfer|trf|tfr)\\b|\\b(?:to|from)\\s+own\\s+(?:a\\/c|acct|account|acc)\\b|\\btransfer(?:red)?\\s+(?:to|from)\\s+self\\b")
+    private val KIND_EMI = Regex("\\b(?:emi\\s+(?:for|of|towards|debited|deducted|paid|amount)|towards\\s+(?:your\\s+)?(?:loan|emi)|nach|ach\\s*(?:dr|debit)|ecs|loan\\s+(?:a\\/c|account|repayment|emi)|instal+ment)\\b")
+    private val KIND_BANK_CHARGE = Regex("\\b(?:sms|annual|maintenance|min(?:imum)?\\s*bal(?:ance)?|non[-\\s]?maintenance|amc|cheque\\s*return|ecs\\s*return|nach\\s*return|penal)\\s*(?:alert\\s*)?(?:charges?|fee|penalty)\\b")
+    private val KIND_CASH_DEPOSIT = Regex("\\b(?:cash\\s*dep(?:osit(?:ed)?)?|deposited\\s+(?:in|by|as)\\s+cash|by\\s+cash)\\b")
+    private val KIND_INVESTMENT_RETURN = Regex("\\b(?:fd|rd|fixed\\s+deposit|recurring\\s+deposit|term\\s+deposit)\\b[^.]{0,40}\\b(?:matur\\w*|closed|closure)|\\bmaturity\\s+proceeds\\b|\\bredemption\\b|\\bredeemed\\b")
+    private val KIND_LOAN_DISBURSAL = Regex("\\bloan\\b[^.]{0,40}\\b(?:disburs\\w*|credited)\\b|\\bdisburs(?:ed|al|ement)\\b")
+
+    /** What the message is about (SmsKind in smsParser.ts). `lower` is the collapsed, lower-cased message. */
+    private fun classifyKind(lower: String, type: String, onCreditCard: Boolean, isSalary: Boolean, isCharge: Boolean): String {
+        if (type == "debit") {
+            return when {
+                isCharge -> "bank_charge"
+                KIND_CASH_WITHDRAWAL.containsMatchIn(lower) -> "cash_withdrawal"
+                KIND_CARD_BILL.containsMatchIn(lower) -> "card_bill_payment"
+                onCreditCard -> "card_spend"
+                KIND_SELF.containsMatchIn(lower) -> "self_transfer"
+                KIND_EMI.containsMatchIn(lower) -> "emi_debit"
+                KIND_BANK_CHARGE.containsMatchIn(lower) -> "bank_charge"
+                else -> "account_debit"
+            }
+        }
+        return when {
+            REVERSAL.containsMatchIn(lower) -> if (onCreditCard) "card_refund" else "refund"
+            KIND_SELF.containsMatchIn(lower) -> "self_transfer"
+            KIND_CASH_DEPOSIT.containsMatchIn(lower) -> "cash_deposit"
+            KIND_INVESTMENT_RETURN.containsMatchIn(lower) -> "investment_return"
+            KIND_LOAN_DISBURSAL.containsMatchIn(lower) -> "loan_disbursal"
+            isSalary -> "salary"
+            onCreditCard -> "card_refund"
+            else -> "account_credit"
+        }
+    }
+
+    /** How sure the parser is, in whole points so every engine gets the same number. */
+    private fun scoreConfidence(
+        kind: String, type: String, strongVerb: Boolean, mixedVerbs: Boolean, accountSuffix: String,
+        merchantFallback: Boolean, senderKnown: Boolean, hasReference: Boolean, fromSender: String,
+    ): Double {
+        var points = if (kind == "account_debit" || kind == "account_credit") 80 else 90
+        if (!strongVerb) points -= 10
+        if (mixedVerbs) points -= 5
+        if (accountSuffix == "XXXX") points -= 15
+        if (merchantFallback) points -= 10
+        if (!senderKnown) points -= 15
+        if (hasReference) points += 5
+        // Money "in" from a lender or card issuer is rarely money in a bank account
+        if (type == "credit" && fromSender != "other" && kind == "account_credit") points -= 30
+        return points.coerceIn(5, 99) / 100.0
+    }
+
     private val CARD_WORD = Regex("\\b(?:credit|debit)\\s*card\\b")
     private val CREDIT_WORDS = Regex("\\b(?:credited|received|refunded|deposited|transferred\\s*from|trf\\s*from|\\bcr\\b|inward\\s*remittance|cashback\\s*received|money\\s*received|added\\s*to\\s*(?:your\\s*)?(?:a\\/c|account))\\b", I)
     private val DEBIT_WORDS = Regex("\\b(?:debited|debit|sent|paid|spent|withdrawn|used\\s*for|used\\s*at|purchase\\s*of|transferred\\s*to|trf\\s*to|\\bdr\\b|txn\\s*of|transaction\\s*of|transaction\\s*on|txn\\s*on|done\\s*at|done\\s*on|done\\s*for|charged|payment\\s*of|payment\\s*to|vpa\\s*debited|deducted|auto-debit|auto-debited|money\\s*sent)\\b", I)
     private val BALANCE = Regex("(?:avl\\s*bal(?:ance)?|available\\s*balance|avail\\s*bal|clear\\s*bal|total\\s*bal|closing\\s*bal|ledger\\s*bal|\\bbal(?:ance)?\\s*(?:is)?)(?:\\s*(?:in|of|for)\\s+(?:your\\s+)?(?:a\\/c|acct|account|ac)\\.?\\s*(?:no\\.?\\s*)?[xX*.]*\\d+\\s*(?:is)?)?\\s*[:\\-]?\\s*(?:rs\\.?|inr|₹)?\\s*([\\d,]+(?:\\.\\d{1,2})?)", I)
-    private val BALANCE_MASK = Regex("(?:avl\\s*bal|available\\s*balance|avail\\s*bal|bal|balance|clear\\s*bal|total\\s*bal|closing\\s*bal|ledger\\s*bal|limit)(?:\\s*(?:in|of|for)\\s+(?:your\\s+)?(?:a\\/c|acct|account|ac)\\.?\\s*(?:no\\.?\\s*)?[xX*.]*\\d+\\s*(?:is)?)?[:\\s]*(?:rs\\.?|inr|₹)?\\s*[\\d,]+(?:\\.\\d{1,2})?", I)
+    private val BALANCE_MASK = Regex("(?:avl\\s*bal|available\\s*balance|avail\\s*bal|bal|balance|clear\\s*bal|total\\s*bal|closing\\s*bal|ledger\\s*bal|limit|min(?:imum)?\\s*(?:amount\\s*)?due|total\\s*(?:amount\\s*)?due|amount\\s*due|outstanding)(?:\\s*(?:in|of|for)\\s+(?:your\\s+)?(?:a\\/c|acct|account|ac)\\.?\\s*(?:no\\.?\\s*)?[xX*.]*\\d+\\s*(?:is)?)?[:\\s]*(?:rs\\.?|inr|₹)?\\s*[\\d,]+(?:\\.\\d{1,2})?", I)
     private val AMOUNT_REGEXES = listOf(
         Regex("(?:debited|credited|paid|sent|withdrawn|spent|used\\s*for|charge|towards|payment\\s*of|txn\\s*of|transaction\\s*of|deducted)\\s*(?:by|for|with|of)?\\s*[:\\-\\s]*(?:rs\\.?|inr|₹)?\\s*([\\d,]+(?:\\.\\d{1,2})?)", I),
         Regex("(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)", I),
@@ -146,6 +270,15 @@ object SmsParser {
         // 2. Exclude OTP messages and marketing spam
         if (isOtpMessage(clean)) return null
         if (SPAM.containsMatchIn(lower)) return null
+        // Repayment thank-yous, collect requests, due reminders, statements, returned cheques.
+        // A returned cheque is still a real debit when the bank charged for it: only the charge counts.
+        val fromSender = senderType(sender)
+        val ignoreReason = nonTransactionReason(lower, fromSender)
+        val charge = if (ignoreReason == "cheque_returned") {
+            CHARGE_AMOUNT.find(clean)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
+        } else null
+        val isCharge = charge != null && charge > 0
+        if (ignoreReason != null && !isCharge) return null
 
         // 3. Detect type; mask 'credit card' / 'debit card' so it does not decide the type
         val textWithoutCard = lower.replace(CARD_WORD, "card")
@@ -153,7 +286,10 @@ object SmsParser {
         // "Acct XX6090 debited for Rs 89; NETFLIX credited" is a debit. Refunds/reversals are credits.
         val creditAt = STRONG_CREDIT.find(textWithoutCard)?.range?.first ?: -1
         val debitAt = STRONG_DEBIT.find(textWithoutCard)?.range?.first ?: -1
+        val strongVerb = isCharge || creditAt != -1 || debitAt != -1
+        val mixedVerbs = creditAt != -1 && debitAt != -1
         val type = when {
+            isCharge -> "debit"
             creditAt != -1 && REVERSAL.containsMatchIn(textWithoutCard) -> "credit"
             creditAt != -1 && debitAt != -1 -> if (debitAt < creditAt) "debit" else "credit"
             creditAt != -1 -> "credit"
@@ -172,9 +308,9 @@ object SmsParser {
 
         // 4. Amount, with balance figures masked out
         val maskedForBalance = clean.replace(BALANCE_MASK, "[BALANCE_MASK]")
-        var amount: Double? = null
+        var amount: Double? = if (isCharge) charge else null
         var amountMatchIndex = -1
-        for (rx in AMOUNT_REGEXES) {
+        for (rx in if (isCharge) emptyList() else AMOUNT_REGEXES) {
             val match = rx.find(maskedForBalance) ?: continue
             val value = match.groupValues[1].replace(",", "").toDoubleOrNull()
             if (value != null && value > 0) {
@@ -186,8 +322,12 @@ object SmsParser {
         if (amount == null) return null
 
         // 5. Account suffix
-        // Money paid into a credit card belongs to the card, not the account it came from
-        val accountSuffix = extractAccountSuffix(clean, type == "credit" && CREDIT_CARD_HINT.containsMatchIn(clean))
+        // Money paid into a credit card belongs to the card, not the account it came from.
+        // An account named as where the money landed or left is the user's own ("Your FD A/c XX9911
+        // matured. Rs 1,05,230 credited to A/c XX5039" belongs to XX5039).
+        val preferCard = type == "credit" && CREDIT_CARD_HINT.containsMatchIn(clean)
+        val ownAccount = if (preferCard) null else (if (type == "credit") CREDITED_TO_ACCOUNT else DEBITED_FROM_ACCOUNT).find(clean)
+        val accountSuffix = ownAccount?.groupValues?.get(1)?.takeLast(4) ?: extractAccountSuffix(clean, preferCard)
 
         // 6. Merchant / counterparty. A refund names the original merchant the way a debit does.
         val isReversal = type == "credit" && REVERSAL.containsMatchIn(textWithoutCard)
@@ -234,7 +374,9 @@ object SmsParser {
             // Account-to-account transfer: "to A/c **9988" -> "Transfer XX9988"
             TO_ACCOUNT.find(clean)?.let { merchant = "Transfer XX${it.groupValues[1].takeLast(4)}" }
         }
-        if (merchant.length < 2) merchant = if (type == "debit") "Spends" else "Credits"
+        if (isCharge) merchant = "Cheque return charges"
+        val merchantFallback = merchant.length < 2
+        if (merchantFallback) merchant = if (type == "debit") "Spends" else "Credits"
 
         // 7. Bank: sender header first, message text only when the header is unknown
         var bankName = detectBankFromSender(sender) ?: "Bank"
@@ -269,9 +411,19 @@ object SmsParser {
             (lower.contains("salary") || lower.contains("employer") || lower.contains("stipend") ||
                 merchant.lowercase().contains("payroll"))
 
+        // 9. What the message is about, and how sure we are
+        val kind = classifyKind(lower, type, CREDIT_CARD_HINT.containsMatchIn(clean), isSalary, isCharge)
+        val confidence = scoreConfidence(
+            kind, type, strongVerb, mixedVerbs, accountSuffix, merchantFallback,
+            senderKnown = detectBankFromSender(sender) != null,
+            hasReference = !referenceId.isNullOrEmpty(),
+            fromSender = fromSender,
+        )
+
         return ParsedSms(
             amount, type, merchant, accountSuffix, bankName, isSalary, availableBalance, referenceId,
             isDebitCardSuffix(clean, accountSuffix), counterpartyKey(clean, type, accountSuffix),
+            kind, confidence,
         )
     }
 
@@ -281,6 +433,36 @@ object SmsParser {
      */
     fun smsId(body: String, referenceId: String?): String =
         if (!referenceId.isNullOrEmpty()) "ref_$referenceId" else contentId(body)
+
+    private val TPL_URL = Regex("https?://\\S+")
+    private val TPL_HANDLE = Regex("[a-z0-9._+-]+@[a-z0-9.-]+")
+    private val TPL_NUMBER = Regex("[x*]*\\d[\\dx*,.:/-]*")
+    private val TPL_MONTH = Regex("\\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\\b")
+    private val TPL_OTHER = Regex("[^a-z#@ ]+")
+    private val TPL_SPACE = Regex("\\s+")
+
+    /**
+     * Template fingerprint: the same bank message with a different amount, date, account or
+     * reference gets the same key. Kept identical to smsTemplateKey in src/services/smsParser.ts.
+     */
+    fun templateKey(sender: String, body: String): String {
+        val who = sender.uppercase().replace(Regex("^[A-Z]{2}-"), "").replace(Regex("-[A-Z]$"), "").replace(Regex("[^A-Z0-9]"), "")
+        val skeleton = body.lowercase()
+            .replace(TPL_URL, " url ")
+            .replace(TPL_HANDLE, " @ ")
+            .replace(TPL_NUMBER, " # ")
+            .replace(TPL_MONTH, " mon ")
+            .replace(TPL_OTHER, " ")
+            .replace(TPL_SPACE, " ")
+            .trim()
+        val text = "$who|$skeleton"
+        var h = 0x811c9dc5L
+        for (ch in text) {
+            h = h xor ch.code.toLong()
+            h = (h * 0x01000193L) and 0xFFFFFFFFL
+        }
+        return "tpl_" + h.toString(16).padStart(8, '0')
+    }
 
     /** Hash of the message text alone, stable across parser changes; lets the server spot a re-sent SMS. */
     fun contentId(body: String): String {

@@ -43,7 +43,23 @@ const RULES: Array<[RegExp, string]> = [
   [/(?:CIF(?:\s*No\.?)?|Customer\s*ID)\s*[:#-]?\s*([0-9A-Za-z]{6,16})/gi, 'CIF No: [CUSTOMER_ID_REDACTED]'],
 ];
 
-export const redactFinancialPii = (rawText: string): string => {
+/** Account number after a label, for `keepAccountLast4` (same label rule as RULES item 6). */
+const ACCOUNT_LABELLED =
+  /(?:A\/c(?:\s*No\.?)?|Account(?:\s*(?:Number|No\.?))?|Acc\s*No\.?)\s*[:#-]?\s*([0-9A-Za-z*X]{6,22})/gi;
+
+/**
+ * `keepAccountLast4`: the global scan needs to know WHICH of the user's accounts a statement
+ * belongs to, so the account number keeps its last 4 digits ("[ACCOUNT_REDACTED ••4821]").
+ * Four digits alone don't identify an account, and the app already shows them everywhere.
+ */
+export const redactFinancialPii = (rawText: string, opts: { keepAccountLast4?: boolean } = {}): string => {
   if (!rawText) return '';
-  return RULES.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), rawText);
+  let text = rawText;
+  if (opts.keepAccountLast4) {
+    text = text.replace(ACCOUNT_LABELLED, (_m, acct: string) => {
+      const last4 = acct.replace(/[^0-9]/g, '').slice(-4);
+      return last4.length === 4 ? `Account No: [ACCOUNT_REDACTED ••${last4}]` : 'Account No: [ACCOUNT_REDACTED]';
+    });
+  }
+  return RULES.reduce((t, [pattern, replacement]) => t.replace(pattern, replacement), text);
 };

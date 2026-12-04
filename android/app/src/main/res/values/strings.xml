@@ -1,4 +1,5 @@
 <resources>
   <string name="app_name">Regent Money</string>
   <string name="expo_runtime_version">1.0.67</string>
+  <string name="payment_notification_listener_label">Regent Money: detect payments</string>
 </resources>

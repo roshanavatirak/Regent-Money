@@ -1,6 +1,16 @@
+import { aiStatus } from './aiStatusService';
 import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
-import { fetch } from 'expo/fetch';
+import { fetch as expoFetch } from 'expo/fetch';
+import { getFallbackBackendUrl, getPrimaryBackendUrl } from '../config/api';
+import { createFailoverFetch } from '../config/backendFailover';
+
+// expo/fetch doesn't go through the global fetch wrapper, so uploads get the same
+// main -> backup server failover here. Non-backend URLs (local file reads) pass straight through.
+const fetch = createFailoverFetch(expoFetch as any, () => ({
+  primary: getPrimaryBackendUrl(),
+  fallback: getFallbackBackendUrl(),
+}));
 
 export class UploadError extends Error {
   constructor(message: string, public status?: number, public body?: any) {
@@ -101,7 +111,62 @@ export async function uploadFile({
       signal: controller.signal,
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new UploadError(extractMessage(json, res.status), res.status, json);
+    if (!res.ok) {
+      // Busy or paused AI: show the notice on the import buttons (the message still reads fine)
+      if (res.status === 503) aiStatus.report(json);
+      throw new UploadError(extractMessage(json, res.status), res.status, json);
+    }
+    return json;
+  } catch (e: any) {
+    if (e instanceof UploadError) throw e;
+    if (e?.name === 'AbortError') throw new UploadError('Upload timed out. Please try again.');
+    throw new UploadError('Network error. Check your connection and try again.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type UploadManyArgs = Omit<UploadArgs, 'fileUri' | 'fileName' | 'webFile'> & {
+  files: { uri: string; name?: string; webFile?: Blob }[];
+};
+
+/** Several files under one field name (`files` by default), e.g. the global scan's screenshots. */
+export async function uploadFiles({
+  url,
+  files,
+  fieldName = 'files',
+  fields = {},
+  headers = {},
+  maxBytes = DEFAULT_MAX_BYTES,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+}: UploadManyArgs) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    if (v != null) form.append(k, v);
+  }
+  const tooBig = `Each file must be under ${Math.round(maxBytes / 1024 / 1024)} MB.`;
+  for (const [i, f] of files.entries()) {
+    const fallbackName = f.name || `upload-${i + 1}`;
+    if (Platform.OS === 'web' && f.webFile) {
+      if (f.webFile.size > maxBytes) throw new UploadError(tooBig);
+      form.append(fieldName, f.webFile, fallbackName);
+      continue;
+    }
+    const { part, name } = await resolveFilePart(f.uri, fallbackName, maxBytes, tooBig);
+    if (name) form.append(fieldName, part, name);
+    else form.append(fieldName, part);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'POST', headers, body: form, signal: controller.signal });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // Busy or paused AI: show the notice on the import buttons (the message still reads fine)
+      if (res.status === 503) aiStatus.report(json);
+      throw new UploadError(extractMessage(json, res.status), res.status, json);
+    }
     return json;
   } catch (e: any) {
     if (e instanceof UploadError) throw e;

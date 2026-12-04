@@ -22,7 +22,11 @@
     "typeorm": "typeorm-ts-node-commonjs",
     "migration:run": "typeorm-ts-node-commonjs migration:run -d src/data-source.ts",
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/data-source.ts",
-    "migration:generate": "typeorm-ts-node-commonjs migration:generate -d src/data-source.ts"
+    "migration:generate": "typeorm-ts-node-commonjs migration:generate -d src/data-source.ts",
+    "check:deploy": "node scripts/check-deploy.js",
+    "repair:orphan-rows": "node scripts/reattach-orphan-rows.js",
+    "db:mark-migrations": "node scripts/mark-migrations-applied.js",
+    "db:install-row-version-guard": "node scripts/install-row-version-guard.js"
   },
   "dependencies": {
     "@nestjs/bull": "^11.0.4",

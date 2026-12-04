@@ -222,6 +222,40 @@ async function homeCardsCall<T>(path: string, method = 'GET', body?: unknown): P
   return json as T;
 }
 
+export interface AdminAiProvider {
+  name: string;
+  label: string;
+  restingUntil: string | null;
+  lastOkAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureStatus: number | null;
+}
+
+export interface AdminAiService {
+  key: 'chat' | 'scan' | 'statement' | 'voice';
+  name: string;
+  /** The master switch. */
+  enabled: boolean;
+  /** Successful uses today (IST day). */
+  usedToday?: number;
+  state: 'live' | 'busy' | 'paused';
+  until: string | null;
+  reason: string | null;
+  resumeAt: string | null;
+  updatedAt: string | null;
+  /** Admin who last changed the switch ('system' for an automatic turn-on). */
+  updatedBy?: string | null;
+  /** What users see right now (null when live). */
+  message: string | null;
+  providers: AdminAiProvider[];
+}
+
+export interface AdminAiServicesState {
+  services: AdminAiService[];
+  changes: { action: string; reason: string; service: string | null; by: string; at: string }[];
+  at: string;
+}
+
 export const adminService = {
   async getStats(): Promise<AdminStats> {
     const res = await apiFetch('/admin/stats');
@@ -452,6 +486,32 @@ export const adminService = {
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(json.message || `Test email didn't send (${res.status})`);
+    }
+    return json;
+  },
+
+  /** AI features: master switches, live busy state and provider health. */
+  async getAiServices(): Promise<AdminAiServicesState> {
+    const res = await apiFetch('/admin/ai-services');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.message || `Couldn't load AI services (${res.status})`);
+    return json;
+  },
+
+  /** Superadmin only. Turning off takes an optional short reason and auto turn-on time. */
+  async setAiService(
+    key: AdminAiService['key'],
+    body: { enabled: boolean; reason?: string | null; resumeAt?: string | null },
+  ): Promise<AdminAiServicesState> {
+    const res = await apiFetch(`/admin/ai-services/${key}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const m = Array.isArray(json.message) ? json.message[0] : json.message;
+      throw new Error(m || `Couldn't save (${res.status})`);
     }
     return json;
   },

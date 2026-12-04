@@ -208,7 +208,7 @@ export const AppSidebarDrawer: React.FC = () => {
 App version: ${currentVersion}${user?.email ? `
 Account: ${user.email}` : ''}`;
     Linking.openURL(mailtoUrl(supportEmail, 'Regent Money support', body)).catch(() => {
-      showGlobalAlert('Contact support', `Write to us at ${supportEmail}`);
+      showGlobalAlert('Contact us', `Write to us at ${supportEmail}`);
     });
   };
 
@@ -236,6 +236,7 @@ Account: ${user.email}` : ''}`;
             { key: 'dash', label: 'Console', icon: 'grid', onPress: () => nav('AdminDashboard') },
             { key: 'email_config', label: 'Email', icon: 'mail', onPress: () => nav('AdminEmailConfig') },
             { key: 'home_cards', label: 'Home cards', icon: 'layout', onPress: () => nav('AdminHomeCards') },
+            { key: 'tour', label: 'Welcome tour', icon: 'compass', onPress: () => nav('AdminTour') },
             { key: 'feedback', label: 'Feedback', icon: 'message-square', onPress: () => nav('AdminFeedback') },
             // Users, Audit logs and Admin settings are tabs inside the admin tab navigator ("Main"),
             // so they must be reached through it: React Navigation 7 won't find a nested tab by name.
@@ -279,8 +280,8 @@ Account: ${user.email}` : ''}`;
       title: 'Help',
       items: [
         { key: 'suggest', label: 'Suggest a feature', icon: 'zap', onPress: () => nav('SuggestFeature') },
-        { key: 'bug', label: 'Report a problem', icon: 'alert-circle', onPress: () => nav('ReportBug') },
-        { key: 'support', label: 'Contact support', icon: 'mail', onPress: contactSupport },
+        { key: 'bug', label: 'Report a bug', icon: 'alert-circle', onPress: () => nav('ReportBug') },
+        { key: 'support', label: 'Contact us', icon: 'mail', onPress: contactSupport },
       ],
     }
   );

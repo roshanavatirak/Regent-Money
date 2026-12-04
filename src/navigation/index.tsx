@@ -78,7 +78,10 @@ import { smsPermissionService } from '../services/smsPermissionService';
 import { updateService, UpdateInfo } from '../services/updateService';
 import { getExecutiveGreeting, getSessionGreeting } from '../constants/aiGreetings';
 import { isExcludedFromBudget, budgetService, recurringBillsFrom } from '../services/budgetService';
-import { spendableBalance } from '../services/moneyCycleService';
+import { spendableBalance, salaryCreditsFrom } from '../services/moneyCycleService';
+import { deleteTransaction } from '../services/addTransaction';
+import { SalaryReceivedSheet } from '../features/salaryReceived/SalaryReceivedSheet';
+import { useSalaryAddedStore, addedToday } from '../features/salaryReceived/salaryAddedStore';
 import { attributedTime, billsDueBetween } from '../utils/recurringBills';
 import { safeToSpend } from '../utils/billPacing';
 import {
@@ -114,6 +117,7 @@ import {
   useAIStore,
   useAuthStore,
   useBankStore,
+  usePeerStore,
   useThemeStore,
   useTheme,
   useNotificationStore,
@@ -136,6 +140,7 @@ import { BiometricLockOverlay } from '../components/BiometricLockOverlay';
 import { AppSidebarDrawer } from '../components/AppSidebarDrawer';
 import { AdminEmailConfigScreen } from '../features/admin/AdminEmailConfigScreen';
 import { AdminHomeCardsScreen } from '../features/admin/AdminHomeCardsScreen';
+import { AdminAiServicesScreen } from '../features/admin/AdminAiServicesScreen';
 import { AdminFeedbackScreen } from '../features/admin/feedback/AdminFeedbackScreen';
 import { AdminFeedbackDetailScreen } from '../features/admin/feedback/AdminFeedbackDetailScreen';
 import { DashboardSkeleton } from '../components/DashboardSkeleton';
@@ -161,10 +166,18 @@ import { EditBankScreen } from './EditBankScreen';
 import { LinkDebitCardScreen } from './LinkDebitCardScreen';
 import { ManualTransactionScreen } from './ManualTransactionScreen';
 import { openVoiceEntry } from '../features/voice/openVoiceEntry';
+import { AddTransactionHub } from '../features/globalScan/AddTransactionHub';
+import { CycleListSheet } from '../components/CycleListSheet';
+import { cyclesBack, cycleName, cycleRangeLabel, cycleShortName } from '../utils/cycleHistory';
 import { useVoiceDiscovery } from '../features/voice/voiceDiscovery';
 import { RegentVoiceBadge, VoiceTabOverlay } from '../features/voice/TabVoiceHints';
+import { tourTargets } from '../features/tour/tourStore';
+import { useHomeTour } from '../features/tour/useHomeTour';
+import { TourOverlay } from '../features/tour/TourOverlay';
+import { AdminTourScreen } from '../features/admin/AdminTourScreen';
 import { TransactionDetailScreen } from './TransactionDetailScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { PaymentNotificationScreen } from './PaymentNotificationScreen';
 import { PrivacyCenterScreen } from './PrivacyCenterScreen';
 import { SuggestFeatureScreen } from './SuggestFeatureScreen';
 import { InviteFriendScreen } from './InviteFriendScreen';
@@ -179,6 +192,7 @@ import { CashWalletScreen } from './CashWalletScreen';
 import { bankAccountsOnly, getCashProfile } from '../services/cashService';
 import { useActivityFeed } from '../hooks/useActivityFeed';
 import { smsCatchupService } from '../services/smsCatchupService';
+import { recheckOldRows } from '../features/needsReview/recheckOldRows';
 import * as Clipboard from 'expo-clipboard';
 import { FormattedChatMessage } from '../components/FormattedChatMessage';
 import {
@@ -1622,6 +1636,7 @@ const DashboardScreen = () => {
   const bankProfiles = useBankStore((state) => state.bankProfiles);
   const transactions = useTransactionStore((state) => state.transactions);
   const incomeRecords = useIncomeStore((state) => state.incomeRecords);
+  const peerEntries = usePeerStore((state) => state.entries);
   const snapshots = useAnalyticsStore((state) => state.snapshots);
   const incomeFromAnalytics = useAnalyticsStore((state) => state.incomeCurrentMonth);
   const { items: activity, banks: activityBanks } = useActivityFeed();
@@ -1629,6 +1644,7 @@ const DashboardScreen = () => {
 
   const [refreshing, setRefreshing] = useState(false);
   const [addBankModalVisible, setAddBankModalVisible] = useState(false);
+  const [addSheetVisible, setAddSheetVisible] = useState(false);
   const [notificationsVisible, setNotificationsVisible] = useState(false);
   const [isSmsPermissionActive, setIsSmsPermissionActive] = useState(true);
   const [initialWaitTimedOut, setInitialWaitTimedOut] = useState(false);
@@ -1710,7 +1726,9 @@ const DashboardScreen = () => {
       timeOf: (tx) => attributedTime(tx, bills),
       isYearly,
     });
-  }, [transactions, incomeRecords, cycle, activeBankIds, isDark, prevWindows, bills, isYearly]);
+    // peerEntries: a split bill changes how much of a payment counts as spending
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, incomeRecords, cycle, activeBankIds, isDark, prevWindows, bills, isYearly, peerEntries]);
 
   // Safe to spend per day until next pay, after bills due before it and the yearly set-aside.
   const safe = useMemo(() => {
@@ -1721,6 +1739,54 @@ const DashboardScreen = () => {
     const aside = setAsidePerDay(yearlyCosts);
     return { ...s, perDay: s.perDay === null ? null : Math.max(0, Math.floor(s.perDay - aside)) };
   }, [cycle, bills, transactions, bankProfiles, yearlyCosts]);
+
+  // "Where it went" can step back to earlier cycles; the rest of Home stays on this cycle
+  const [cycleOffset, setCycleOffset] = useState(0);
+  const [cycleCount, setCycleCount] = useState(6);
+  const [cycleListOpen, setCycleListOpen] = useState(false);
+  // No stepping back past the cycle that holds the oldest transaction on the phone
+  const oldestSpendTs = useMemo(() => {
+    let min = Infinity;
+    for (const t of transactions) {
+      const ts = Number(t?.timestamp);
+      if (ts > 0 && ts < min) min = ts;
+    }
+    return min;
+  }, [transactions]);
+  const cycleList = useMemo(
+    () =>
+      cyclesBack(cycle, Math.max(cycleCount, cycleOffset + 2), credits).filter(
+        (r) => r.offset === 0 || r.end >= oldestSpendTs
+      ),
+    [cycle, cycleCount, cycleOffset, credits, oldestSpendTs]
+  );
+  const viewedCycle = cycleList[Math.min(cycleOffset, cycleList.length - 1)];
+  const pastSummary = useMemo(() => {
+    if (!viewedCycle || viewedCycle.offset === 0) return null;
+    const before = cycleList[viewedCycle.offset + 1];
+    return monthSummary(transactions, incomeRecords, viewedCycle.start, activeBankIds, isDark, getSpendingCategoryColor, {
+      end: viewedCycle.end,
+      // A finished cycle is compared with the whole cycle before it
+      prev: before ? { start: before.start, end: before.end } : undefined,
+      hideComparison: !before,
+      isYearly,
+    });
+    // peerEntries: split bills change how much of a payment counts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewedCycle, cycleList, transactions, incomeRecords, activeBankIds, isDark, isYearly, peerEntries]);
+  // Totals for the list, worked out only while it is open
+  const cycleTotals = useMemo(() => {
+    if (!cycleListOpen) return [];
+    return cycleList.map((r) =>
+      r.offset === 0
+        ? summary.out
+        : monthSummary(transactions, incomeRecords, r.start, activeBankIds, isDark, getSpendingCategoryColor, {
+            end: r.end,
+            hideComparison: true,
+            isYearly,
+          }).out
+    );
+  }, [cycleListOpen, cycleList, summary.out, transactions, incomeRecords, activeBankIds, isDark, isYearly]);
 
   const cyclePeriod = useMemo(() => {
     const now = Date.now();
@@ -1759,8 +1825,48 @@ const DashboardScreen = () => {
   const todayKey = new Date().toDateString();
   const salaryMarkToday = salaryMarks.find((m) => new Date(m).toDateString() === todayKey) ?? null;
   const paidPeriodically = cycle.mode === 'salary' || cycle.mode === 'weekly' || cycle.mode === 'fortnightly';
-  const offerSalaryMark = paidPeriodically && !salaryMarkToday && (cycle.lateDays > 0 || cycle.daysLeft <= 1);
+  // Only from payday onward (daysLeft 0 = due today or overdue), never the day before.
+  const offerSalaryMark = paidPeriodically && !salaryMarkToday && cycle.daysLeft === 0;
   const payWord = cycle.mode === 'salary' ? 'Salary' : 'Payout';
+  const [salarySheetOpen, setSalarySheetOpen] = useState(false);
+  // Salary added from the sheet today: "Salary ₹57,000 added to Cash · Undo" until midnight,
+  // unless the entry was deleted elsewhere.
+  const salaryAdded = useSalaryAddedStore((s) => s.added);
+  const salaryAddedToday = (() => {
+    const a = addedToday(salaryAdded);
+    return a && incomeRecords.some((r: any) => r.id === a.id && !r.isDeleted) ? a : null;
+  })();
+  // Usual pay (median of the last 3 salary credits) and where it usually lands, for the sheet.
+  const salaryPrefill = useMemo(() => {
+    // Like the cycle: credits under half the typical salary are partial or one-off, not pay
+    const credits = salaryCreditsFrom(incomeRecords);
+    const sorted = credits.map((c) => c.amount).sort((a, b) => a - b);
+    const typical = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    const salaryIds = new Set(credits.filter((c) => c.amount >= typical * 0.5).map((c) => c.timestamp));
+    const recent = (incomeRecords as any[])
+      .filter((r) => !r.isDeleted && salaryIds.has(Number(r.timestamp)) && Number(r.amount) > 0)
+      .sort((a, b) => Number(b.timestamp) - Number(a.timestamp));
+    const amounts = recent.slice(0, 3).map((r) => Math.abs(Number(r.amount))).sort((a, b) => a - b);
+    const fromCredits = amounts.length ? amounts[Math.floor(amounts.length / 2)] : 0;
+    // Monthly salary: the income the user set in their profile comes first. Weekly or
+    // fortnightly pay: the profile figure is monthly, so past payouts come first.
+    const fromProfile = Number(user?.currentIncome) || 0;
+    const monthly = cycle.mode === 'salary';
+    const amount = monthly && fromProfile > 0 ? fromProfile : fromCredits > 0 ? fromCredits : null;
+    return {
+      amount,
+      source: (amount === null ? null : amount === fromProfile && monthly ? 'profile' : 'history') as 'profile' | 'history' | null,
+      accountId: (recent[0]?.bankProfileId as string | undefined) ?? null,
+    };
+  }, [incomeRecords, user?.currentIncome, cycle.mode]);
+  const undoSalaryAdded = async (a: NonNullable<typeof salaryAddedToday>) => {
+    try {
+      await deleteTransaction({ id: a.id, type: 'credit', bankProfileId: a.bankProfileId, amount: a.amount });
+      useSalaryAddedStore.getState().clear();
+    } catch (e: any) {
+      Alert.alert('Not undone', e?.message || 'Could not remove this salary. Try again.');
+    }
+  };
 
   // A new salary cycle carries the budget forward (no-op in calendar mode).
   useEffect(() => {
@@ -1789,7 +1895,16 @@ const DashboardScreen = () => {
     [snapshots, liveNetWorth]
   );
 
+  // "Add expense" opens the Add transaction sheet: type it, say it, or scan from any bank
   const handleAddExpense = () => {
+    if (bankProfiles.length === 0) {
+      setAddBankModalVisible(true);
+      return;
+    }
+    setAddSheetVisible(true);
+  };
+
+  const openManualEntry = () => {
     // Prefer a real bank account; fall back to the cash wallet if that's all there is.
     const account = bankAccountsOnly(bankProfiles)[0] ?? getCashProfile(bankProfiles);
     if (account) {
@@ -1798,6 +1913,22 @@ const DashboardScreen = () => {
       setAddBankModalVisible(true);
     }
   };
+
+  // Onboarding on Home: the welcome tour and the one "Start here" card
+  const homeTour = useHomeTour({
+    userId: user?.id,
+    createdAt: user?.createdAt,
+    firstName: user?.name?.split(' ')[0],
+    ready: !isAwaitingFirstSync && !refreshing,
+    bankCount: bankAccountsOnly(bankProfiles).length,
+    smsOn: isSmsPermissionActive,
+    hasSpending: transactions.some((t: any) => !t?.isDeleted && t?.type !== 'credit'),
+    netWorth: liveNetWorth,
+    spent: currentMonthExpenses,
+    onAddPayment: handleAddExpense,
+    onPlanBudget: () => navigation.navigate('CreateBudget', { initialType: 'monthly', initialScope: 'overall' }),
+    onTurnOnSms: () => navigation.navigate('AutoTrackingSetup'),
+  });
 
   if (isAwaitingFirstSync) {
     return <DashboardSkeleton userName={user?.name} topInset={insets.top} bottomInset={insets.bottom} />;
@@ -1825,6 +1956,32 @@ const DashboardScreen = () => {
         previousSpentSamePeriod={previousSpentSamePeriod}
         periodLabel={cyclePeriod.label}
         previousPeriodLabel={cyclePeriod.previousLabel}
+        petalView={
+          pastSummary && viewedCycle
+            ? {
+                categories: pastSummary.categories,
+                previousTotal: pastSummary.previousSpentSamePeriod,
+                periodLabel: cycleName(viewedCycle),
+                previousLabel: cycleList[viewedCycle.offset + 1] ? cycleShortName(cycleList[viewedCycle.offset + 1]) : 'last cycle',
+              }
+            : undefined
+        }
+        cycleNav={
+          viewedCycle
+            ? {
+                name: cycleName(viewedCycle),
+                range:
+                  viewedCycle.offset === 0 && cycle.mode !== 'calendar'
+                    ? `${cycleRangeLabel({ start: cycle.start, end: cycle.nextPayday - 1 })} · day ${cycle.dayOfCycle} of ${cycle.totalDays}`
+                    : cycleRangeLabel(viewedCycle),
+                canPrev: cycleList.length > viewedCycle.offset + 1,
+                canNext: viewedCycle.offset > 0,
+                onPrev: () => setCycleOffset((o) => o + 1),
+                onNext: () => setCycleOffset((o) => Math.max(0, o - 1)),
+                onOpenList: () => setCycleListOpen(true),
+              }
+            : undefined
+        }
         regularIncome={summary.in - summary.windfallIn}
         regularSpent={summary.out}
         paydayQuestion={
@@ -1838,11 +1995,18 @@ const DashboardScreen = () => {
           ) : null
         }
         salaryMark={
-          salaryMarkToday
-            ? { kind: 'undo', what: payWord, onPress: () => useMoneyCycleStore.getState().undoSalaryMark(salaryMarkToday) }
-            : offerSalaryMark
-              ? { kind: 'mark', what: payWord, onPress: () => useMoneyCycleStore.getState().markSalaryReceived() }
-              : null
+          salaryAddedToday
+            ? {
+                kind: 'undo',
+                what: payWord,
+                label: `${payWord} ₹${Math.round(salaryAddedToday.amount).toLocaleString('en-IN')} added to ${salaryAddedToday.accountName}`,
+                onPress: () => undoSalaryAdded(salaryAddedToday),
+              }
+            : salaryMarkToday
+              ? { kind: 'undo', what: payWord, label: `${payWord} marked received`, onPress: () => useMoneyCycleStore.getState().undoSalaryMark(salaryMarkToday) }
+              : offerSalaryMark
+                ? { kind: 'mark', what: payWord, onPress: () => setSalarySheetOpen(true) }
+                : null
         }
         periodWord={cycle.mode === 'calendar' ? 'month' : cycle.mode === 'rolling' ? 'rolling' : 'cycle'}
         hasBanks={bankAccountsOnly(bankProfiles).length > 0}
@@ -1868,7 +2032,10 @@ const DashboardScreen = () => {
         onSetupTracking={() => navigation.navigate('AutoTrackingSetup')}
         onOpenTransaction={(tx) => navigation.navigate('TransactionDetail', { transaction: tx })}
         onSeeAllTransactions={() => navigation.navigate('AllTransactions')}
+        startHere={homeTour.startHere}
       />
+
+      <TourOverlay values={homeTour.values} />
 
       <NotificationsModal
         visible={notificationsVisible}
@@ -1882,6 +2049,52 @@ const DashboardScreen = () => {
           setAddBankModalVisible(false);
           await sync();
         }}
+      />
+
+      <SalaryReceivedSheet
+        visible={salarySheetOpen}
+        what={payWord}
+        usualAmount={salaryPrefill.amount}
+        usualFrom={salaryPrefill.source}
+        accounts={bankProfiles}
+        defaultAccountId={salaryPrefill.accountId}
+        onClose={() => setSalarySheetOpen(false)}
+        onMarkOnly={() => useMoneyCycleStore.getState().markSalaryReceived()}
+        onAddAccount={() => {
+          setSalarySheetOpen(false);
+          setAddBankModalVisible(true);
+        }}
+      />
+
+      <CycleListSheet
+        visible={cycleListOpen}
+        title={cycle.mode === 'calendar' ? 'Months' : cycle.mode === 'salary' ? 'Salary cycles' : 'Cycles'}
+        selectedOffset={viewedCycle?.offset ?? 0}
+        items={cycleList.map((r, i) => ({
+          offset: r.offset,
+          name: cycleName(r),
+          range: r.offset === 0 && cycle.mode !== 'calendar' ? cycleRangeLabel({ start: cycle.start, end: cycle.nextPayday - 1 }) : cycleRangeLabel(r),
+          total: cycleTotals[i] ?? 0,
+          note: r.offset === 0 && cycle.mode !== 'calendar' ? `Day ${cycle.dayOfCycle} of ${cycle.totalDays}` : undefined,
+        }))}
+        onPick={(offset) => {
+          setCycleOffset(offset);
+          setCycleListOpen(false);
+        }}
+        onMore={
+          cycleList.length >= cycleCount && cycleList[cycleList.length - 1].start > oldestSpendTs
+            ? () => setCycleCount((n) => n + 6)
+            : undefined
+        }
+        onClose={() => setCycleListOpen(false)}
+      />
+
+      <AddTransactionHub
+        visible={addSheetVisible}
+        onClose={() => setAddSheetVisible(false)}
+        onTypeIt={openManualEntry}
+        onSayIt={() => openVoiceEntry(navigation)}
+        onLinkAccount={() => setAddBankModalVisible(true)}
       />
     </View>
   );
@@ -2141,7 +2354,7 @@ const TabIcon = ({
 const CustomBottomTabBar = ({ state, navigation, position }: MaterialTopTabBarProps) => {
   const { isDark } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const user = useAuthStore((s) => s.user);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [measuredWidth, setMeasuredWidth] = useState(0);
@@ -2232,6 +2445,19 @@ const CustomBottomTabBar = ({ state, navigation, position }: MaterialTopTabBarPr
   const bottomOffset = Platform.OS === 'web'
     ? 18
     : Math.max(insets.bottom + (Platform.OS === 'ios' ? 4 : 8), 16);
+
+  // The Regent tab, for the welcome tour's last stop
+  const regentRect = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  regentRect.current =
+    regentX >= 0
+      ? {
+          x: regentX - restFrame.widths[regentIndex] / 2,
+          y: windowHeight - bottomOffset - barHeight + BORDER,
+          width: restFrame.widths[regentIndex],
+          height: barHeight - BORDER * 2,
+        }
+      : null;
+  useEffect(() => tourTargets.register('tab.regent', async () => regentRect.current), []);
 
   return (
     <View
@@ -2894,9 +3120,14 @@ export default function AppNavigator() {
             const currentUser = useAuthStore.getState().user;
             if (currentUser?.role === 'admin' || currentUser?.role === 'superadmin') return;
             const dynamicHours = smsCatchupService.getDynamicStartupLookback();
-            smsCatchupService.reconcile(false, dynamicHours).catch((err) => {
-              console.warn('[AppRoot] Initial SMS catchup notice:', err);
-            });
+            smsCatchupService
+              .reconcile(false, dynamicHours)
+              .catch((err) => {
+                console.warn('[AppRoot] Initial SMS catchup notice:', err);
+              })
+              // Then, once per parser update, ask about older SMS income the parser now doubts
+              .then(() => recheckOldRows())
+              .catch(() => {});
           });
         }, 1500);
       }
@@ -3055,6 +3286,16 @@ export default function AppNavigator() {
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
+                    name="AdminTour"
+                    component={AdminTourScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="AdminAiServices"
+                    component={AdminAiServicesScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
                     name="AdminFeedback"
                     component={AdminFeedbackScreen}
                     options={sidebarAwareOptions('slide_from_right')}
@@ -3092,6 +3333,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="PrivacyCenter"
                     component={PrivacyCenterScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="PaymentNotifications"
+                    component={PaymentNotificationScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                 </>
@@ -3195,6 +3441,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="AppSettings"
                     component={SettingsScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="PaymentNotifications"
+                    component={PaymentNotificationScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen

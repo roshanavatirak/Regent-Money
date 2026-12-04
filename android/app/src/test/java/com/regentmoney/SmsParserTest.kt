@@ -16,6 +16,16 @@ class SmsParserTest {
     ).getJSONArray("cases")
 
     @Test
+    fun templateKeyMatchesTypeScript() {
+        val tpl = org.json.JSONArray(File("../../src/services/__fixtures__/sms-template-cases.json").readText())
+        assertTrue(tpl.length() >= 5)
+        for (i in 0 until tpl.length()) {
+            val c = tpl.getJSONObject(i)
+            assertEquals("template case $i", c.getString("key"), SmsParser.templateKey(c.getString("sender"), c.getString("body")))
+        }
+    }
+
+    @Test
     fun matchesTypeScriptParserOnSharedCases() {
         for (i in 0 until cases.length()) {
             val c = cases.getJSONObject(i)
@@ -34,6 +44,8 @@ class SmsParserTest {
             requireNotNull(parsed) { "$label parsed to null" }
             assertEquals(label, e.getDouble("amount"), parsed.amount, 0.001)
             assertEquals(label, e.getString("type"), parsed.type)
+            assertEquals(label, e.getString("kind"), parsed.kind)
+            assertEquals(label, e.getDouble("confidence"), parsed.confidence, 0.0001)
             assertEquals(label, e.getString("merchant"), parsed.merchant)
             assertEquals(label, e.getString("accountSuffix"), parsed.accountSuffix)
             assertEquals(label, e.getString("bankName"), parsed.bankName)

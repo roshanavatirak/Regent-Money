@@ -4,7 +4,21 @@ import {
   detectBankFromSender,
   isBankSmsSender,
   isOtpMessage,
+  smsTemplateKey,
 } from './sms-parser.util';
+
+describe('Template fingerprint parity', () => {
+  // Shared with src/services/smsTemplateKey.test.ts and android SmsParserTest
+  const cases = JSON.parse(
+    require('fs').readFileSync(
+      require('path').join(__dirname, '../../../src/services/__fixtures__/sms-template-cases.json'),
+      'utf8',
+    ),
+  );
+  it.each(cases.map((c: any, i: number) => [i, c]))('case %i', (_i, c: any) => {
+    expect(smsTemplateKey(c.sender, c.body)).toBe(c.key);
+  });
+});
 
 describe('Financial SMS Parser & Bank Attribution Engine', () => {
   describe('detectBankFromSender', () => {

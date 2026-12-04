@@ -13,7 +13,46 @@ describe('cleanMoneyCycleData', () => {
       updatedAt: now,
       yearlyCosts: [{ id: 'yc_1', name: 'School fees', amount: 40000, month: 5, category: 'education' }],
       salaryMarks: [now - 86_400_000],
+      salaryPlan: null,
     });
+  });
+
+  it('keeps a valid salary plan and cleans what it can', () => {
+    const out = cleanMoneyCycleData({
+      updatedAt: now,
+      yearlyCosts: [],
+      salaryMarks: [],
+      salaryPlan: {
+        split: { needs: 55, wants: 20, savings: 25 },
+        customSplit: { needs: 55, wants: 20, savings: 25 },
+        customMode: 'amount',
+        customAmounts: { needs: 33000, wants: 12000, savings: 15000 },
+        salary: 60000,
+        buckets: { Food: 'need', rent: 'want', bad: 'maybe', ['x'.repeat(60)]: 'need' },
+        dismissedAt: null,
+        active: true,
+      },
+    })!;
+    expect(out.salaryPlan).toEqual({
+      split: { needs: 55, wants: 20, savings: 25 },
+      customSplit: { needs: 55, wants: 20, savings: 25 },
+      customMode: 'amount',
+      customAmounts: { needs: 33000, wants: 12000, savings: 15000 },
+      salary: 60000,
+      buckets: { food: 'need', rent: 'want', ['x'.repeat(40)]: 'need' },
+      dismissedAt: null,
+      active: true,
+    });
+  });
+
+  it('drops a salary plan whose split does not add up to 100', () => {
+    const out = cleanMoneyCycleData({
+      updatedAt: now,
+      salaryPlan: { split: { needs: 50, wants: 30, savings: 30 }, active: true },
+    })!;
+    expect(out.salaryPlan).toBeNull();
+    const bad = cleanMoneyCycleData({ updatedAt: now, salaryPlan: { split: { needs: 50, wants: 30, savings: 20 }, customSplit: { needs: 1, wants: 1, savings: 1 }, salary: -5 } })!;
+    expect(bad.salaryPlan).toMatchObject({ customSplit: null, customAmounts: null, salary: null, active: false });
   });
 
   it('drops bad entries and caps sizes', () => {

@@ -1,19 +1,7 @@
 package com.regentmoney
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
-import android.graphics.Rect
-import android.graphics.RectF
-import android.os.Build
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import androidx.work.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +15,6 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
 
     companion object {
         private const val TAG = "SmsDirectSyncWorker"
-        private const val ALERT_CHANNEL_ID = "regent_transaction_alerts"
         const val TAG_SMS_SYNC = "sms-sync"
         const val KEY_SENDER = "sender"
         const val KEY_TIMESTAMP = "timestamp"
@@ -44,6 +31,9 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
         const val KEY_AVAILABLE_BALANCE = "available_balance"
         const val KEY_REFERENCE_ID = "reference_id"
         const val KEY_COUNTERPARTY_KEY = "counterparty_key"
+        const val KEY_KIND = "kind"
+        const val KEY_CONFIDENCE = "confidence"
+        const val KEY_TEMPLATE_KEY = "template_key"
 
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -53,7 +43,15 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
                 .build()
         }
 
-        fun enqueue(context: Context, sender: String, parsed: SmsParser.ParsedSms, smsId: String, contentId: String, timestamp: Long) {
+        fun enqueue(
+            context: Context,
+            sender: String,
+            parsed: SmsParser.ParsedSms,
+            smsId: String,
+            contentId: String,
+            timestamp: Long,
+            templateKey: String? = null,
+        ) {
             val prefs = context.getSharedPreferences("regent_native_prefs", Context.MODE_PRIVATE)
             val currentUserId = prefs.getString("user_id", null)
             if (currentUserId.isNullOrBlank()) {
@@ -78,6 +76,9 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
                 .apply { parsed.availableBalance?.let { putDouble(KEY_AVAILABLE_BALANCE, it) } }
                 .putString(KEY_REFERENCE_ID, parsed.referenceId)
                 .putString(KEY_COUNTERPARTY_KEY, parsed.counterpartyKey)
+                .putString(KEY_KIND, parsed.kind)
+                .putDouble(KEY_CONFIDENCE, parsed.confidence)
+                .putString(KEY_TEMPLATE_KEY, templateKey)
                 .build()
 
             val constraints = Constraints.Builder()
@@ -162,6 +163,14 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
                 inputData.getString(KEY_REFERENCE_ID)?.let { put("referenceId", it) }
                 // Who paid / was paid ("vpa:rohit.c@okaxis"); stored encrypted, like the merchant
                 inputData.getString(KEY_COUNTERPARTY_KEY)?.let { put("counterpartyKey", it) }
+                // What the SMS is about: the server tags from it, since the text never leaves the phone
+                inputData.getString(KEY_KIND)?.let { put("kind", it) }
+                if (inputData.keyValueMap.containsKey(KEY_CONFIDENCE)) {
+                    put("confidence", inputData.getDouble(KEY_CONFIDENCE, 0.0))
+                }
+                // A hash of the message's wording (no amounts, names or numbers): lets the user's
+                // "not money in" answer apply to the next SMS of the same template
+                inputData.getString(KEY_TEMPLATE_KEY)?.let { put("templateKey", it) }
             }
             val jsonPayload = JSONObject().apply {
                 put("sender", sender)
@@ -185,10 +194,11 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
             val startTime = System.currentTimeMillis()
             var response = send()
             var responseBodyStr = response.body?.string() ?: ""
-            // A server older than counterparty keys rejects the unknown field: send again without it,
-            // so the transaction is never lost to a deploy-order mismatch
-            if (response.code == 400 && parsedJson.has("counterpartyKey")) {
-                parsedJson.remove("counterpartyKey")
+            // A server older than these fields rejects them: send again without them, so the
+            // transaction is never lost to a deploy-order mismatch
+            val newerFields = listOf("kind", "confidence", "counterpartyKey", "templateKey")
+            if (response.code == 400 && newerFields.any { parsedJson.has(it) }) {
+                newerFields.forEach { parsedJson.remove(it) }
                 response = send()
                 responseBodyStr = response.body?.string() ?: ""
             }
@@ -242,78 +252,17 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
         suffix: String,
         updatedBal: Double
     ) {
-        try {
-            val notificationManager =
-                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    ALERT_CHANNEL_ID,
-                    "Transaction Alerts",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                ).apply {
-                    description = "Instant notifications for automatically synced transactions"
-                }
-                notificationManager.createNotificationChannel(channel)
-            }
-
-            val isCredit = type.equals("credit", ignoreCase = true)
-            val title = if (isCredit) {
-                "₹${String.format("%.2f", amount)} Credited to $bankName"
-            } else {
-                "₹${String.format("%.2f", amount)} Debited from $bankName"
-            }
-
-            val body = if (suffix.isNotBlank()) {
-                "A/C ••••$suffix | New Balance: ₹${String.format("%.2f", updatedBal)}"
-            } else {
-                "New Balance: ₹${String.format("%.2f", updatedBal)}"
-            }
-
-            val largeIcon = try {
-                BitmapFactory.decodeResource(context.resources, R.drawable.ic_notification_large)
-                    ?.let { roundCorners(it) }
-            } catch (e: Exception) {
-                null
-            }
-
-            val notificationBuilder = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setColor(0xFF10B981.toInt())
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-
-            if (largeIcon != null) {
-                notificationBuilder.setLargeIcon(largeIcon)
-            }
-
-            val notification = notificationBuilder.build()
-            val notificationId = (System.currentTimeMillis() % 100000).toInt()
-            notificationManager.notify(notificationId, notification)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not post transaction alert notification:", e)
+        val isCredit = type.equals("credit", ignoreCase = true)
+        val title = if (isCredit) {
+            "₹${String.format("%.2f", amount)} Credited to $bankName"
+        } else {
+            "₹${String.format("%.2f", amount)} Debited from $bankName"
         }
-    }
-
-    /**
-     * Clips the notification large icon to a rounded square (like Zomato / OLX / Rapido),
-     * instead of Android showing the raw square bitmap.
-     */
-    private fun roundCorners(src: Bitmap, radiusFraction: Float = 0.24f): Bitmap {
-        val size = minOf(src.width, src.height)
-        val left = (src.width - size) / 2
-        val top = (src.height - size) / 2
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val rect = RectF(0f, 0f, size.toFloat(), size.toFloat())
-        val radius = size * radiusFraction
-        canvas.drawRoundRect(rect, radius, radius, paint)
-        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(src, Rect(left, top, left + size, top + size), rect, paint)
-        return out
+        val body = if (suffix.isNotBlank()) {
+            "A/C ••••$suffix | New Balance: ₹${String.format("%.2f", updatedBal)}"
+        } else {
+            "New Balance: ₹${String.format("%.2f", updatedBal)}"
+        }
+        TransactionAlert.show(context, title, body)
     }
 }

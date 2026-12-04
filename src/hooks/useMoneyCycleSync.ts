@@ -22,12 +22,16 @@ export function useMoneyCycleSync(): void {
   // This phone changed it: send it (a short wait folds several quick edits into one request).
   useEffect(() => {
     if (!signedIn || !updatedAt) return;
+    // undefined = the full profile hasn't loaded yet (the sign-in response leaves it out); null
+    // = loaded, nothing saved. Sending before it loads would replace the saved plan with
+    // whatever this phone has, often an empty one.
+    if (serverData === undefined) return;
     if (serverData && serverData.updatedAt >= updatedAt) return;
     if (sentAt.current === updatedAt) return;
     const id = setTimeout(() => {
-      const { yearlyCosts, salaryMarks, updatedAt: at } = useMoneyCycleStore.getState();
+      const { yearlyCosts, salaryMarks, salaryPlan, updatedAt: at } = useMoneyCycleStore.getState();
       sentAt.current = at;
-      authService.updateProfile({ moneyCycleData: { yearlyCosts, salaryMarks, updatedAt: at } }).catch(() => {
+      authService.updateProfile({ moneyCycleData: { yearlyCosts, salaryMarks, salaryPlan: salaryPlan ?? null, updatedAt: at } }).catch(() => {
         sentAt.current = 0; // try again on the next change or launch
       });
     }, 1500);

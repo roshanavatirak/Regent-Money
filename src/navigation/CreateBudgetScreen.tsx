@@ -17,6 +17,8 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import * as Font from 'expo-font';
 import { format, addDays, addMonths, endOfMonth, startOfMonth, isValid, parseISO, differenceInCalendarDays } from 'date-fns';
 import { useMoneyCycle } from '../hooks/useMoneyCycle';
+import { useSalaryPlan } from '../features/salaryPlan/useSalaryPlan';
+import { bucketBudgetError, budgetLimitError } from '../features/salaryPlan/salaryPlanModel';
 import { cycleMonthFor, expectedCycleForMonth } from '../utils/moneyCycle';
 import { payPeriodLabel } from '../utils/cycleBudgets';
 import { useTheme, useBudgetStore, BudgetCustomCategory } from '../store';
@@ -351,6 +353,17 @@ export const CreateBudgetScreen: React.FC<CreateBudgetScreenProps> = ({ AppTopBa
     monthlyDateMode === 'calendar' && months[monthIdx] ? months[monthIdx].fullLabel : format(range.startDate, 'MMMM yyyy');
 
   const amount = parseFloat(amountStr.replace(/[^0-9.]/g, '')) || 0;
+  // Budget + savings can't be more than the salary (see salaryPlanModel.budgetLimit)
+  const salaryPlan = useSalaryPlan();
+  const budgetCap = salaryPlan.limit;
+  // With a plan on, Needs categories must fit Needs and Wants categories must fit Wants
+  const planParts = salaryPlan.plan?.active ? salaryPlan.amounts : null;
+  const bucketError = (items: [string, { amountStr: string }][]) =>
+    bucketBudgetError(
+      items.map(([category, it]) => ({ category, amount: parseFloat(it.amountStr) || 0 })),
+      planParts,
+      salaryPlan.working.buckets,
+    );
   const perDay = amount > 0 && range.totalDays > 0 ? amount / range.totalDays : 0;
   const selectedMonth = months[monthIdx];
   const monthTaken = budgetType === 'monthly' && monthlyDateMode === 'calendar' && !!selectedMonth?.hasBudget;
@@ -402,6 +415,11 @@ export const CreateBudgetScreen: React.FC<CreateBudgetScreenProps> = ({ AppTopBa
       if (!(parseFloat(it.amountStr) > 0)) return setErrorText(`Give ${metaFor(catId).label} an amount.`);
     }
     if (parentLimit > 0 && allocSum > parentLimit) return setErrorText(`That’s ${inr(allocSum - parentLimit)} more than your ${inr(parentLimit)} budget.`);
+    // The plan's amounts are this month's: check this month's categories (or a budget without a month)
+    if (!parentBudget || parentBudget.id === salaryPlan.currentBudgetId) {
+      const overBucket = bucketError(entries);
+      if (overBucket) return setErrorText(overBucket);
+    }
 
     setSaving(true);
     setErrorText('');
@@ -446,6 +464,10 @@ export const CreateBudgetScreen: React.FC<CreateBudgetScreenProps> = ({ AppTopBa
 
   const saveBudget = async () => {
     if (!(amount > 0)) return setErrorText('Enter how much you can spend.');
+    if (budgetType === 'monthly') {
+      const overLimit = budgetLimitError(amount, budgetCap) ?? bucketError(entries);
+      if (overLimit) return setErrorText(overLimit);
+    }
     setSaving(true);
     setErrorText('');
     try {

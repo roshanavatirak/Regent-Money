@@ -1,4 +1,6 @@
 import { isNonSpendingCategory } from '../constants/nonSpendingCategories';
+import { currentSplitIndex } from '../features/split/splitIndex';
+import { myShareRupees } from '../features/split/splitModel';
 
 /** Categories that never count as spending or income: money moving between your own accounts. */
 const SELF_TRANSFER_CATEGORIES = new Set(['self_transfer', 'self transfer', 'self-transfer', 'own_account']);
@@ -29,6 +31,7 @@ const storeExcludedSet = (): Set<string> => {
  *  - category is Cash withdrawal or Card bill (money moved, not spent), unless
  *    `keepNonSpending` is set: a budget made for that category still counts it
  *  - the user excluded this transaction by hand (excludedFromBudget flag or excluded id list)
+ *  - a credit still waiting for the user to say whether it is money in (status needs_review)
  */
 export function isExcludedFromBudget(
   tx: any,
@@ -37,6 +40,7 @@ export function isExcludedFromBudget(
 ): boolean {
   if (!tx) return false;
   if (tx.isSelfTransfer === true || tx.excludedFromBudget === true) return true;
+  if (tx.status === 'needs_review' || tx.status === 'needs_review_counted') return true;
 
   const category = String(tx.category || tx.tag || '').toLowerCase().trim();
   if (SELF_TRANSFER_CATEGORIES.has(category) || category.startsWith('peer_')) return true;
@@ -48,4 +52,18 @@ export function isExcludedFromBudget(
   }
 
   return !!tx.id && storeExcludedSet().has(tx.id);
+}
+
+/**
+ * How much of a payment counts as the user's spending: the whole amount, or only their share
+ * when the bill was split with friends (what friends owe back is in Borrow & Lend). Use this,
+ * not tx.amount, wherever spending, category totals or budgets are added up. Account flows
+ * (balances, net worth, money moved) keep the full amount.
+ */
+export function spendAmount(tx: any): number {
+  // Amounts can arrive as text with commas ("1,250.50")
+  const amount = Math.abs(Number(String(tx?.amount ?? 0).replace(/,/g, '')) || 0);
+  if (!tx?.id) return amount;
+  const owed = currentSplitIndex().get(String(tx.id)) || 0;
+  return owed > 0 ? myShareRupees(amount, owed) : amount;
 }

@@ -12,7 +12,14 @@
 // (two refreshes at once would look like a stolen token to the server).
 
 import { NativeModules, Platform } from 'react-native';
-import { BACKEND_URL, getBackendUrl } from '../config/api';
+import {
+  BACKEND_URL,
+  getAllBackendUrls,
+  getBackendUrl,
+  getFallbackBackendUrl,
+  getPrimaryBackendUrl,
+} from '../config/api';
+import { createFailoverFetch } from '../config/backendFailover';
 import { tokenStore } from './tokenStore';
 import type { SessionTokens } from './tokenStore';
 import { reportHomeCardsHeader } from '../features/homeCards/homeCardsSignal';
@@ -106,7 +113,7 @@ export async function ensureFreshAccessToken(): Promise<void> {
 
 const backendOrigins = () => {
   const out = new Set<string>();
-  for (const u of [getBackendUrl(), BACKEND_URL]) {
+  for (const u of [getBackendUrl(), BACKEND_URL, ...getAllBackendUrls()]) {
     if (typeof u === 'string' && u) out.add(u.replace(/\/+$/, ''));
   }
   return [...out];
@@ -117,7 +124,11 @@ const isBackendRequest = (url: string) => backendOrigins().some((o) => url.start
 /** Wraps global fetch once (call at app start, also covers headless background tasks). */
 export function installAuthFetch() {
   if (originalFetch) return;
-  originalFetch = globalThis.fetch.bind(globalThis);
+  // Requests to the main backend fall back to the backup backend when it's down (backendFailover.ts)
+  originalFetch = createFailoverFetch(globalThis.fetch.bind(globalThis), () => ({
+    primary: getPrimaryBackendUrl(),
+    fallback: getFallbackBackendUrl(),
+  })) as typeof fetch;
 
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : input?.url || String(input);
@@ -146,19 +157,27 @@ async function authedFetch(url: string, input: any, init?: any): Promise<Respons
 
   let res = await originalFetch!(input, { ...init, headers });
 
-  // 2. Expired anyway (phone clock off, app was asleep): refresh once and retry.
-  //    Cancelled by the server (logged out elsewhere, banned): sign out here too.
-  if (res.status === 401 && tokenStore.getRefreshToken()) {
+  // 2. Expired anyway (phone clock off, app was asleep), or not accepted at all (the server's
+  //    signing key changed): refresh once and retry. A refresh the server refuses signs the
+  //    user out (refreshSession), so they are asked to sign in instead of every sync failing
+  //    silently. Cancelled by the server (logged out elsewhere, banned): sign out here too.
+  if (res.status === 401) {
     const body = await res.clone().json().catch(() => ({}));
-    if (body?.code === 'SESSION_REVOKED') {
-      onSessionEnded?.();
-    } else if (body?.code === 'TOKEN_EXPIRED') {
-      const result = await refreshSession();
-      if (result === 'ok') {
-        const next = tokenStore.getAccessToken();
-        if (next) headers.set('Authorization', `Bearer ${next}`);
-        res = await originalFetch!(input, { ...init, headers });
+    const code = body?.code;
+    if (tokenStore.getRefreshToken()) {
+      if (code === 'SESSION_REVOKED') {
+        onSessionEnded?.();
+      } else if (code === 'TOKEN_EXPIRED' || code === 'TOKEN_INVALID') {
+        const result = await refreshSession();
+        if (result === 'ok') {
+          const next = tokenStore.getAccessToken();
+          if (next) headers.set('Authorization', `Bearer ${next}`);
+          res = await originalFetch!(input, { ...init, headers });
+        }
       }
+    } else if (code === 'TOKEN_INVALID' || code === 'SESSION_REVOKED') {
+      // An older session with no refresh token can't recover: ask the user to sign in
+      onSessionEnded?.();
     }
   }
 

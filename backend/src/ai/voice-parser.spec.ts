@@ -2,6 +2,7 @@ import {
   amountWasSpoken,
   findNumbers,
   matchAccount,
+  cleanPayee,
   normalizeSpoken,
   parseSpokenTransaction,
 } from './voice-parser';
@@ -257,5 +258,34 @@ describe('geminiTranscript', () => {
       'c',
     );
     expect(geminiTranscript({})).toBeUndefined();
+  });
+});
+
+describe('banks by every name, clean notes', () => {
+  const MINE = ['Kotak Mahindra Bank ••6341', 'State Bank of India ••0918', 'Bank of Baroda ••5604', 'HDFC Bank ••4421', 'HDFC Bank ••7788', 'Cash'];
+  const read = (s: string) => parseSpokenTransaction(s, MINE);
+
+  it.each([
+    'spent 450 on swiggy from sbi',
+    'maine kal sbi se 1500 rupaye ka grocery liya',
+    'spent 120 on auto from s b i',
+    'एसबीआई से 200 रुपये चाय पर खर्च किए',
+  ])('finds SBI in "%s"', (s) => {
+    expect(read(s).account).toBe('State Bank of India ••0918');
+  });
+
+  it('never matches an account on the word "bank" alone', () => {
+    expect(read('paid 500 at the bank for locker').account).toBeNull();
+  });
+
+  it('picks one of two same-bank accounts only by the last 4 digits', () => {
+    expect(read('paid 300 from hdfc 4421 for medicines')).toMatchObject({ account: 'HDFC Bank ••4421', amount: 300 });
+    expect(read('bought shoes for 2499 from amazon with my hdfc card').account).toBeNull();
+  });
+
+  it('keeps bank, card and filler words out of the note', () => {
+    expect(read('paid 200 for petrol using bank of baroda').merchant).toBe('Petrol');
+    expect(read('I bought shoes for 2499 from Amazon with my HDFC card').merchant).toBe('Amazon');
+    expect(cleanPayee('Swiggy SBI Card', MINE)).toBe('Swiggy');
   });
 });

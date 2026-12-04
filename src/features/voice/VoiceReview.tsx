@@ -36,7 +36,12 @@ import {
   resolveDraftAccount,
   resolveDraftCategory,
   resolveDraftTimestamp,
+  suggestedVoiceAccounts,
+  spokenAccountNames,
+  reportVoiceCorrections,
 } from '../../services/voiceEntryService';
+import { readSpokenLocally } from '../../services/voiceLocalRead';
+import { highlightSentence, learnAccountWord, learnNote, learnedNote } from './voiceLearning';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
@@ -124,9 +129,13 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
   const [type, setType] = useState<'debit' | 'credit'>(draft.type);
   const [amountStr, setAmountStr] = useState(draft.amount ? String(draft.amount) : '');
   const [category, setCategory] = useState(() => resolveDraftCategory(draft));
-  const [note, setNote] = useState(draft.merchant);
+  // A note this person corrected before for the same words wins over the reader's
+  const [note, setNote] = useState(() => learnedNote(draft.merchant) ?? draft.merchant);
   const [timestamp, setTimestamp] = useState(() => resolveDraftTimestamp(draft));
-  const [account, setAccount] = useState(() => resolveDraftAccount(draft.account));
+  const [account, setAccount] = useState(() => resolveDraftAccount(draft.account, transcript));
+  // What the form started with, to tell which fields the person corrected
+  const start = useRef({ account: account.id, category, type: draft.type, amount: draft.amount, note });
+  const said = useMemo(() => highlightSentence(transcript, draft, spokenAccountNames()), [transcript, draft]);
   const [amountChecked, setAmountChecked] = useState(draft.amountVerified && draft.amount !== null);
   const [rememberRule, setRememberRule] = useState<boolean | null>(null);
 
@@ -154,11 +163,26 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
     () => (account.id ? bankProfiles.find((b) => b.id === account.id) || null : null),
     [bankProfiles, account.id],
   );
+  const quickAccounts = useMemo(
+    () => suggestedVoiceAccounts(3).map((id) => bankProfiles.find((b) => b.id === id)).filter(Boolean) as typeof bankProfiles,
+    [bankProfiles],
+  );
 
   /* ---------------- Derived ---------------- */
 
   const isCredit = type === 'credit';
   const parsedAmount = parseFloat(amountStr) || 0;
+  // Colours for the parts of the heard sentence that became a field
+  const markBg = {
+    amount: isDark ? 'rgba(184,243,107,0.18)' : '#E3F2E8',
+    account: isDark ? 'rgba(125,184,255,0.18)' : '#DCEBFF',
+    payee: isDark ? 'rgba(255,181,71,0.18)' : '#FFF1D6',
+  };
+  const markFg = {
+    amount: isDark ? '#B8F36B' : '#0B3D2C',
+    account: isDark ? '#7DB8FF' : '#1450A3',
+    payee: isDark ? '#FFB547' : '#8A5A00',
+  };
   const catLabel = getCategory(category).label;
   const payee = niceName(note.trim()) || (isCredit ? 'Money received' : 'Payment');
   const bankName = selectedBank?.bankName;
@@ -200,6 +224,24 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
     }
   };
 
+  /** Remember what the person fixed, and count which fields needed fixing (no words are sent). */
+  const learnFromCorrections = () => {
+    const was = start.current;
+    if (draft.merchant && note.trim() !== draft.merchant.trim()) learnNote(draft.merchant, note);
+    // No account was understood and they picked one: one word the reader couldn't place is their name for it
+    if (!draft.account && selectedBank && !account.said) {
+      const unknown = readSpokenLocally(transcript, spokenAccountNames()).notes.leftover;
+      if (unknown.length === 1) learnAccountWord(unknown[0], selectedBank.id);
+    }
+    reportVoiceCorrections({
+      amount: parsedAmount !== (was.amount ?? 0),
+      account: selectedBank?.id !== was.account,
+      note: note.trim() !== was.note.trim(),
+      category: category !== was.category,
+      type: type !== was.type,
+    });
+  };
+
   const save = async () => {
     if (saving) return;
     if (parsedAmount <= 0) {
@@ -225,6 +267,7 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
         timestamp,
       });
       if (rememberRule && note.trim()) tagLearningService.saveLearnedTag(note.trim(), category).catch(() => {});
+      learnFromCorrections();
       setSaved(true);
       setTimeout(() => onDone(true), 850);
     } catch (e: any) {
@@ -381,6 +424,32 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
               </Pressable>
             )}
           </View>
+          {/* No account said: the most used ones, one tap each, instead of guessing */}
+          {!selectedBank && quickAccounts.length > 1 && (
+            <View style={styles.quickAccounts}>
+              {quickAccounts.map((b) => (
+                <Pressable
+                  key={b.id}
+                  onPress={() => setAccount({ id: b.id, said: true })}
+                  style={({ pressed }) => [styles.metaChip, { backgroundColor: chip, paddingLeft: 4 }, pressed && { opacity: 0.75 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use ${b.bankName}${b.accountNumberSuffix ? ` ending ${b.accountNumberSuffix}` : ''}`}
+                >
+                  {isCashProfile(b) ? (
+                    <View style={styles.cashDot}>
+                      <MaterialCommunityIcons name="cash" size={16} color={FOREST} />
+                    </View>
+                  ) : (
+                    <BankIcon code={getBankCode(b.bankName)} name={b.bankName || ''} size={26} />
+                  )}
+                  <Text style={[styles.metaText, { color: ink }]} numberOfLines={1}>
+                    {firstWord(b.bankName || '')}
+                    {b.accountNumberSuffix ? ` •• ${b.accountNumberSuffix}` : ''}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
         </Animated.View>
 
         {/* Details */}
@@ -428,8 +497,24 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
             <View style={{ flex: 1 }}>
               <Text style={[styles.rowLabel, { color: muted }]}>You said</Text>
               <Text style={[styles.saidText, { color: ink }]} numberOfLines={3}>
-                {transcript}
+                {said.map((w, i) =>
+                  w.kind ? (
+                    <Text key={i} style={[styles.saidMark, { backgroundColor: markBg[w.kind], color: markFg[w.kind] }]}>
+                      {w.text}
+                    </Text>
+                  ) : (
+                    w.text
+                  ),
+                )}
               </Text>
+              <View style={styles.saidKey}>
+                {(['amount', 'account', 'payee'] as const).map((k) => (
+                  <View key={k} style={styles.saidKeyItem}>
+                    <View style={[styles.saidKeyDot, { backgroundColor: markFg[k] }]} />
+                    <Text style={[styles.saidKeyText, { color: muted }]}>{k === 'amount' ? 'Amount' : k === 'account' ? 'Account' : 'Note'}</Text>
+                  </View>
+                ))}
+              </View>
             </View>
           </View>
         </Animated.View>
@@ -611,6 +696,7 @@ const styles = StyleSheet.create({
   hintText: { fontSize: 12, fontWeight: '700' },
 
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 14 },
+  quickAccounts: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 10 },
   metaChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 12, borderRadius: 17, maxWidth: 220 },
   metaText: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
   cashDot: { width: 26, height: 26, borderRadius: 13, backgroundColor: '#E4F4EA', alignItems: 'center', justifyContent: 'center' },
@@ -622,7 +708,12 @@ const styles = StyleSheet.create({
   rowAction: { fontSize: 13, fontWeight: '600' },
   noteIcon: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   noteInput: { fontSize: 15, fontWeight: '600', paddingVertical: 0, marginTop: 1, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
-  saidText: { fontSize: 14, fontWeight: '500', lineHeight: 19, marginTop: 1 },
+  saidText: { fontSize: 14, fontWeight: '500', lineHeight: 22, marginTop: 1 },
+  saidMark: { fontWeight: '700', borderRadius: 4 },
+  saidKey: { flexDirection: 'row', gap: 12, marginTop: 6 },
+  saidKeyItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  saidKeyDot: { width: 7, height: 7, borderRadius: 4 },
+  saidKeyText: { fontSize: 11.5 },
 
   errorRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 20, marginTop: 12 },
   errorText: { fontSize: 13, fontWeight: '600', flex: 1 },

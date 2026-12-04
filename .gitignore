@@ -61,3 +61,6 @@ scratch/
 .claude/
 marketing/
 
+
+# Phase 0 notification captures: real names/amounts, never commit
+notif-samples/

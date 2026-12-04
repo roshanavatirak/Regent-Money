@@ -1,5 +1,5 @@
 {
-  "note": "Parity cases: the Kotlin SmsParser, src/services/smsParser.ts and the backend parser must all produce exactly these results. Regenerate from smsParser.ts when parsing rules change.",
+  "note": "Parity cases: the Kotlin SmsParser, src/services/smsParser.ts and the backend parser must all produce exactly these results, kind and confidence included. Regenerate from smsParser.ts when parsing rules change.",
   "cases": [
     {
       "sender": "AX-HDFCBK",
@@ -8,6 +8,8 @@
       "expected": {
         "amount": 500,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Swiggy",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -25,6 +27,8 @@
       "expected": {
         "amount": 25000,
         "type": "credit",
+        "kind": "salary",
+        "confidence": 0.95,
         "merchant": "ACME PAYROLL",
         "accountSuffix": "5039",
         "bankName": "SBI",
@@ -41,6 +45,8 @@
       "expected": {
         "amount": 1249,
         "type": "debit",
+        "kind": "card_spend",
+        "confidence": 0.9,
         "merchant": "Amazon",
         "accountSuffix": "6090",
         "bankName": "ICICI",
@@ -56,6 +62,8 @@
       "expected": {
         "amount": 120,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Zepto",
         "accountSuffix": "4020",
         "bankName": "Kotak",
@@ -73,6 +81,8 @@
       "expected": {
         "amount": 2000,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.8,
         "merchant": "RAHUL SHARMA",
         "accountSuffix": "7788",
         "bankName": "Axis",
@@ -89,6 +99,8 @@
       "expected": {
         "amount": 3000,
         "type": "debit",
+        "kind": "cash_withdrawal",
+        "confidence": 0.9,
         "merchant": "ATM MUMBAI",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -105,6 +117,8 @@
       "expected": {
         "amount": 450,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Uber",
         "accountSuffix": "9911",
         "bankName": "UCO Bank",
@@ -177,6 +191,8 @@
       "expected": {
         "amount": 15000,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Transfer XX9988",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -195,6 +211,8 @@
       "expected": {
         "amount": 89,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Netflix",
         "accountSuffix": "6090",
         "bankName": "ICICI",
@@ -211,6 +229,8 @@
       "expected": {
         "amount": 60,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Chai Point",
         "accountSuffix": "3344",
         "bankName": "Paytm Payments Bank",
@@ -227,6 +247,8 @@
       "expected": {
         "amount": 500,
         "type": "debit",
+        "kind": "card_spend",
+        "confidence": 0.9,
         "merchant": "BIGBASKET",
         "accountSuffix": "4455",
         "bankName": "SBI",
@@ -242,6 +264,8 @@
       "expected": {
         "amount": 1500,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.85,
         "merchant": "rahul sharma",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -259,6 +283,8 @@
       "expected": {
         "amount": 250,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.85,
         "merchant": "priya k",
         "accountSuffix": "6090",
         "bankName": "ICICI",
@@ -276,6 +302,8 @@
       "expected": {
         "amount": 799,
         "type": "credit",
+        "kind": "refund",
+        "confidence": 0.9,
         "merchant": "MYNTRA",
         "accountSuffix": "5039",
         "bankName": "SBI",
@@ -291,6 +319,8 @@
       "expected": {
         "amount": 1100,
         "type": "credit",
+        "kind": "refund",
+        "confidence": 0.9,
         "merchant": "MICROSOFT",
         "accountSuffix": "7788",
         "bankName": "Axis",
@@ -306,6 +336,8 @@
       "expected": {
         "amount": 100,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.85,
         "merchant": "ankit",
         "accountSuffix": "4020",
         "bankName": "Kotak",
@@ -323,6 +355,8 @@
       "expected": {
         "amount": 349,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "GIFT SHOP",
         "accountSuffix": "5039",
         "bankName": "SBI",
@@ -339,6 +373,8 @@
       "expected": {
         "amount": 85000,
         "type": "credit",
+        "kind": "salary",
+        "confidence": 0.9,
         "merchant": "ACME TECHNOLOGIES PVT LTD",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -355,6 +391,8 @@
       "expected": {
         "amount": 25,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Google Play",
         "accountSuffix": "1479",
         "bankName": "Kotak",
@@ -372,6 +410,8 @@
       "expected": {
         "amount": 450,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Zomato",
         "accountSuffix": "4321",
         "bankName": "HDFC",
@@ -389,6 +429,8 @@
       "expected": {
         "amount": 256,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Swiggy",
         "accountSuffix": "5039",
         "bankName": "Kotak",
@@ -405,6 +447,8 @@
       "expected": {
         "amount": 500,
         "type": "debit",
+        "kind": "card_spend",
+        "confidence": 0.9,
         "merchant": "SHELL",
         "accountSuffix": "8899",
         "bankName": "HDFC",
@@ -417,17 +461,9 @@
       "sender": "AX-HDFCBK",
       "body": "Payment of Rs 5,000.00 received on your HDFC Bank Credit Card XX1234 from A/c XX5039. Thank you.",
       "otp": false,
-      "expected": {
-        "amount": 5000,
-        "type": "credit",
-        "merchant": "Credits",
-        "accountSuffix": "1234",
-        "bankName": "HDFC",
-        "isSalary": false,
-        "counterpartyKey": "acct:5039"
-      },
-      "smsId": "sms_415473457",
-      "contentId": "sms_415473457"
+      "expected": null,
+      "smsId": null,
+      "contentId": null
     },
     {
       "sender": "VM-KOTAKB",
@@ -436,6 +472,8 @@
       "expected": {
         "amount": 5000,
         "type": "debit",
+        "kind": "card_bill_payment",
+        "confidence": 0.8,
         "merchant": "Spends",
         "accountSuffix": "5039",
         "bankName": "Kotak",
@@ -451,6 +489,8 @@
       "expected": {
         "amount": 256,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Swiggy",
         "accountSuffix": "1479",
         "bankName": "Kotak",
@@ -468,6 +508,8 @@
       "expected": {
         "amount": 450,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "Uber",
         "accountSuffix": "1234",
         "bankName": "Axis",
@@ -483,6 +525,8 @@
       "expected": {
         "amount": 230,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "ARJUN MEHTA",
         "accountSuffix": "1234",
         "bankName": "Axis",
@@ -498,6 +542,8 @@
       "expected": {
         "amount": 1299,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "AJIO",
         "accountSuffix": "6090",
         "bankName": "ICICI",
@@ -514,6 +560,8 @@
       "expected": {
         "amount": 640,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "JIOMART",
         "accountSuffix": "5039",
         "bankName": "Kotak",
@@ -530,6 +578,8 @@
       "expected": {
         "amount": 40,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.8,
         "merchant": "COCA COLA VENDING",
         "accountSuffix": "5039",
         "bankName": "Kotak",
@@ -546,6 +596,8 @@
       "expected": {
         "amount": 512,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Swiggy Instamart",
         "accountSuffix": "5039",
         "bankName": "SBI",
@@ -562,6 +614,8 @@
       "expected": {
         "amount": 4000,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.85,
         "merchant": "rohit c",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -579,6 +633,8 @@
       "expected": {
         "amount": 3500,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.85,
         "merchant": "rohitchunarkar",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -596,6 +652,8 @@
       "expected": {
         "amount": 2500,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.85,
         "merchant": "rohit c",
         "accountSuffix": "6090",
         "bankName": "ICICI",
@@ -613,6 +671,8 @@
       "expected": {
         "amount": 1200,
         "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.75,
         "merchant": "Credits",
         "accountSuffix": "5039",
         "bankName": "SBI",
@@ -630,6 +690,8 @@
       "expected": {
         "amount": 900,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Transfer XX4821",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -647,6 +709,8 @@
       "expected": {
         "amount": 250,
         "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
         "merchant": "Transfer XX1234",
         "accountSuffix": "1234",
         "bankName": "HDFC",
@@ -655,6 +719,419 @@
       },
       "smsId": "ref_512398765406",
       "contentId": "sms_905385036"
+    },
+    {
+      "sender": "JK-SLICEIT",
+      "body": "Repayment of Rs.270.4 received for the slice credit card. The amount has been credited to your card account - slice",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "VM-ICICIB",
+      "body": "Dear Customer, Payment of INR 5,000.00 has been received towards your ICICI Bank Credit Card XX6090. Thank you.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "AX-SBICRD",
+      "body": "Thank you for your payment of Rs 8,540.00 on your SBI Card ending 1234. Your available limit is Rs 91,460.00.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "VM-BAJAJF",
+      "body": "Dear Customer, we have received your EMI payment of Rs 4,620 for loan 4021XXXX. Thank you.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "VM-LZYPAY",
+      "body": "Thank you! We have received your repayment of Rs 1,240. Your LazyPay limit is restored.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Payment of Rs.12,450 for HDFC Bank Credit Card XX4321 is due on 05-12-2026. Min amount due Rs.620. Pay now at hdfc.bank",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "VM-BAJAJF",
+      "body": "Your EMI of Rs 4,620 for loan 4021XXXX is due on 05-Jan-27. Please keep sufficient balance.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "VK-SBIUPI",
+      "body": "You have received a collect request of Rs.1500 from abc@ybl. Approve only if you know the sender.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "VM-SBIINB",
+      "body": "Cheque No 000123 for Rs 10,000 deposited in A/c XX5039 returned unpaid. Charges Rs 236 debited.",
+      "otp": false,
+      "expected": {
+        "amount": 236,
+        "type": "debit",
+        "kind": "bank_charge",
+        "confidence": 0.85,
+        "merchant": "Cheque return charges",
+        "accountSuffix": "5039",
+        "bankName": "SBI",
+        "isSalary": false
+      },
+      "smsId": "sms_2049972493",
+      "contentId": "sms_2049972493"
+    },
+    {
+      "sender": "VM-SBIINB",
+      "body": "Your FD A/c XX9911 matured. Rs 1,05,230.00 credited to A/c XX5039.",
+      "otp": false,
+      "expected": {
+        "amount": 105230,
+        "type": "credit",
+        "kind": "investment_return",
+        "confidence": 0.8,
+        "merchant": "Credits",
+        "accountSuffix": "5039",
+        "bankName": "SBI",
+        "isSalary": false
+      },
+      "smsId": "sms_1610153983",
+      "contentId": "sms_1610153983"
+    },
+    {
+      "sender": "VM-ICICIB",
+      "body": "Your A/c XX6090 is credited with INR 2,000.00 on 03-Dec-26 from A/c XX5039 (self). IMPS Ref 433398765432",
+      "otp": false,
+      "expected": {
+        "amount": 2000,
+        "type": "credit",
+        "kind": "self_transfer",
+        "confidence": 0.85,
+        "merchant": "Credits",
+        "accountSuffix": "6090",
+        "bankName": "ICICI",
+        "isSalary": false,
+        "referenceId": "433398765432",
+        "counterpartyKey": "acct:5039"
+      },
+      "smsId": "ref_433398765432",
+      "contentId": "sms_621286504"
+    },
+    {
+      "sender": "VM-SBIINB",
+      "body": "Rs.5000 deposited in cash to your A/c XX5039 on 03Dec26. Avl Bal Rs.17345.67",
+      "otp": false,
+      "expected": {
+        "amount": 5000,
+        "type": "credit",
+        "kind": "cash_deposit",
+        "confidence": 0.8,
+        "merchant": "Credits",
+        "accountSuffix": "5039",
+        "bankName": "SBI",
+        "isSalary": false,
+        "availableBalance": 17345.67
+      },
+      "smsId": "sms_1171123041",
+      "contentId": "sms_1171123041"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Rs 15,000.00 debited from A/c XX1234 towards HDFC Bank Credit Card XX4321 payment. Avl bal Rs 22,010.",
+      "otp": false,
+      "expected": {
+        "amount": 15000,
+        "type": "debit",
+        "kind": "card_bill_payment",
+        "confidence": 0.8,
+        "merchant": "Spends",
+        "accountSuffix": "1234",
+        "bankName": "HDFC",
+        "isSalary": false,
+        "availableBalance": 22010
+      },
+      "smsId": "sms_263974125",
+      "contentId": "sms_263974125"
+    },
+    {
+      "sender": "JD-ICICIB",
+      "body": "Refund of INR 799.00 from MYNTRA has been credited to your ICICI Bank Credit Card XX6090 on 01-Dec-26.",
+      "otp": false,
+      "expected": {
+        "amount": 799,
+        "type": "credit",
+        "kind": "card_refund",
+        "confidence": 0.9,
+        "merchant": "MYNTRA",
+        "accountSuffix": "6090",
+        "bankName": "ICICI",
+        "isSalary": false
+      },
+      "smsId": "sms_595186233",
+      "contentId": "sms_595186233"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Payment of Rs 5,000 received from RAHUL SHARMA in your A/c XX1234 via UPI. UPI Ref 433312349876",
+      "otp": false,
+      "expected": {
+        "amount": 5000,
+        "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.75,
+        "merchant": "Credits",
+        "accountSuffix": "1234",
+        "bankName": "HDFC",
+        "isSalary": false,
+        "referenceId": "433312349876"
+      },
+      "smsId": "ref_433312349876",
+      "contentId": "sms_1280949491"
+    },
+    {
+      "sender": "VM-SBIINB",
+      "body": "Rs 5000 credited to A/c XX5039 from RAHUL SHARMA. Remarks: loan repayment",
+      "otp": false,
+      "expected": {
+        "amount": 5000,
+        "type": "credit",
+        "kind": "account_credit",
+        "confidence": 0.8,
+        "merchant": "RAHUL SHARMA",
+        "accountSuffix": "5039",
+        "bankName": "SBI",
+        "isSalary": false
+      },
+      "smsId": "sms_1223910053",
+      "contentId": "sms_1223910053"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Rs 500.00 spent on HDFC Bank Credit Card XX4321 at SWIGGY on 03-12-26. Total due Rs 8,000.00.",
+      "otp": false,
+      "expected": {
+        "amount": 500,
+        "type": "debit",
+        "kind": "card_spend",
+        "confidence": 0.9,
+        "merchant": "Swiggy",
+        "accountSuffix": "4321",
+        "bankName": "HDFC",
+        "isSalary": false
+      },
+      "smsId": "sms_1226664854",
+      "contentId": "sms_1226664854"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Rs 500.00 debited from A/c XX1234 for collect request from abc@ybl. UPI Ref 433312341111",
+      "otp": false,
+      "expected": {
+        "amount": 500,
+        "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.75,
+        "merchant": "Spends",
+        "accountSuffix": "1234",
+        "bankName": "HDFC",
+        "isSalary": false,
+        "referenceId": "433312341111"
+      },
+      "smsId": "ref_433312341111",
+      "contentId": "sms_1408037063"
+    },
+    {
+      "sender": "VM-BAJAJF",
+      "body": "Your loan of Rs 50,000 has been credited to your A/c XX5039. EMI Rs 4,620 starts 05-Jan-27.",
+      "otp": false,
+      "expected": {
+        "amount": 50000,
+        "type": "credit",
+        "kind": "loan_disbursal",
+        "confidence": 0.65,
+        "merchant": "Credits",
+        "accountSuffix": "5039",
+        "bankName": "Bank",
+        "isSalary": false
+      },
+      "smsId": "sms_189603394",
+      "contentId": "sms_189603394"
+    },
+    {
+      "sender": "VM-SIMPLB",
+      "body": "Thank you! We have received Rs 1,240 from you. - Simpl",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "AX-SBICRD",
+      "body": "Cashback of Rs 150 has been credited to your SBI Card ending 1234 on 03-Dec-26.",
+      "otp": false,
+      "expected": {
+        "amount": 150,
+        "type": "credit",
+        "kind": "card_refund",
+        "confidence": 0.8,
+        "merchant": "Credits",
+        "accountSuffix": "1234",
+        "bankName": "SBI",
+        "isSalary": false
+      },
+      "smsId": "sms_1392689593",
+      "contentId": "sms_1392689593"
+    },
+    {
+      "sender": "VM-SBIINB",
+      "body": "Rs 118.00 debited from A/c XX5039 towards SMS alert charges for Oct-Dec quarter.",
+      "otp": false,
+      "expected": {
+        "amount": 118,
+        "type": "debit",
+        "kind": "bank_charge",
+        "confidence": 0.9,
+        "merchant": "SMS alert charges for Oct",
+        "accountSuffix": "5039",
+        "bankName": "SBI",
+        "isSalary": false
+      },
+      "smsId": "sms_1410709326",
+      "contentId": "sms_1410709326"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Rs 4,620.00 debited from A/c XX1234 towards NACH for loan 4021XXXX on 05-01-27. Avl bal Rs 18,200.",
+      "otp": false,
+      "expected": {
+        "amount": 4620,
+        "type": "debit",
+        "kind": "emi_debit",
+        "confidence": 0.9,
+        "merchant": "NACH for loan 4021XXXX",
+        "accountSuffix": "1234",
+        "bankName": "HDFC",
+        "isSalary": false,
+        "availableBalance": 18200
+      },
+      "smsId": "sms_1641260715",
+      "contentId": "sms_1641260715"
+    },
+    {
+      "sender": "VM-ICICIB",
+      "body": "Rs 25,000.00 credited to A/c XX6090 towards redemption of HDFC Mutual Fund units. Ref 98765432101",
+      "otp": false,
+      "expected": {
+        "amount": 25000,
+        "type": "credit",
+        "kind": "investment_return",
+        "confidence": 0.8,
+        "merchant": "Credits",
+        "accountSuffix": "6090",
+        "bankName": "ICICI",
+        "isSalary": false
+      },
+      "smsId": "sms_706934839",
+      "contentId": "sms_706934839"
+    },
+    {
+      "sender": "AX-KOTAKB",
+      "body": "Rs 2000 debited from A/c X1479 for ATM WDL at KOTAK ATM ANDHERI on 03-12-26. Avl bal Rs 5,400",
+      "otp": false,
+      "expected": {
+        "amount": 2000,
+        "type": "debit",
+        "kind": "cash_withdrawal",
+        "confidence": 0.9,
+        "merchant": "KOTAK ATM ANDHERI",
+        "accountSuffix": "1479",
+        "bankName": "Kotak",
+        "isSalary": false,
+        "availableBalance": 5400
+      },
+      "smsId": "sms_434899215",
+      "contentId": "sms_434899215"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Rs 300.00 debited from A/c XX1234 to VPA swiggy@icici on 03-12-26. Never share your ATM PIN. UPI Ref 433312342222",
+      "otp": false,
+      "expected": {
+        "amount": 300,
+        "type": "debit",
+        "kind": "account_debit",
+        "confidence": 0.85,
+        "merchant": "Swiggy",
+        "accountSuffix": "1234",
+        "bankName": "HDFC",
+        "isSalary": false,
+        "referenceId": "433312342222",
+        "counterpartyKey": "vpa:swiggy@icici"
+      },
+      "smsId": "ref_433312342222",
+      "contentId": "sms_1323220751"
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Rs 9,999.00 spent on HDFC Bank Credit Card XX4321 at AMAZON on 03-12-26. Convert to EMI now.",
+      "otp": false,
+      "expected": {
+        "amount": 9999,
+        "type": "debit",
+        "kind": "card_spend",
+        "confidence": 0.9,
+        "merchant": "Amazon",
+        "accountSuffix": "4321",
+        "bankName": "HDFC",
+        "isSalary": false
+      },
+      "smsId": "sms_566955925",
+      "contentId": "sms_566955925"
+    },
+    {
+      "sender": "VM-BAJAJF",
+      "body": "Your loan of Rs 50,000 has been disbursed to your A/c XX5039. EMI Rs 4,620 starts 05-Jan-27.",
+      "otp": false,
+      "expected": null,
+      "smsId": null,
+      "contentId": null
+    },
+    {
+      "sender": "AX-HDFCBK",
+      "body": "Total due Rs 8,000.00 on HDFC Bank Credit Card XX4321. Rs 500.00 spent at SWIGGY on 03-12-26.",
+      "otp": false,
+      "expected": {
+        "amount": 500,
+        "type": "debit",
+        "kind": "card_spend",
+        "confidence": 0.9,
+        "merchant": "Swiggy",
+        "accountSuffix": "4321",
+        "bankName": "HDFC",
+        "isSalary": false
+      },
+      "smsId": "sms_225675264",
+      "contentId": "sms_225675264"
     }
   ]
 }

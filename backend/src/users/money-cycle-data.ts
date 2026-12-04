@@ -11,16 +11,83 @@ export interface YearlyCostData {
   category?: string | null;
 }
 
+export interface SplitData {
+  needs: number;
+  wants: number;
+  savings: number;
+}
+
+/** Salary plan: the salary split into needs / wants / savings, and the user's own choices. */
+export interface SalaryPlanData {
+  split: SplitData;
+  customSplit: SplitData | null;
+  customMode: 'percent' | 'amount';
+  /** Rupees typed for the user's own split (₹ mode). */
+  customAmounts: SplitData | null;
+  salary: number | null;
+  buckets: Record<string, 'need' | 'want' | 'save'>;
+  dismissedAt: number | null;
+  active: boolean;
+}
+
 export interface MoneyCycleData {
   yearlyCosts: YearlyCostData[];
   salaryMarks: number[];
+  salaryPlan: SalaryPlanData | null;
   /** When the phone last changed it (epoch ms); the newer copy wins. */
   updatedAt: number;
 }
 
 const MAX_COSTS = 20;
+const MAX_BUCKETS = 200;
 const MAX_MARKS = 36;
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** Whole percents from 0 to 100 that add up to 100, or null. */
+function cleanSplit(v: unknown): SplitData | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const s = { needs: Number(r.needs), wants: Number(r.wants), savings: Number(r.savings) };
+  const parts = [s.needs, s.wants, s.savings];
+  if (!parts.every((p) => Number.isInteger(p) && p >= 0 && p <= 100)) return null;
+  return parts.reduce((a, b) => a + b, 0) === 100 ? s : null;
+}
+
+/** Rupee amounts for the three parts (0 to 1e9 each), or null. */
+function cleanAmounts(v: unknown): SplitData | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const a = { needs: Number(r.needs), wants: Number(r.wants), savings: Number(r.savings) };
+  const ok = [a.needs, a.wants, a.savings].every((n) => Number.isFinite(n) && n >= 0 && n <= 1e9);
+  return ok ? { needs: Math.round(a.needs), wants: Math.round(a.wants), savings: Math.round(a.savings) } : null;
+}
+
+/** The salary plan from untrusted input, or null when it has no valid split. */
+export function cleanSalaryPlan(v: unknown): SalaryPlanData | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const split = cleanSplit(r.split);
+  if (!split) return null;
+  const salary = Number(r.salary);
+  const dismissedAt = Number(r.dismissedAt);
+  const buckets: Record<string, 'need' | 'want' | 'save'> = {};
+  if (r.buckets && typeof r.buckets === 'object') {
+    for (const [k, b] of Object.entries(r.buckets as Record<string, unknown>).slice(0, MAX_BUCKETS)) {
+      const key = text(k, 40).toLowerCase();
+      if (key && (b === 'need' || b === 'want' || b === 'save')) buckets[key] = b;
+    }
+  }
+  return {
+    split,
+    customSplit: cleanSplit(r.customSplit),
+    customMode: r.customMode === 'amount' ? 'amount' : 'percent',
+    customAmounts: cleanAmounts(r.customAmounts),
+    salary: salary > 0 && salary <= 1e9 ? Math.round(salary * 100) / 100 : null,
+    buckets,
+    dismissedAt: Number.isFinite(dismissedAt) && dismissedAt > 0 ? Math.round(dismissedAt) : null,
+    active: r.active === true,
+  };
+}
 
 /** A valid copy from untrusted input, or null. Bad entries are dropped, not the whole thing. */
 export function cleanMoneyCycleData(input: unknown): MoneyCycleData | null {
@@ -48,7 +115,7 @@ export function cleanMoneyCycleData(input: unknown): MoneyCycleData | null {
     .sort((a, b) => a - b)
     .slice(-MAX_MARKS);
 
-  return { yearlyCosts, salaryMarks, updatedAt: Math.round(updatedAt) };
+  return { yearlyCosts, salaryMarks, salaryPlan: cleanSalaryPlan(raw.salaryPlan), updatedAt: Math.round(updatedAt) };
 }
 
 export function parseMoneyCycleData(stored: string | null | undefined): MoneyCycleData | null {

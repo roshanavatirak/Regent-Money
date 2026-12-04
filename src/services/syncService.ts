@@ -16,9 +16,17 @@ import { notificationService } from './notificationService';
 import { tokenStore } from './tokenStore';
 import { apiFetch } from './apiClient';
 import { outbox, isOutboxEnabled } from '../db/outbox';
-import { mergeChangedRows, deltaLooksComplete, shouldAskForChangesOnly } from '../utils/syncMerge';
+import { mergeChangedRows, deltaLooksComplete, shouldAskForChangesOnly, keepUnreadableRows } from '../utils/syncMerge';
+import { syncReplyProblems } from '../utils/syncManifest';
+import { syncSnapshot, txShards, incShards } from '../db/shards';
+import { ledgerChange, ledgerChangeProblem } from '../utils/syncGuards';
+import { reportSyncProblem } from './syncHealthReport';
 
 const BACKEND_URL = getBackendUrl();
+
+/** Budget fields the server doesn't store: keep this phone's values when the server copy comes in. */
+const pickLocalOnlyBudgetFields = (local: any) =>
+  local ? { customCategoryDef: local.customCategoryDef, isDone: local.isDone } : {};
 
 let isSyncing = false;
 let syncInFlight: Promise<void> | null = null;
@@ -308,6 +316,8 @@ export const syncService = {
     }
 
     const baseUrl = getBackendUrl();
+    // True from the moment this sync starts writing the phone's ledgers until both are written
+    let applyStarted = false;
 
     try {
       // Trigger analytics and notifications fetch concurrently
@@ -405,6 +415,15 @@ export const syncService = {
       }
       const isDelta = data?.delta === true;
 
+      // Check the reply against its manifest BEFORE anything on the phone changes. A cut-off,
+      // garbled or zeroed reply is refused and the phone keeps its data (30 Nov incident).
+      const replyProblems = syncReplyProblems(data);
+      if (replyProblems.length > 0) {
+        console.warn('[Sync] Reply failed its check, keeping the data on this phone:', replyProblems.join('; '));
+        reportSyncProblem('manifest', replyProblems.join('; '));
+        throw new Error(`Sync reply failed its check: ${replyProblems[0]}`);
+      }
+
       // 1. Map Transactions and deduplicate any duplicates
       const sortedTxs = [...(data.transactions || [])].sort((a: any, b: any) => b.timestamp - a.timestamp);
       const seenTx = new Set<string>();
@@ -441,11 +460,14 @@ export const syncService = {
           bankProfileId: t.bankProfileId ?? t.bank_profile_id,
           type: t.type || 'debit',
           smsId: t.smsId ?? t.sms_id,
+          contentId: t.contentId ?? t.content_id ?? undefined,
+          templateKey: t.templateKey ?? t.template_key ?? undefined,
           isAnomaly: t.isAnomaly ?? t.is_anomaly,
           status: t.status,
           // Who it was with: key from the SMS, and the person/merchant the user linked it to
           counterpartyKey: t.counterpartyKey ?? undefined,
           counterpartyId: t.counterpartyId ?? t.counterparty_id ?? undefined,
+          transferGroupId: t.transferGroupId ?? t.transfer_group_id ?? undefined,
         });
       }
 
@@ -456,6 +478,13 @@ export const syncService = {
         mappedTxs.push(...merged);
       }
 
+      // Rows the server couldn't read were left out of its reply: keep this phone's copy
+      if (Array.isArray(data.unreadableTransactionIds) && data.unreadableTransactionIds.length > 0) {
+        const kept = keepUnreadableRows(existingTxs as any[], mappedTxs, data.unreadableTransactionIds);
+        mappedTxs.length = 0;
+        mappedTxs.push(...kept);
+      }
+
       // Preserve local pending offline transactions not yet reflected on the server
       const serverTxIds = new Set(mappedTxs.map((t) => t.id).filter(Boolean));
       const localPendingTxs = existingTxs.filter(
@@ -464,6 +493,20 @@ export const syncService = {
       const finalTxs = [...localPendingTxs, ...mappedTxs].sort(
         (a, b) => Number(b.timestamp) - Number(a.timestamp),
       );
+      // Guard rails: refuse a reply that would make many rows vanish without a delete, or
+      // turn many known amounts into 0 (the phone keeps its data)
+      const txProblem = ledgerChangeProblem(
+        'transactions',
+        ledgerChange(existingTxs as any[], finalTxs, data.deletedTransactionIds),
+      );
+      if (txProblem) {
+        reportSyncProblem('guard_rail', txProblem);
+        throw new Error(`Sync reply refused: ${txProblem}`);
+      }
+      // All or nothing: the current data is copied aside first, and put back if this sync
+      // doesn't reach the end (failure here, or the app killed) — see syncSnapshot
+      syncSnapshot.begin();
+      applyStarted = true;
       useTransactionStore.getState().setTransactions(finalTxs);
 
       // Borrow & Lend: bring in the server copy first (after a sign-in this restores repayments,
@@ -483,7 +526,15 @@ export const syncService = {
       }
 
       // 2. Map Budgets
+      // Fields only this phone keeps (a custom category's look, "ended early") come from the local copy
+      const localBudgets = new Map((useBudgetStore.getState().budgets || []).map((b: any) => [b.id, b]));
       const mappedBudgets = (data.budgets || []).map((b: any) => ({
+        ...pickLocalOnlyBudgetFields(localBudgets.get(b.id)),
+        // Which month a category belongs to: without it the category drops out of its month
+        parentBudgetId: b.parentBudgetId ?? b.parent_budget_id ?? undefined,
+        isPaused: Boolean(b.isPaused ?? b.is_paused),
+        isManuallyActivated: Boolean(b.isManuallyActivated ?? b.is_manually_activated),
+        effectiveStartDate: b.effectiveStartDate ?? b.effective_start_date ? Number(b.effectiveStartDate ?? b.effective_start_date) : undefined,
         id: b.id,
         name: b.name || (b.isOverall ? 'Total Spending Budget' : b.category),
         category: b.category,
@@ -551,6 +602,14 @@ export const syncService = {
         type: 'credit' as const,
         counterpartyKey: inc.counterpartyKey ?? undefined,
         counterpartyId: inc.counterpartyId ?? inc.counterparty_id ?? undefined,
+        transferGroupId: inc.transferGroupId ?? inc.transfer_group_id ?? undefined,
+        status:
+          inc.status === 'needs_review' || inc.status === 'needs_review_counted'
+            ? (inc.status as 'needs_review' | 'needs_review_counted')
+            : undefined,
+        templateKey: inc.templateKey ?? inc.template_key ?? undefined,
+        smsId: inc.smsId ?? inc.sms_id ?? undefined,
+        contentId: inc.contentId ?? inc.content_id ?? undefined,
       }));
 
       // Preserve local pending offline income records not yet reflected on the server
@@ -560,6 +619,12 @@ export const syncService = {
         mappedIncome.length = 0;
         mappedIncome.push(...merged);
       }
+      // Rows the server couldn't read were left out of its reply: keep this phone's copy
+      if (Array.isArray(data.unreadableIncomeIds) && data.unreadableIncomeIds.length > 0) {
+        const kept = keepUnreadableRows(existingIncome as any[], mappedIncome, data.unreadableIncomeIds);
+        mappedIncome.length = 0;
+        mappedIncome.push(...kept);
+      }
       const serverIncIds = new Set(mappedIncome.map((i: any) => i.id).filter(Boolean));
       const localPendingIncome = (existingIncome || []).filter(
         (i: any) => i && i.id && pendingIds.has(i.id) && !serverIncIds.has(i.id),
@@ -567,7 +632,18 @@ export const syncService = {
       const finalIncome = [...localPendingIncome, ...mappedIncome].sort(
         (a: any, b: any) => Number(b.timestamp) - Number(a.timestamp),
       );
+      const incProblem = ledgerChangeProblem(
+        'income',
+        ledgerChange(existingIncome as any[], finalIncome, data.deletedIncomeIds),
+      );
+      if (incProblem) {
+        // Thrown after transactions were written: the catch below puts the previous copy back
+        reportSyncProblem('guard_rail', incProblem);
+        throw new Error(`Sync reply refused: ${incProblem}`);
+      }
       useIncomeStore.getState().setIncomeRecords(finalIncome);
+      syncSnapshot.commit();
+      applyStarted = false;
       useSyncStatusStore.getState().setSyncStatus('success', null);
       lastSyncSuccessAt = Date.now();
       // Remember the version only after everything above was stored
@@ -582,6 +658,11 @@ export const syncService = {
         mmkvStorage.delete(fullSyncAtKey(user.id));
       }
     } catch (err: any) {
+      // Failed after the phone's data started changing: put the previous copy back, on disk and on screen
+      if (applyStarted && syncSnapshot.recoverIfInterrupted()) {
+        useTransactionStore.setState({ transactions: txShards.loadAll() });
+        useIncomeStore.setState({ incomeRecords: incShards.loadAll() });
+      }
       useSyncStatusStore.getState().setSyncStatus('error', err?.message || 'Server currently unreachable');
       if (err?.name !== 'AbortError' && !err?.message?.includes?.('abort')) {
         console.warn('[Sync] Server currently unreachable, keeping offline cache active:', err?.message || err);

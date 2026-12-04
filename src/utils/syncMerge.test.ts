@@ -1,8 +1,19 @@
 import assert from 'node:assert';
 import { test } from 'node:test';
-import { mergeChangedRows, deltaLooksComplete, shouldAskForChangesOnly, FULL_SYNC_EVERY_MS } from './syncMerge.ts';
+import { mergeChangedRows, deltaLooksComplete, shouldAskForChangesOnly, keepUnreadableRows, FULL_SYNC_EVERY_MS } from './syncMerge.ts';
 
 const row = (id: string, amount: number) => ({ id, amount });
+
+test('rows the server could not read keep the phone copy instead of disappearing', () => {
+  const phone = [row('a', 100), row('b', 200), row('c', 300)];
+  const sent = [row('a', 100)]; // b and c were left out; only b is listed as unreadable
+  assert.deepStrictEqual(keepUnreadableRows(phone, sent, ['b']), [row('a', 100), row('b', 200)]);
+});
+
+test('an unreadable id the server also sent, or one the phone never had, adds nothing', () => {
+  assert.deepStrictEqual(keepUnreadableRows([row('a', 1)], [row('a', 5)], ['a', 'zz']), [row('a', 5)]);
+  assert.deepStrictEqual(keepUnreadableRows(null, [row('a', 1)], undefined), [row('a', 1)]);
+});
 
 test('a changed row replaces its old copy, a new row is added, a deleted row is removed', () => {
   const existing = [row('a', 100), row('b', 200), row('c', 300)];

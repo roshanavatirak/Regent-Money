@@ -63,8 +63,14 @@ export interface PeerEntry {
   kind: EntryKind;
   amount: Paise;                    // Positive integer paise
   date: DateString;                 // Calendar date: '2026-10-12'
-  source: 
+  source:
     | { type: 'txn'; txnId: string }
+    /**
+     * A friend's share of a bill the user paid (LEND only). The payment keeps its own tag
+     * (Food…); only the user's share counts as spending. Tag sync and reconcile leave these
+     * alone, since they only manage 'txn' entries.
+     */
+    | { type: 'split'; txnId: string }
     | { type: 'manual'; method: 'cash' | 'upi_manual' | 'other' };
   dueDate?: DateString;             // Optional due date: '2026-11-01'
   note?: string;                    // "Trip share", "Emergency rent"

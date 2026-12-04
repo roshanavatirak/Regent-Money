@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Off in release until the notification-access disclosure screen ships (Phase 2/4). -->
+  <bool name="payment_notification_listener_enabled">false</bool>
+</resources>

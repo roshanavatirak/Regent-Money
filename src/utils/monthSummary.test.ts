@@ -145,3 +145,53 @@ test('monthSummary leaves out spending and income from switched-off accounts ali
   assert.strictEqual(res.out, 800);
   assert.strictEqual(res.in, 5000);
 });
+
+/* "Your usual": thin cycles left out, "new" only when absent from every cycle compared */
+const DAY = 86_400_000;
+const NOW_START = Date.now() - 5 * DAY;
+const win = (n: number) => ({ start: NOW_START - n * 30 * DAY, end: NOW_START - n * 30 * DAY + 10 * DAY });
+const spend = (id: string, amount: number, category: string, ts: number) => ({ id, amount, type: 'debit', category, timestamp: ts });
+
+test('rent paid last cycle is not "new" this cycle, even when the cycles before had none', () => {
+  const txs = [
+    spend('now-rent', 3000, 'rent', NOW_START + DAY),
+    // Oct: a full cycle with rent
+    spend('oct-rent', 3000, 'rent', win(1).start + DAY),
+    spend('oct-food', 4000, 'food', win(1).start + 2 * DAY),
+    // Sep and Aug: real cycles, no rent
+    spend('sep-food', 3800, 'food', win(2).start + DAY),
+    spend('aug-food', 4100, 'food', win(3).start + DAY),
+  ];
+  const res = monthSummary(txs, [], NOW_START, new Set(), false, dummyGetColor, { prevWindows: [win(1), win(2), win(3)], hideComparison: false });
+  const rent = res.categories.find((c) => c.key === 'rent')!;
+  assert.strictEqual(rent.previousValue, 3000);
+});
+
+test('a category in none of the cycles compared is still new', () => {
+  const txs = [
+    spend('now-laptop', 6000, 'laptop', NOW_START + DAY),
+    spend('oct-food', 4000, 'food', win(1).start + DAY),
+    spend('sep-food', 3800, 'food', win(2).start + DAY),
+  ];
+  const res = monthSummary(txs, [], NOW_START, new Set(), false, dummyGetColor, { prevWindows: [win(1), win(2)], hideComparison: false });
+  assert.strictEqual(res.categories.find((c) => c.key === 'laptop')!.previousValue, 0);
+});
+
+test('a thin cycle (the app was new, almost nothing tracked) is left out of "your usual"', () => {
+  const txs = [
+    spend('now-food', 5000, 'food', NOW_START + DAY),
+    spend('oct-food', 6000, 'food', win(1).start + DAY),
+    spend('sep-food', 5800, 'food', win(2).start + DAY),
+    spend('aug-food', 300, 'food', win(3).start + DAY), // thin: under a quarter of the busiest
+  ];
+  const res = monthSummary(txs, [], NOW_START, new Set(), false, dummyGetColor, { prevWindows: [win(1), win(2), win(3)], hideComparison: false });
+  // Median of 6,000 and 5,800, not of 6,000 / 5,800 / 300
+  assert.strictEqual(res.previousSpentSamePeriod, 5900);
+  assert.strictEqual(res.categories.find((c) => c.key === 'food')!.previousValue, 5900);
+});
+
+test('a single compared cycle is always kept', () => {
+  const txs = [spend('now-food', 5000, 'food', NOW_START + DAY), spend('sep-food', 400, 'food', win(1).start + DAY)];
+  const res = monthSummary(txs, [], NOW_START, new Set(), false, dummyGetColor, { prev: win(1), hideComparison: false });
+  assert.strictEqual(res.previousSpentSamePeriod, 400);
+});

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { View, Image, Platform, StyleProp, ViewStyle } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { Canvas, ImageSVG, useSVG, Group } from '@shopify/react-native-skia';
+import { parse, SvgAst, type JsxAST } from 'react-native-svg';
+import { BANK_LOGO_SVGS } from '../constants/bankLogoSvgs';
 import { resolveBankCode } from '../constants/bankBrand';
 
 export const LOCAL_SVG_MAP: { [key: string]: any } = {
@@ -28,34 +29,36 @@ export const LOCAL_SVG_MAP: { [key: string]: any } = {
 
 export { resolveBankCode };
 
-const NativeSvgIcon = ({ source, size }: { source: any; size: number }) => {
-  const svg = useSVG(source);
-  if (!svg) {
-    return <View style={{ width: size * 0.75, height: size * 0.75 }} />;
+/*
+ * Bank logos on phones are drawn with react-native-svg as plain native views, so they are part
+ * of the first frame of a screen or sheet. Skia's <Canvas> drew into its own GPU surface and
+ * showed nothing until Android handed that surface over, which inside a sliding Modal (the bank
+ * sheet) left an empty white circle for 2-3 seconds. The SVG text is bundled in
+ * constants/bankLogoSvgs.ts (generated from assets/Banks logo) and each logo is parsed once.
+ */
+const astCache = new Map<string, JsxAST | null>();
+const logoAst = (code: string): JsxAST | null => {
+  if (!astCache.has(code)) {
+    const xml = BANK_LOGO_SVGS[code];
+    let ast: JsxAST | null = null;
+    try {
+      ast = xml ? parse(xml) : null;
+    } catch {
+      ast = null;
+    }
+    astCache.set(code, ast);
   }
-
-  const targetSize = size * 0.75;
-  const svgWidth = svg.width() > 0 ? svg.width() : targetSize;
-  const svgHeight = svg.height() > 0 ? svg.height() : targetSize;
-
-  const scale = Math.min(targetSize / svgWidth, targetSize / svgHeight);
-  const dx = (targetSize - svgWidth * scale) / 2;
-  const dy = (targetSize - svgHeight * scale) / 2;
-
-  return (
-    <Canvas style={{ width: targetSize, height: targetSize }}>
-      <Group transform={[{ translateX: dx }, { translateY: dy }, { scale: scale }]}>
-        <ImageSVG
-          svg={svg}
-          x={0}
-          y={0}
-          width={svgWidth}
-          height={svgHeight}
-        />
-      </Group>
-    </Canvas>
-  );
+  return astCache.get(code) ?? null;
 };
+
+const NativeSvgIcon = React.memo(({ code, size }: { code: string; size: number }) => {
+  const ast = logoAst(code);
+  const target = size * 0.75;
+  if (!ast) {
+    return <MaterialCommunityIcons name="bank" size={Math.round(size * 0.55)} color="#2dba4e" />;
+  }
+  return <SvgAst ast={ast} override={{ width: target, height: target }} />;
+});
 
 const WebSvgIcon = ({ source, size }: { source: any; size: number }) => {
   const [hasError, setHasError] = useState(false);
@@ -81,11 +84,11 @@ const WebSvgIcon = ({ source, size }: { source: any; size: number }) => {
   );
 };
 
-const LocalSvgIcon = ({ source, size }: { source: any; size: number }) => {
+const LocalSvgIcon = ({ code, source, size }: { code: string; source: any; size: number }) => {
   if (Platform.OS === 'web') {
     return <WebSvgIcon source={source} size={size} />;
   }
-  return <NativeSvgIcon source={source} size={size} />;
+  return <NativeSvgIcon code={code} size={size} />;
 };
 
 export const BankIcon = ({
@@ -138,7 +141,7 @@ export const BankIcon = ({
   if (localSource) {
     return (
       <View style={[baseStyle, style]}>
-        <LocalSvgIcon source={localSource} size={size} />
+        <LocalSvgIcon code={resolved} source={localSource} size={size} />
       </View>
     );
   }

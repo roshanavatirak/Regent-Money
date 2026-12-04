@@ -17,6 +17,21 @@ export const SCAN_IMAGE_BUDGET_MS = 50_000;
 export const SCAN_STATEMENT_BUDGET_MS = 110_000;
 /** With less time than this left, the next AI isn't tried. */
 export const MIN_SCAN_STEP_MS = 5_000;
+/**
+ * Time kept back for Groq while the Gemini keys are tried, so a slow Gemini can't use up the
+ * whole budget before the only AI that runs elsewhere gets a turn.
+ */
+export const SCAN_GROQ_RESERVE_MS = 15_000;
+/**
+ * Most output tokens a Groq vision scan asks for (override with GROQ_SCAN_VISION_MAX_TOKENS).
+ * Without a cap Groq assumes a large answer and refuses it on the 1000 tokens-per-minute tier.
+ */
+export const DEFAULT_GROQ_SCAN_VISION_MAX_TOKENS = 1000;
+/** Shown when every AI was busy or down, so the user isn't told their clear image was blurry. */
+export const SCAN_BUSY_IMAGE_MESSAGE =
+  "Our scanner is busy right now and couldn't read this screenshot. Please try again in a minute.";
+export const SCAN_BUSY_STATEMENT_MESSAGE =
+  "Our scanner is busy right now and couldn't read this statement. Please try again in a minute.";
 /** Groq models used for scans when both Gemini keys fail (override with GROQ_SCAN_TEXT_MODEL / GROQ_SCAN_VISION_MODEL). */
 export const DEFAULT_GROQ_SCAN_TEXT_MODEL = 'openai/gpt-oss-120b';
 export const DEFAULT_GROQ_SCAN_VISION_MODEL = 'qwen/qwen3.8-27b';
@@ -40,8 +55,9 @@ export const MAX_CONTEXT_CHARS = 60_000;
  */
 export type ProviderOutcome =
   | { kind: 'ok'; answer: string }
-  | { kind: 'next'; cooldown: boolean }
-  | { kind: 'stop'; status: number };
+  /** `status` is missing when the provider timed out or couldn't be reached. */
+  | { kind: 'next'; cooldown: boolean; status?: number }
+  | { kind: 'stop'; status: number; body?: string };
 
 /** Sorts an HTTP status from a provider into what to do next. */
 export const classifyProviderStatus = (status: number): 'next-cooldown' | 'next' | 'stop' => {
@@ -86,6 +102,8 @@ interface ScanProvider {
   type: 'gemini' | 'groq';
   key: string;
   model?: string;
+  /** Groq only: the most output tokens to ask for (none = the provider's default). */
+  maxTokens?: number;
 }
 
 /** The tags the statement / screenshot prompts let the AI choose from (same list as in the prompts). */
@@ -169,6 +187,27 @@ export class ChatRequestDto {
   context?: ChatContextDto;
 }
 
+/** Global scan only: which of the user's accounts a row was paid from or into, as printed. */
+export interface ScanAccountHint {
+  bankName: string | null;
+  last4: string | null;
+  cardLast4: string | null;
+  upiId: string | null;
+}
+
+/** Global scan only: the other side of a row. `isSelf` = the screen says it went to the user's own account. */
+export interface ScanCounterpartyHint {
+  name: string | null;
+  last4: string | null;
+  upiId: string | null;
+  isSelf: boolean;
+}
+
+export const SCAN_PAYMENT_MODES = ['upi', 'card', 'netbanking', 'atm', 'cash', 'cheque', 'wallet', 'unknown'] as const;
+export type ScanPaymentMode = (typeof SCAN_PAYMENT_MODES)[number];
+export const SCAN_SOURCE_TYPES = ['upi_app', 'bank_app', 'statement', 'receipt', 'sms', 'handwritten', 'other'] as const;
+export type ScanSourceType = (typeof SCAN_SOURCE_TYPES)[number];
+
 export interface OcrTransactionExtracted {
   date: string;
   time?: string | null;
@@ -179,6 +218,20 @@ export interface OcrTransactionExtracted {
   category?: string;
   balanceAfter?: number | null;
   referenceId?: string | null;
+  /** The fields below are filled only by a global scan (opts.global). */
+  account?: ScanAccountHint;
+  counterparty?: ScanCounterpartyHint;
+  paymentMode?: ScanPaymentMode;
+  /** Fields the AI couldn't read confidently ("amount", "date", "merchant"). */
+  uncertain?: string[];
+}
+
+/** Global scan options for parseImageOcr / parseStatementText. */
+export interface ScanOptions {
+  /** Ask for the account each row belongs to (the user didn't pick one bank first). */
+  global?: boolean;
+  /** A photo of a handwritten expense list or diary page (implies global). */
+  diary?: boolean;
 }
 
 export interface OcrValidationResult {
@@ -187,6 +240,10 @@ export interface OcrValidationResult {
   rejectionReason: string | null;
   finalDetectedBalance?: number | null;
   transactions: OcrTransactionExtracted[];
+  /** Global scan only. */
+  sourceType?: ScanSourceType;
+  /** Global scan only: the one account a whole statement or app screen belongs to. */
+  statementAccount?: { bankName: string | null; last4: string | null } | null;
 }
 
 export interface StatementValidationResult {
@@ -194,7 +251,88 @@ export interface StatementValidationResult {
   rejectionReason: string | null;
   finalDetectedBalance?: number | null;
   transactions: OcrTransactionExtracted[];
+  sourceType?: ScanSourceType;
+  statementAccount?: { bankName: string | null; last4: string | null } | null;
 }
+
+/** Added to the scan instructions for a global scan (the account isn't known in advance). */
+export const GLOBAL_SCAN_RULES = `
+THIS SCAN COVERS ALL OF THE USER'S ACCOUNTS, so also say which account each transaction belongs to.
+For EVERY transaction also return:
+- "account": the USER'S OWN account the money left (debit) or arrived in (credit), only as printed:
+  {"bankName": string or null (e.g. "HDFC Bank", "SBI", or the UPI app name if only that is shown), "last4": string or null (last 4 digits of the account number, e.g. from "XX4821", "A/c ••4821", "Paid from HDFC Bank 4821"), "cardLast4": string or null (last 4 digits of the card when paid by card), "upiId": string or null (the user's own UPI ID if shown)}.
+  Use null for anything not visible. NEVER guess or invent digits.
+- "counterparty": the OTHER side: {"name": string or null, "last4": string or null (their account's last 4 digits if shown, e.g. "To A/c XXXX1190"), "upiId": string or null, "isSelf": boolean (true ONLY when the screen says the money went to or came from the user's own account: "Self transfer", "To self", "Own account", "Transfer to my account", "Sent to self")}.
+- "paymentMode": exactly one of "upi", "card", "netbanking", "atm", "cash", "cheque", "wallet", "unknown".
+- "uncertain": an array of the field names you could not read confidently ("amount", "date", "merchant"), else [].
+Also return at the top level of the JSON:
+- "sourceType": exactly one of "upi_app" (GPay, PhonePe, Paytm, BHIM, CRED), "bank_app", "statement", "receipt", "sms", "handwritten", "other".
+- "statementAccount": {"bankName": string or null, "last4": string or null} when the whole document belongs to ONE account (a statement or passbook header, a bank app screen for one account), else null.
+`;
+
+/**
+ * Added to every global image scan: the app has one "Photos" button for screenshots and diary
+ * pages alike, so the AI tells them apart.
+ */
+export const DIARY_SCAN_RULES = `
+IF THE IMAGE IS A HANDWRITTEN OR NOTEBOOK PAGE OF EXPENSES (not an app screen, statement or printed receipt):
+- Treat a handwritten expense list, diary or notebook page as "transaction_screenshot" (not unrelated or blurry) as long as at least one amount can be read.
+- Each line with an amount is one transaction. Its type is "debit" unless the line clearly says received, got, income, salary or "+".
+- "paymentMode" is "cash" unless the line names a bank, card, UPI app (GPay, PhonePe, Paytm) or ATM; put the bank or app named into account.bankName (e.g. "GPay", "SBI").
+- A line saying ATM is a cash withdrawal: category "cash_withdrawals", paymentMode "atm", account.bankName = the bank written.
+- A line without a date uses the nearest date written above it. If there is none, use today's date and add "date" to "uncertain".
+- Add any amount, date or name you are not sure about to "uncertain". Never invent digits.
+- "sourceType" must be "handwritten" for such a page (and never for an app screen or printed document).
+`;
+
+const cleanStr = (v: unknown, max = 60): string | null => {
+  if (typeof v !== 'string' && typeof v !== 'number') return null;
+  const s = String(v).trim().slice(0, max);
+  return s && !/^(null|none|n\/a|unknown)$/i.test(s) ? s : null;
+};
+const cleanLast4 = (v: unknown): string | null => {
+  const digits = String(v ?? '').replace(/[^0-9]/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : null;
+};
+
+/**
+ * Keeps only well-formed global-scan hints from what the AI sent back, so a malformed field
+ * can never break the scan or reach the account matcher as something odd.
+ */
+export const normalizeScanHints = (t: any): Pick<OcrTransactionExtracted, 'account' | 'counterparty' | 'paymentMode' | 'uncertain'> => {
+  const a = t?.account && typeof t.account === 'object' ? t.account : {};
+  const c = t?.counterparty && typeof t.counterparty === 'object' ? t.counterparty : {};
+  const mode = String(t?.paymentMode || '').toLowerCase().trim();
+  return {
+    account: {
+      bankName: cleanStr(a.bankName),
+      last4: cleanLast4(a.last4),
+      cardLast4: cleanLast4(a.cardLast4),
+      upiId: cleanStr(a.upiId, 100)?.toLowerCase() ?? null,
+    },
+    counterparty: {
+      name: cleanStr(c.name, 100),
+      last4: cleanLast4(c.last4),
+      upiId: cleanStr(c.upiId, 100)?.toLowerCase() ?? null,
+      isSelf: c.isSelf === true,
+    },
+    paymentMode: (SCAN_PAYMENT_MODES as readonly string[]).includes(mode) ? (mode as ScanPaymentMode) : 'unknown',
+    uncertain: Array.isArray(t?.uncertain)
+      ? t.uncertain.filter((f: unknown) => f === 'amount' || f === 'date' || f === 'merchant')
+      : [],
+  };
+};
+
+/** The document-level global-scan fields, cleaned the same way. */
+export const normalizeScanSource = (parsed: any): Pick<OcrValidationResult, 'sourceType' | 'statementAccount'> => {
+  const st = String(parsed?.sourceType || '').toLowerCase().trim();
+  const sa = parsed?.statementAccount && typeof parsed.statementAccount === 'object' ? parsed.statementAccount : null;
+  const statementAccount = sa ? { bankName: cleanStr(sa.bankName), last4: cleanLast4(sa.last4) } : null;
+  return {
+    sourceType: (SCAN_SOURCE_TYPES as readonly string[]).includes(st) ? (st as ScanSourceType) : 'other',
+    statementAccount: statementAccount && (statementAccount.bankName || statementAccount.last4) ? statementAccount : null,
+  };
+};
 
 @Injectable()
 export class AiService {
@@ -204,6 +342,9 @@ export class AiService {
   private readonly cooldownUntil = new Map<string, number>();
   /** Fallback counter used only if Redis can't be reached. */
   private readonly localQuota = new Map<string, number>();
+  /** Provider name -> last good answer / last failure (in memory, for the admin AI services page). */
+  private readonly lastOkAt = new Map<string, number>();
+  private readonly lastFailure = new Map<string, { at: number; status: number | null }>();
 
   constructor(
     private readonly configService: ConfigService,
@@ -247,6 +388,38 @@ export class AiService {
     return (this.cooldownUntil.get(provider) || 0) > Date.now();
   }
 
+  /** How one provider is doing right now: resting (and until when), last answer, last failure. */
+  providerHealth(provider: string): {
+    restingUntil: number | null;
+    lastOkAt: number | null;
+    lastFailure: { at: number; status: number | null } | null;
+  } {
+    const until = this.cooldownUntil.get(provider) || 0;
+    return {
+      restingUntil: until > Date.now() ? until : null,
+      lastOkAt: this.lastOkAt.get(provider) ?? null,
+      lastFailure: this.lastFailure.get(provider) ?? null,
+    };
+  }
+
+  /** Chat providers in the order chat() tries them. Only those with a key are listed. */
+  chatProviderChain(): { name: string; label: string }[] {
+    const get = (k: string) => this.configService.get<string>(k)?.trim();
+    const list: { name: string; label: string }[] = [];
+    if (get('GROQ_API_KEY')) list.push({ name: 'groq', label: 'Groq' });
+    if (get('MISTRAL_API_KEY')) list.push({ name: 'mistral', label: 'Mistral' });
+    if (get('GEMINI_API_KEY')) list.push({ name: 'gemini', label: 'Gemini' });
+    return list;
+  }
+
+  /** Scan providers in the order scanWithFallback() tries them. */
+  scanProviderChain(kind: ScanInput['kind']): { name: string; label: string }[] {
+    return this.scanProviders(kind).map((p) => ({
+      name: p.name,
+      label: p.name === 'gemini' ? 'Gemini 1' : p.name === 'gemini-2' ? 'Gemini 2' : 'Groq',
+    }));
+  }
+
   /**
    * Calls one provider with a timeout and decides what to do with the result.
    * `send` gets an AbortSignal; `extract` pulls the answer text out of the JSON.
@@ -265,16 +438,20 @@ export class AiService {
       if (response.ok) {
         const json = await response.json();
         const answer = extract(json)?.trim();
-        if (answer) return { kind: 'ok', answer };
+        if (answer) {
+          this.lastOkAt.set(provider, Date.now());
+          return { kind: 'ok', answer };
+        }
         this.logger.warn(`[AI] ${provider} returned an empty answer. Trying the next provider.`);
-        return { kind: 'next', cooldown: false };
+        return { kind: 'next', cooldown: false, status: response.status };
       }
       const errText = await response.text().catch(() => '');
       const verdict = classifyProviderStatus(response.status);
       this.logger.warn(`[AI] ${provider} status ${response.status}: ${errText.slice(0, 300)}`);
-      if (verdict === 'stop') return { kind: 'stop', status: response.status };
+      this.lastFailure.set(provider, { at: Date.now(), status: response.status });
+      if (verdict === 'stop') return { kind: 'stop', status: response.status, body: errText };
       if (verdict === 'next-cooldown') this.cooldownUntil.set(provider, Date.now() + PROVIDER_COOLDOWN_MS);
-      return { kind: 'next', cooldown: verdict === 'next-cooldown' };
+      return { kind: 'next', cooldown: verdict === 'next-cooldown', status: response.status };
     } catch (err: any) {
       const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
       this.logger.warn(
@@ -282,6 +459,7 @@ export class AiService {
       );
       // A timeout or network error looks like an outage: rest the provider briefly.
       this.cooldownUntil.set(provider, Date.now() + PROVIDER_COOLDOWN_MS);
+      this.lastFailure.set(provider, { at: Date.now(), status: null });
       return { kind: 'next', cooldown: true };
     }
   }
@@ -309,12 +487,25 @@ export class AiService {
         kind === 'image'
           ? get('GROQ_SCAN_VISION_MODEL') || DEFAULT_GROQ_SCAN_VISION_MODEL
           : get('GROQ_SCAN_TEXT_MODEL') || DEFAULT_GROQ_SCAN_TEXT_MODEL;
-      list.push({ name: groqOwn ? 'groq-2' : 'groq', label: `groq/${model}`, type: 'groq', key: groqKey, model });
+      const capKey = kind === 'image' ? 'GROQ_SCAN_VISION_MAX_TOKENS' : 'GROQ_SCAN_TEXT_MAX_TOKENS';
+      const cap = Number(get(capKey)) || (kind === 'image' ? DEFAULT_GROQ_SCAN_VISION_MAX_TOKENS : 0);
+      list.push({
+        name: groqOwn ? 'groq-2' : 'groq',
+        label: `groq/${model}`,
+        type: 'groq',
+        key: groqKey,
+        model,
+        maxTokens: cap > 0 ? Math.floor(cap) : undefined,
+      });
     }
     return list;
   }
 
-  private sendScan(p: ScanProvider, input: ScanInput, signal: AbortSignal): Promise<Response> {
+  /**
+   * `jsonMode: false` drops Groq's strict JSON check; used once when Groq refuses its own
+   * answer with json_validate_failed, since parseJsonAnswer can still read a looser reply.
+   */
+  private sendScan(p: ScanProvider, input: ScanInput, signal: AbortSignal, jsonMode = true): Promise<Response> {
     if (p.type === 'gemini') {
       const parts: any[] =
         input.kind === 'image'
@@ -328,7 +519,9 @@ export class AiService {
           body: JSON.stringify({
             contents: [{ parts }],
             systemInstruction: { parts: [{ text: input.system }] },
-            generationConfig: { responseMimeType: 'application/json' },
+            // Thinking is off: it made scans slow enough to hit the timeout when Gemini is busy,
+            // and reading a screenshot or statement into JSON doesn't need it.
+            generationConfig: { responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } },
           }),
           signal,
         },
@@ -350,7 +543,10 @@ export class AiService {
           { role: 'system', content: input.system },
           { role: 'user', content: userContent },
         ],
-        response_format: { type: 'json_object' },
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(p.maxTokens ? { max_tokens: p.maxTokens } : {}),
+        // gpt-oss thinks before answering; long thinking on a big statement left no valid JSON
+        ...(p.model?.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
         temperature: 0,
       }),
       signal,
@@ -361,24 +557,55 @@ export class AiService {
    * Sends one statement or screenshot to each AI in turn until one returns readable JSON.
    * Every AI gets the same instructions. All of them together stay within `budgetMs`.
    * Returns null when none of them could read it.
+   *
+   * - Both Gemini keys run the same model, so when one times out or fails on Google's side
+   *   (5xx) the other is skipped: it would only wait on the same busy servers. A 429 or a bad
+   *   key is per key, so the second key is still tried then.
+   * - While Gemini is tried, SCAN_GROQ_RESERVE_MS is kept back so Groq always gets a turn.
    */
   async scanWithFallback(input: ScanInput, budgetMs: number): Promise<any | null> {
     const deadline = Date.now() + budgetMs;
     const providers = this.scanProviders(input.kind);
+    let geminiDown = false;
     for (const [i, p] of providers.entries()) {
       const left = deadline - Date.now();
       if (left < MIN_SCAN_STEP_MS) {
         this.logger.warn(`[AI] Scan ran out of time before trying ${providers.slice(i).map((x) => x.label).join(', ')}.`);
         break;
       }
-      const outcome = await this.callProvider(
-        p.name,
-        (signal) => this.sendScan(p, input, signal),
+      if (this.inCooldown(p.name)) {
+        this.logger.warn(`[AI] Skipping ${p.label} for this scan: resting after a recent failure.`);
+        continue;
+      }
+      if (p.type === 'gemini' && geminiDown) {
+        this.logger.warn(`[AI] Skipping ${p.label} for this scan: Gemini is busy or down.`);
+        continue;
+      }
+      const groqLater =
+        p.type === 'gemini' && providers.slice(i + 1).some((x) => x.type === 'groq' && !this.inCooldown(x.name));
+      const stepMs = Math.min(SCAN_STEP_TIMEOUT_MS, left - (groqLater ? SCAN_GROQ_RESERVE_MS : 0));
+      if (stepMs < MIN_SCAN_STEP_MS) {
+        this.logger.warn(`[AI] Skipping ${p.label} for this scan to leave time for Groq.`);
+        continue;
+      }
+      const extract =
         p.type === 'gemini'
-          ? (json) => json?.candidates?.[0]?.content?.parts?.[0]?.text
-          : (json) => json?.choices?.[0]?.message?.content,
-        Math.min(SCAN_STEP_TIMEOUT_MS, left),
-      );
+          ? (json: any) => json?.candidates?.[0]?.content?.parts?.[0]?.text
+          : (json: any) => json?.choices?.[0]?.message?.content;
+      let outcome = await this.callProvider(p.name, (signal) => this.sendScan(p, input, signal), extract, stepMs);
+
+      // Groq's strict JSON mode sometimes refuses the model's own answer; ask once more without it
+      if (p.type === 'groq' && outcome.kind === 'stop' && /json_validate_failed/.test(outcome.body || '')) {
+        const retryMs = Math.min(SCAN_STEP_TIMEOUT_MS, deadline - Date.now());
+        if (retryMs >= MIN_SCAN_STEP_MS) {
+          this.logger.warn(`[AI] ${p.label} failed its JSON check. Asking once more without strict JSON mode.`);
+          outcome = await this.callProvider(p.name, (signal) => this.sendScan(p, input, signal, false), extract, retryMs);
+        }
+      }
+
+      if (p.type === 'gemini' && outcome.kind === 'next' && (outcome.status === undefined || outcome.status >= 500)) {
+        geminiDown = true;
+      }
       // Unlike chat, a request one AI refuses (for example Gemini's 400 for a bad key) may
       // still work on another, so every outcome other than an answer moves on.
       if (outcome.kind !== 'ok') continue;
@@ -595,7 +822,7 @@ ${txsSummary}
     };
   }
 
-  async parseStatementText(text: string): Promise<StatementValidationResult> {
+  async parseStatementText(text: string, opts: ScanOptions = {}): Promise<StatementValidationResult> {
     if (!text || text.trim().length === 0) {
       return {
         isValid: false,
@@ -647,12 +874,13 @@ Return ONLY a valid JSON object matching:
 }
 `;
 
-    const sanitizedText = redactFinancialPii(text);
+    const global = !!opts.global;
+    const sanitizedText = redactFinancialPii(text, { keepAccountLast4: global });
     const prompt = `Sanitized Statement Text (PII Redacted):\n${sanitizedText.slice(0, 30000)}\n\nAnalyze and extract transactions:`;
 
     // Gemini (main key) → Gemini (second key) → Groq, all with the same instructions
     const parsed = await this.scanWithFallback(
-      { kind: 'text', system: systemInstruction, prompt },
+      { kind: 'text', system: global ? systemInstruction + GLOBAL_SCAN_RULES : systemInstruction, prompt },
       SCAN_STATEMENT_BUDGET_MS,
     );
 
@@ -667,6 +895,7 @@ Return ONLY a valid JSON object matching:
           ...t,
           referenceId: t.referenceId ? String(t.referenceId).trim() : null,
           balanceAfter: typeof t.balanceAfter === 'number' && !isNaN(t.balanceAfter) ? t.balanceAfter : null,
+          ...(global ? normalizeScanHints(t) : {}),
         }));
 
         let finalBal = parsed.finalDetectedBalance;
@@ -687,6 +916,7 @@ Return ONLY a valid JSON object matching:
           rejectionReason: isValid ? null : (parsed.rejectionReason || 'No recognizable bank transaction entries found in this statement.'),
           finalDetectedBalance: typeof finalBal === 'number' ? finalBal : null,
           transactions: txs,
+          ...(global ? normalizeScanSource({ sourceType: 'statement', ...parsed }) : {}),
         };
       } catch (err: any) {
         this.logger.warn(`[AiService] parseStatementText error: ${err?.message || err}`);
@@ -695,13 +925,14 @@ Return ONLY a valid JSON object matching:
 
     return {
       isValid: false,
-      rejectionReason: 'Unable to parse statement text.',
+      rejectionReason: parsed ? 'Unable to parse statement text.' : SCAN_BUSY_STATEMENT_MESSAGE,
       finalDetectedBalance: null,
       transactions: [],
     };
   }
 
-  async parseImageOcr(imageBuffer: Buffer, mimeType: string = 'image/jpeg'): Promise<OcrValidationResult> {
+  async parseImageOcr(imageBuffer: Buffer, mimeType: string = 'image/jpeg', opts: ScanOptions = {}): Promise<OcrValidationResult> {
+    const global = !!(opts.global || opts.diary);
     if (this.scanProviders('image').length === 0) {
       throw new Error('No AI key (GEMINI_API_KEY, GEMINI_API_KEY_2 or GROQ_API_KEY) is configured on the backend.');
     }
@@ -779,8 +1010,11 @@ Return ONLY a valid JSON object matching this schema:
     const prompt = `Today is ${todayIso}. Validate this image and extract any financial transactions and balance details according to the instructions (assume year ${currentYear} if no year is written on screen):`;
 
     // Gemini (main key) → Gemini (second key) → Groq vision, all with the same instructions
+    // A global scan may be a screenshot or a diary page (one "Photos" button), so it always
+    // carries the diary rules; they only apply when the AI sees handwriting.
+    const system = systemInstruction + (global ? GLOBAL_SCAN_RULES + DIARY_SCAN_RULES : '');
     const parsed = await this.scanWithFallback(
-      { kind: 'image', system: systemInstruction, prompt, base64: base64Data, mimeType: mimeType || 'image/jpeg' },
+      { kind: 'image', system, prompt, base64: base64Data, mimeType: mimeType || 'image/jpeg' },
       SCAN_IMAGE_BUDGET_MS,
     );
 
@@ -789,7 +1023,7 @@ Return ONLY a valid JSON object matching this schema:
       return {
         isValid: false,
         category: 'blurry_or_unreadable',
-        rejectionReason: 'Unable to analyze image at this time. Please ensure the image is clear and try again.',
+        rejectionReason: SCAN_BUSY_IMAGE_MESSAGE,
         finalDetectedBalance: null,
         transactions: [],
       };
@@ -846,6 +1080,7 @@ Return ONLY a valid JSON object matching this schema:
             date: fixedDate,
             referenceId: t.referenceId ? String(t.referenceId).trim() : null,
             balanceAfter: typeof t.balanceAfter === 'number' && !isNaN(t.balanceAfter) ? t.balanceAfter : null,
+            ...(global ? normalizeScanHints(t) : {}),
           };
         });
 
@@ -882,6 +1117,7 @@ Return ONLY a valid JSON object matching this schema:
           rejectionReason: (parsed.isValid && sanitizedTransactions.length > 0) ? null : rejectionReason,
           finalDetectedBalance: typeof finalBal === 'number' ? finalBal : null,
           transactions: sanitizedTransactions,
+          ...(global ? normalizeScanSource(opts.diary ? { ...parsed, sourceType: 'handwritten' } : parsed) : {}),
         };
       }
     } catch (err: any) {

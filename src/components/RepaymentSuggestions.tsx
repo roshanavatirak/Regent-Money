@@ -107,6 +107,8 @@ export const RepaymentSuggestions: React.FC<{
 };
 
 const s = StyleSheet.create({
+  splitTag: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginTop: 8, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 10, maxWidth: '100%' },
+  splitTagText: { fontSize: 12.5, fontWeight: '700', flexShrink: 1 },
   card: { borderWidth: 1, borderRadius: 22, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 4, marginTop: 14 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
   title: { fontSize: 15, fontWeight: '700' },
@@ -140,10 +142,19 @@ export const RepaymentPrompt: React.FC<{
 }> = ({ contactId, onOpenPayment }) => {
   const { colors, isDark } = useTheme();
   const contacts = usePeerStore((st) => st.contacts);
+  const entries = usePeerStore((st) => st.entries);
   const { suggestions, accept, dismiss } = useRepaymentSuggestions(contactId);
   const [error, setError] = useState('');
   const sg = suggestions[0];
   if (!sg) return null;
+  // Money back for a split bill: name the bill when a share matches the amount exactly
+  const splitBill =
+    sg.kind === 'REPAY_RECEIVED'
+      ? entries
+          .filter((e) => !e.deletedAt && e.kind === 'LEND' && e.source.type === 'split' && e.contactId === sg.contactId && e.amount === sg.amount)
+          .sort((a, b) => a.date.localeCompare(b.date))[0]
+      : undefined;
+  const splitLabel = splitBill?.note ? splitBill.note.replace(/^Split\s*·\s*/, '') : '';
   const person = contactId ? undefined : contacts.find((c) => c.id === sg.contactId);
   const first = person ? person.displayName.trim().split(/\s+/)[0] : '';
 
@@ -185,6 +196,14 @@ export const RepaymentPrompt: React.FC<{
           <Text style={[s.promptSub, { color: muted }]} numberOfLines={1}>
             {formatPaise(sg.amount)} {received ? 'received' : 'sent'} · {prettyDate(sg.date)}
           </Text>
+          {splitBill ? (
+            <View style={[s.splitTag, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F3F6F4' }]}>
+              <Feather name="users" size={12} color={muted} />
+              <Text style={[s.splitTagText, { color: muted }]} numberOfLines={1}>
+                Share of {splitLabel || 'a split bill'}, {prettyDate(splitBill.date)}
+              </Text>
+            </View>
+          ) : null}
         </View>
         {suggestions.length > 1 ? (
           <View style={[s.counter, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F3F6F4' }]}>

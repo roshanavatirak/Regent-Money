@@ -72,7 +72,8 @@ class SmsReceiver : BroadcastReceiver() {
                         val parsed = SmsParser.parse(sender, body) ?: continue
                         SmsDirectSyncWorker.enqueue(
                             context, sender, parsed,
-                            SmsParser.smsId(body, parsed.referenceId), SmsParser.contentId(body), timestamp
+                            SmsParser.smsId(body, parsed.referenceId), SmsParser.contentId(body), timestamp,
+                            SmsParser.templateKey(sender, body)
                         )
                     } else {
                         Log.d("SmsReceiver", "No active user session in native storage; skipping background sync. Catch-up will handle upon login.")

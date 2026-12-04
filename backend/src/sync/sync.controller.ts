@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Patch, Body, Req, Res, UseGuards, HttpCode, HttpStatus, Delete, Param, Query, UseInterceptors, UploadedFile, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Req, Res, UseGuards, HttpCode, HttpStatus, Delete, Param, Query, UseInterceptors, UploadedFile, UploadedFiles, BadRequestException, Optional } from '@nestjs/common';
+import { DataHealthService } from '../health/data-health.service';
 import type { Response } from 'express';
 import { SyncVersionInterceptor } from './sync-version.interceptor';
 import { AllowIngestToken } from '../auth/allow-ingest-token.decorator';
@@ -9,7 +10,11 @@ import { ManualTransactionDto } from './dto/manual-transaction.dto';
 import { ConfirmDuplicateDto } from './dto/confirm-duplicate.dto';
 import { OutboxBatchDto } from './dto/outbox-batch.dto';
 import { DirectSmsDto } from './dto/direct-sms.dto';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { DirectNotificationDto } from './dto/direct-notification.dto';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { GlobalScanService, GlobalScanKind, MAX_GLOBAL_FILES } from './global-scan/global-scan.service';
+import { GlobalSyncDto } from './dto/global-scan.dto';
+import { AiStatusService } from '../ai/ai-status.service';
 
 /**
  * Even when nothing changed, a phone gets the full data at least once in this window,
@@ -25,7 +30,12 @@ export const MAX_STATEMENT_BYTES = 25 * 1024 * 1024;
 @UseGuards(JwtAuthGuard)
 @UseInterceptors(SyncVersionInterceptor)
 export class SyncController {
-  constructor(private readonly syncService: SyncService) {}
+  constructor(
+    private readonly syncService: SyncService,
+    private readonly globalScanService: GlobalScanService,
+    @Optional() private readonly dataHealth?: DataHealthService,
+    @Optional() private readonly aiStatus?: AiStatusService,
+  ) {}
 
   /**
    * Full sync, with "nothing changed" replies. The ETag is the user's sync version (bumped on
@@ -47,9 +57,30 @@ export class SyncController {
     }
 
     // With ?since=<cursor> the phone gets only what changed; without it, everything
-    const data = await this.syncService.syncForClient(userId, since);
-    if (etag) res.setHeader('ETag', etag);
+    const data: any = await this.syncService.syncForClient(userId, since);
+    const degraded =
+      (data?.unreadableTransactionIds?.length ?? 0) > 0 || (data?.unreadableIncomeIds?.length ?? 0) > 0;
+    if (degraded) {
+      // Some rows couldn't be read: no ETag and no cursor, so the next sync asks for everything
+      // again instead of "nothing changed" or "only what changed since"
+      delete data.cursor;
+    } else if (etag) {
+      res.setHeader('ETag', etag);
+    }
     return data;
+  }
+
+  /**
+   * A phone reports that it refused a sync reply (manifest mismatch or guard rail), so the
+   * problem raises an alert instead of staying on one phone. Kind and a short reason only.
+   */
+  @Post('health-report')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async reportSyncHealth(@Req() req: any, @Body() body: { kind?: string; reason?: string; appVersion?: string }) {
+    const kind = typeof body?.kind === 'string' ? body.kind.slice(0, 40) : 'unknown';
+    const reason = typeof body?.reason === 'string' ? body.reason.slice(0, 300) : '';
+    const version = typeof body?.appVersion === 'string' ? body.appVersion.slice(0, 20) : '?';
+    this.dataHealth?.record('phone_rejected_sync', `${kind} (app ${version}): ${reason}`, req.user.id);
   }
 
   @Post('bank-profile')
@@ -147,6 +178,19 @@ export class SyncController {
     return this.syncService.getUserMerchantTagRules(userId);
   }
 
+  /** Saved answers for bank SMS templates ("not money in" / "money in"). */
+  @Get('sms-template-rules')
+  @HttpCode(HttpStatus.OK)
+  async getSmsTemplateRules(@Req() req: any) {
+    return this.syncService.getSmsTemplateRules(req.user.id);
+  }
+
+  @Delete('sms-template-rule/:key')
+  @HttpCode(HttpStatus.OK)
+  async deleteSmsTemplateRule(@Req() req: any, @Param('key') key: string) {
+    return this.syncService.deleteSmsTemplateRule(req.user.id, key);
+  }
+
   /** The user's own tags ("Your tags" in the tag sheet), shared by all their devices. */
   @Get('custom-tags')
   @HttpCode(HttpStatus.OK)
@@ -192,6 +236,19 @@ export class SyncController {
   ) {
     const userId = req.user.id;
     return this.syncService.ingestDirectSms(userId, body);
+  }
+
+  // The Android notification listener posts here (same background token) when a payment app
+  // announces a payment; only the extracted fields arrive, never the notification text
+  @Post('direct-notification')
+  @AllowIngestToken()
+  @HttpCode(HttpStatus.OK)
+  async ingestDirectNotification(
+    @Req() req: any,
+    @Body() body: DirectNotificationDto,
+  ) {
+    const userId = req.user.id;
+    return this.syncService.ingestDirectNotification(userId, body);
   }
 
   @Post('confirm-duplicate')
@@ -262,8 +319,11 @@ export class SyncController {
     if (!file) {
       throw new BadRequestException('Screenshot image file is required.');
     }
+    this.aiStatus?.assertAvailable('scan');
     await this.syncService.assertScanQuota(userId);
-    return this.syncService.processScreenshotUpload(userId, bankProfileId, file.buffer, file.mimetype);
+    const result = await this.syncService.processScreenshotUpload(userId, bankProfileId, file.buffer, file.mimetype);
+    void this.aiStatus?.recordUse('scan');
+    return result;
   }
 
   @Post('upload-statement')
@@ -279,8 +339,54 @@ export class SyncController {
     if (!file) {
       throw new BadRequestException('Statement file is required.');
     }
+    this.aiStatus?.assertAvailable('statement');
     await this.syncService.assertScanQuota(userId);
-    return this.syncService.syncStatementFile(userId, bankProfileId, file.buffer, file.mimetype, password);
+    const result = await this.syncService.syncStatementFile(userId, bankProfileId, file.buffer, file.mimetype, password);
+    void this.aiStatus?.recordUse('statement');
+    return result;
+  }
+
+  /**
+   * Global scan: up to 5 screenshots, a statement or a diary photo, no account chosen first.
+   * Field `files` (multipart), `kind` = screenshot | statement | diary, optional `password`
+   * (locked PDF) and `bankProfileId` ("all from one account"). Nothing is saved: the reply
+   * says, per row, which account it belongs to, whether it's already saved, and whether it's
+   * one side of a self transfer. Each file counts as one scan against the daily limit.
+   */
+  @Post('upload-global')
+  @UseInterceptors(FilesInterceptor('files', MAX_GLOBAL_FILES, { limits: { fileSize: MAX_STATEMENT_BYTES, files: MAX_GLOBAL_FILES } }))
+  @HttpCode(HttpStatus.OK)
+  async uploadGlobal(
+    @Req() req: any,
+    @Body('kind') kind?: string,
+    @Body('password') password?: string,
+    @Body('bankProfileId') bankProfileId?: string,
+    @UploadedFiles() files?: any[],
+  ) {
+    const userId = req.user.id;
+    if (!files?.length) throw new BadRequestException('Add at least one screenshot, statement or photo.');
+    const scanKind: GlobalScanKind = kind === 'statement' || kind === 'diary' ? kind : 'screenshot';
+    this.aiStatus?.assertAvailable(scanKind === 'statement' ? 'statement' : 'scan');
+    for (const f of files) {
+      const isImage = String(f.mimetype || '').startsWith('image/');
+      if (isImage && f.size > MAX_SCREENSHOT_BYTES) throw new BadRequestException('Each image must be under 15 MB.');
+      if (!isImage && f.mimetype !== 'application/pdf') throw new BadRequestException('Only images and PDF statements can be scanned.');
+    }
+    for (let i = 0; i < files.length; i++) await this.syncService.assertScanQuota(userId);
+    const result = await this.globalScanService.scan(
+      userId,
+      files.map((f) => ({ buffer: f.buffer, mimetype: f.mimetype })),
+      { kind: scanKind, password, forcedAccountId: bankProfileId || null },
+    );
+    void this.aiStatus?.recordUse(scanKind === 'statement' ? 'statement' : 'scan');
+    return result;
+  }
+
+  /** Saves a confirmed global scan: rows per account, self transfers, and "always use" rules. */
+  @Post('ocr-sync-global')
+  @HttpCode(HttpStatus.OK)
+  async syncGlobal(@Req() req: any, @Body() body: GlobalSyncDto) {
+    return this.globalScanService.save(req.user.id, body);
   }
 
   @Patch('bank-profile/:id/consent')

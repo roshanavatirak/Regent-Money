@@ -1,5 +1,12 @@
 import { ConfigService } from '@nestjs/config';
-import { AiService, classifyProviderStatus, istDay, parseJsonAnswer } from './ai.service';
+import {
+  AiService,
+  classifyProviderStatus,
+  istDay,
+  parseJsonAnswer,
+  SCAN_BUSY_IMAGE_MESSAGE,
+  SCAN_BUSY_STATEMENT_MESSAGE,
+} from './ai.service';
 
 const config = (values: Record<string, string | undefined>) =>
   ({ get: (k: string) => values[k] }) as unknown as ConfigService;
@@ -207,8 +214,8 @@ describe('Scan fallback (statements and screenshots)', () => {
 
   it('sends a screenshot to Groq as an image on the vision model', async () => {
     const { calls, bodies } = route({
-      gemini1: () => errStatus(500),
-      gemini2: () => errStatus(500),
+      gemini1: () => errStatus(429),
+      gemini2: () => errStatus(429),
       groq: () => openAi(imageJson),
     });
     const res = await new AiService(config(SCAN_KEYS)).parseImageOcr(Buffer.from('img'), 'image/png');
@@ -216,8 +223,68 @@ describe('Scan fallback (statements and screenshots)', () => {
     expect(res.transactions[0].amount).toBe(349);
     expect(calls).toEqual(['gemini1', 'gemini2', 'groq']);
     expect(bodies[2].model).toBe('qwen/qwen3.8-27b');
+    // Capped so Groq's 1000 output-tokens-per-minute tier doesn't refuse it
+    expect(bodies[2].max_tokens).toBe(1000);
     const image = bodies[2].messages[1].content.find((c: any) => c.type === 'image_url');
     expect(image.image_url.url).toBe(`data:image/png;base64,${Buffer.from('img').toString('base64')}`);
+  });
+
+  it('turns Gemini thinking off for scans', async () => {
+    const { bodies } = route({ gemini1: () => gemini(imageJson) });
+    await new AiService(config(SCAN_KEYS)).parseImageOcr(Buffer.from('img'));
+    expect(bodies[0].generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
+
+  it('skips Gemini key 2 when Gemini itself is down, and goes straight to Groq', async () => {
+    for (const fail of [
+      () => errStatus(503),
+      () => {
+        const e = new Error('timed out');
+        e.name = 'TimeoutError';
+        throw e;
+      },
+    ]) {
+      const { calls } = route({ gemini1: fail, groq: () => openAi(imageJson) });
+      const res = await new AiService(config(SCAN_KEYS)).parseImageOcr(Buffer.from('img'));
+      expect(res.isValid).toBe(true);
+      expect(calls).toEqual(['gemini1', 'groq']);
+    }
+  });
+
+  it('keeps time back for Groq while trying Gemini', async () => {
+    const timeouts: number[] = [];
+    const service = new AiService(config(SCAN_KEYS));
+    const real = service.callProvider.bind(service);
+    service.callProvider = (async (name: string, send: any, extract: any, ms?: number) => {
+      timeouts.push(ms!);
+      return real(name, send, extract, ms);
+    }) as any;
+    route({ gemini1: () => errStatus(429), gemini2: () => errStatus(429), groq: () => openAi(imageJson) });
+    await service.scanWithFallback({ kind: 'text', system: 's', prompt: 'p' }, 40_000);
+    // Gemini 1 gets 25 s (40 - 15 reserved), Gemini 2 the same, Groq whatever is left (>= 15 s)
+    expect(timeouts[0]).toBeLessThanOrEqual(25_000);
+    expect(timeouts[2]).toBeGreaterThanOrEqual(14_000);
+  });
+
+  it('asks Groq once more without strict JSON mode when it fails its JSON check', async () => {
+    let n = 0;
+    const jsonFail = {
+      ok: false,
+      status: 400,
+      json: async () => ({}),
+      text: async () => '{"error":{"code":"json_validate_failed","failed_generation":""}}',
+    } as unknown as Response;
+    const { calls, bodies } = route({
+      gemini1: () => errStatus(429),
+      gemini2: () => errStatus(429),
+      groq: () => (n++ === 0 ? jsonFail : openAi('```json\n' + statementJson + '\n```')),
+    });
+    const res = await new AiService(config(SCAN_KEYS)).parseStatementText('statement');
+    expect(res.isValid).toBe(true);
+    expect(calls).toEqual(['gemini1', 'gemini2', 'groq', 'groq']);
+    expect(bodies[2].response_format).toEqual({ type: 'json_object' });
+    expect(bodies[2].reasoning_effort).toBe('low');
+    expect(bodies[3].response_format).toBeUndefined();
   });
 
   it('keeps going after a rejected request (Gemini answers a bad key with 400)', async () => {
@@ -243,16 +310,16 @@ describe('Scan fallback (statements and screenshots)', () => {
     expect(calls).toEqual(['gemini2']);
   });
 
-  it('gives the same answers as before when every AI fails', async () => {
+  it('says the scanner is busy (not that the image is blurry) when every AI fails', async () => {
     route({ gemini1: () => errStatus(500), gemini2: () => errStatus(500), groq: () => errStatus(500) });
     const service = new AiService(config(SCAN_KEYS));
     const image = await service.parseImageOcr(Buffer.from('img'));
     expect(image.isValid).toBe(false);
-    expect(image.rejectionReason).toBe('Unable to analyze image at this time. Please ensure the image is clear and try again.');
+    expect(image.rejectionReason).toBe(SCAN_BUSY_IMAGE_MESSAGE);
     route({});
     const statement = await new AiService(config(SCAN_KEYS)).parseStatementText('statement');
     expect(statement.isValid).toBe(false);
-    expect(statement.rejectionReason).toBe('Unable to parse statement text.');
+    expect(statement.rejectionReason).toBe(SCAN_BUSY_STATEMENT_MESSAGE);
   });
 
   it('uses the chat Groq key for scans when no second Groq key is set', async () => {

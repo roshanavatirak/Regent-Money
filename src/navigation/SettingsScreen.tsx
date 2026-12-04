@@ -21,7 +21,9 @@ import { authService } from '../services/authService';
 import { smsPermissionService } from '../services/smsPermissionService';
 import { notificationService } from '../services/notificationService';
 import { smsCatchupService } from '../services/smsCatchupService';
+import { paymentNotificationService, PAYMENT_NOTIF_FEATURE_VISIBLE } from '../services/paymentNotificationService';
 import { DeleteAccountModal } from '../components/DeleteAccountModal';
+import { SavedAnswersSheet } from '../features/needsReview/SavedAnswersSheet';
 
 type ThemeMode = 'light' | 'dark' | 'system';
 type FeatherName = keyof typeof Feather.glyphMap;
@@ -354,6 +356,7 @@ export const SettingsScreen: React.FC = () => {
   const [smsChecking, setSmsChecking] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notificationLoading, setNotificationLoading] = useState(false);
+  const [paymentNotifActive, setPaymentNotifActive] = useState(false);
 
   // SMS sync
   const [selectedLookback, setSelectedLookback] = useState(24);
@@ -364,6 +367,7 @@ export const SettingsScreen: React.FC = () => {
   const [themeSheetVisible, setThemeSheetVisible] = useState(false);
   const [rangeSheetVisible, setRangeSheetVisible] = useState(false);
   const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [savedAnswersVisible, setSavedAnswersVisible] = useState(false);
 
   const isAndroid = Platform.OS === 'android';
   const themeLabel = THEME_OPTIONS.find((o) => o.value === theme)?.label ?? 'System';
@@ -373,6 +377,14 @@ export const SettingsScreen: React.FC = () => {
   useEffect(() => {
     checkPermissions();
   }, []);
+
+  // Payment-app detection status changes on its own screen; refresh when we come back
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !PAYMENT_NOTIF_FEATURE_VISIBLE) return;
+    const check = () => paymentNotificationService.getStatus().then((st) => setPaymentNotifActive(st.active));
+    check();
+    return navigation.addListener('focus', check);
+  }, [navigation]);
 
   const checkPermissions = async () => {
     if (isAndroid) {
@@ -613,6 +625,17 @@ export const SettingsScreen: React.FC = () => {
                   <PillButton label="Allow" variant="primary" onPress={handleRequestSms} busy={smsChecking} />
                 )
               }
+              isLast={!PAYMENT_NOTIF_FEATURE_VISIBLE}
+            />
+          )}
+          {isAndroid && PAYMENT_NOTIF_FEATURE_VISIBLE && (
+            <Row
+              icon="smartphone"
+              tone="mint"
+              title="Payment apps"
+              subtitle={paymentNotifActive ? 'Detecting UPI payments' : 'Detect payments from GPay, PhonePe & more'}
+              onPress={() => navigation.navigate('PaymentNotifications')}
+              showChevron
               isLast
             />
           )}
@@ -644,6 +667,14 @@ export const SettingsScreen: React.FC = () => {
                   busy={manualSyncing}
                 />
               }
+            />
+            <Row
+              icon="check-square"
+              tone="lilac"
+              title="Saved answers"
+              subtitle="How you said to treat bank messages"
+              onPress={() => setSavedAnswersVisible(true)}
+              showChevron
               isLast
             />
           </Section>
@@ -692,6 +723,8 @@ export const SettingsScreen: React.FC = () => {
         }}
         onClose={() => setRangeSheetVisible(false)}
       />
+
+      <SavedAnswersSheet visible={savedAnswersVisible} onClose={() => setSavedAnswersVisible(false)} />
 
       <DeleteAccountModal visible={deleteModalVisible} onClose={() => setDeleteModalVisible(false)} />
     </View>

@@ -19,6 +19,7 @@ import {
 import { getGoogleWebClientId } from '../config/auth';
 import { BACKEND_URL, getBackendUrl } from '../config/api';
 import { tokenStore } from './tokenStore';
+import { useMoneyCycleStore } from '../store/moneyCycleStore';
 
 // Lazy loader to eliminate require cycle: syncService -> apiClient -> authService -> syncService
 const triggerSync = () => {
@@ -52,6 +53,31 @@ const loadAccountData = async (profile: { id: string; role?: string | null }) =>
     console.warn('[Auth] Initial data load failed:', err);
   } finally {
     if (timer) clearTimeout(timer);
+  }
+};
+
+/**
+ * The sign-in response is a short profile without the user's settings (monthly income, salary
+ * plan, yearly costs). Fetch the full one before the app opens, so the phone starts from what is
+ * saved on the server instead of an empty plan it would then save over the real one.
+ */
+const withFullProfile = async <T extends { id: string }>(profile: T): Promise<T> => {
+  const token = tokenStore.getAccessToken();
+  if (!token) return profile;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), 10_000);
+  try {
+    const res = await fetch(`${BACKEND_URL}/auth/profile`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller?.signal,
+    });
+    if (!res.ok) return profile;
+    const full = await res.json();
+    return full && full.id === profile.id ? { ...profile, ...full } : profile;
+  } catch {
+    return profile;
+  } finally {
+    clearTimeout(timer);
   }
 };
 
@@ -239,7 +265,7 @@ export const authService = {
       saveSession(data, profile?.id);
       mmkvStorage.setBoolean('auth_remember_me', true); // Sign up auto-remembers
       await loadAccountData(profile);
-      useAuthStore.getState().setUser(profile);
+      useAuthStore.getState().setUser(await withFullProfile(profile));
 
       // Auto-accept terms locally and on backend since user agreed inline during signup
       this.acceptTerms().catch(() => {});
@@ -296,7 +322,7 @@ export const authService = {
     mmkvStorage.setBoolean('auth_remember_me', rememberMe);
     // Load the account's data while the login button still spins, then open the dashboard
     await loadAccountData(profile);
-    useAuthStore.getState().setUser(profile);
+    useAuthStore.getState().setUser(await withFullProfile(profile));
 
     if (data.accountRestored) {
       showGlobalAlert(
@@ -447,7 +473,7 @@ export const authService = {
       mmkvStorage.setObject(USER_PROFILE_KEY, profile);
       saveSession(data, profile?.id);
       await loadAccountData(profile);
-      useAuthStore.getState().setUser(profile);
+      useAuthStore.getState().setUser(await withFullProfile(profile));
 
       // A new Google account accepts the Terms on the Terms screen, which shows by itself while
       // profile.termsAccepted is false. Until then the server refuses the account's requests.
@@ -740,6 +766,8 @@ export const authService = {
       for (const k of financialKeys) {
         mmkvStorage.delete(k);
       }
+      // Salary plan, yearly costs and salary marks belong to this account (saved on its profile)
+      useMoneyCycleStore.getState().reset();
 
       // Wipe dynamic outbox items and sharded transaction/income partitions
       const allKeys = mmkvStorage.getAllKeys();

@@ -1,5 +1,5 @@
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
-import { parseSMS, detectBankFromSender } from './smsParser';
+import { parseSMS, detectBankFromSender, smsTemplateKey } from './smsParser';
 import { authService } from './authService';
 import { getBackendUrl } from '../config/api';
 import { useBankStore, useAuthStore, useTransactionStore, useIncomeStore, parseDebitCardSuffixes } from '../store';
@@ -14,6 +14,300 @@ const BACKEND_URL = getBackendUrl();
 const SMS_LAST_APP_OPEN_KEY = 'sms_last_app_open_timestamp';
 let isReconciling = false;
 let lastReconcileTime = 0;
+
+/** One SMS turned into a row, before anything is saved. */
+export interface SmsCandidate {
+  amount: number;
+  type: 'debit' | 'credit';
+  merchant: string;
+  category: string;
+  date: string;
+  time: string;
+  timestamp: number;
+  availableBalance?: number;
+  referenceId?: string;
+  smsId: string;
+  contentId: string;
+  counterpartyKey?: string;
+  /** What the SMS is about and how sure the parser is: the server holds unsure credits for review. */
+  kind?: string;
+  confidence?: number;
+  /** Hash of the SMS wording (no numbers): the user's saved answer for it applies. */
+  templateKey?: string;
+  /** Looks like a transaction already saved (same amount, payee and time). */
+  looksRecorded: boolean;
+}
+
+/** Inbox messages since `minDate` ({ address, body, date, ... }); empty when they can't be read. */
+export async function readInbox(Sms: any, minDate: number, maxCount: number): Promise<any[]> {
+  const filter = JSON.stringify({ box: 'inbox', minDate, maxCount });
+  return new Promise((resolve) => {
+    Sms.list(
+      filter,
+      (err: any) => {
+        console.warn('[SMS Catch-up] Error reading SMS inbox:', err);
+        resolve([]);
+      },
+      (_count: number, smsList: string) => {
+        try {
+          resolve(JSON.parse(smsList || '[]'));
+        } catch (e) {
+          console.warn('[SMS Catch-up] Error parsing SMS list JSON:', e);
+          resolve([]);
+        }
+      },
+    );
+  });
+}
+
+/**
+ * Reads the inbox and turns bank SMS into rows grouped by account ('unassigned' when the
+ * account isn't certain). Rows already saved with the same SMS identity are left out.
+ * Saves nothing; budget nudges fire only when `alerts` is on (the automatic path).
+ * Null when the inbox has nothing to read or there are no accounts.
+ */
+async function scanInbox(
+  now: number,
+  lookbackHours: number,
+  token: string,
+  targetBankId: string | undefined,
+  strictProfilesOnly: boolean,
+  opts: { alerts: boolean },
+): Promise<{ bankTxsMap: Map<string, SmsCandidate[]>; bankProfiles: any[] } | null> {
+  const Sms = NativeModules.Sms;
+  const minDate = now - lookbackHours * 60 * 60 * 1000;
+  // Dynamically scale maxCount based on lookback timeframe
+  // 10 minutes (~0.17h) -> 100 max
+  // 24 hours -> 500 max
+  // 30 days (720h) -> up to 2500 max
+  const maxCount = Math.min(2500, Math.max(100, Math.ceil(lookbackHours * 40)));
+
+  const rawMessages = await readInbox(Sms, minDate, maxCount);
+
+  if (!rawMessages || rawMessages.length === 0) {
+    if (targetBankId) {
+      const bank = useBankStore.getState().bankProfiles.find((b: any) => b.id === targetBankId);
+      if (bank) {
+        useBankStore.getState().updateBankProfileState({
+          ...bank,
+          lastSyncTimestamp: Date.now(),
+        });
+      }
+    }
+    return null;
+  }
+
+  // Fetch active bank profiles
+  let bankProfiles = useBankStore.getState().bankProfiles;
+  if (!bankProfiles || bankProfiles.length === 0) {
+    try {
+      const syncRes = await fetch(`${BACKEND_URL}/sync`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      if (syncRes.ok) {
+        const syncData = await syncRes.json();
+        bankProfiles = syncData.bankProfiles || [];
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!bankProfiles || bankProfiles.length === 0) {
+    return null;
+  }
+
+  // Group candidate transactions by matched bankProfileId
+  const bankTxsMap = new Map<string, any[]>();
+  const configuredSenderIds = bankProfiles.map((b: any) => b.smsSenderId || b.sms_sender_id);
+
+  for (const msg of rawMessages) {
+    const sender = msg.address || '';
+    const body = msg.body || '';
+    if (!body) continue;
+    // Second layer behind the native filter: only bank senders are ever parsed
+    if (!isBankSmsSender(sender, configuredSenderIds)) continue;
+
+    const parsed = parseSMS(sender, body);
+    if (!parsed) continue;
+
+    const parsedSuffix = (parsed.accountSuffix || '').replace(/\D/g, '').slice(-4);
+
+    // Strict Bank Confidence Matching:
+    // Priority 1: Match from Sender ID DLT code or parsed bankName
+    const senderBank = detectBankFromSender(sender) || (parsed.bankName !== 'Bank' ? parsed.bankName : null);
+
+    // Filter profiles that belong to this sender's bank
+    const candidateBanks = bankProfiles.filter((b: any) => {
+      const profileBankName = (b.bankName || '').toLowerCase();
+      const senderMatches = matchesSmsSender(sender, b.smsSenderId || b.sms_sender_id);
+      const bankNameMatches = senderBank && profileBankName.includes(senderBank.toLowerCase());
+      return senderMatches || bankNameMatches;
+    });
+
+    let matchedBank: any = null;
+
+    // Condition A: Suffix matches an account at the same bank
+    if (parsedSuffix && parsedSuffix !== 'XXXX') {
+      matchedBank = candidateBanks.find((b: any) => {
+        const dbSuffix = (b.accountNumberSuffix || b.account_number_suffix || '')
+          .replace(/\D/g, '')
+          .slice(-4);
+        return dbSuffix === parsedSuffix;
+      });
+      // A linked debit card routes its spends to the card's account
+      if (!matchedBank) {
+        matchedBank = candidateBanks.find((b: any) =>
+          parseDebitCardSuffixes(b.debitCardSuffixes ?? b.debit_card_suffixes).includes(parsedSuffix)
+        );
+      }
+      // If a suffix was present in the SMS but did not match any account at this bank,
+      // do NOT assign to any other bank. Leave matchedBank as null (Review Queue).
+    } else if (candidateBanks.length === 1) {
+      // Condition B: No suffix mentioned in SMS (e.g. UPI), but user has EXACTLY ONE account at this bank
+      matchedBank = candidateBanks[0];
+    }
+
+    // If not 100% confident, group under 'unassigned' (Review Queue)
+    if (strictProfilesOnly && !matchedBank) {
+      continue;
+    }
+
+    const targetGroupKey = matchedBank ? matchedBank.id : 'unassigned';
+
+    if (targetBankId && targetGroupKey !== targetBankId) {
+      continue;
+    }
+
+    if (matchedBank) {
+      // Verify SMS consent
+      const hasConsent = matchedBank.smsConsent !== false && (matchedBank as any).sms_consent !== false;
+      if (!hasConsent) continue;
+    }
+
+    const msgTimestamp = Number(msg.date) || now;
+    const d = new Date(msgTimestamp);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const dateStr = `${year}-${month}-${day}`;
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    const seconds = String(d.getSeconds()).padStart(2, '0');
+    const timeStr = `${hours}:${minutes}:${seconds}`;
+
+    if (!bankTxsMap.has(targetGroupKey)) {
+      bankTxsMap.set(targetGroupKey, []);
+    }
+
+    const predictedCategory = tagLearningService.predict(
+      parsed.merchant,
+      body,
+      parsed.type,
+      parsed.isSalary,
+      parsed.kind
+    );
+
+    const cleanBody = (body || '').replace(/\s+/g, ' ').trim();
+    let bodyHash = 0;
+    for (let i = 0; i < cleanBody.length; i++) {
+      bodyHash = ((bodyHash << 5) - bodyHash) + cleanBody.charCodeAt(i);
+      bodyHash |= 0;
+    }
+    // contentId depends only on the text, so a re-scan is recognised even after parser changes
+    const contentId = `sms_${Math.abs(bodyHash)}`;
+    const candidateSmsId = parsed.referenceId ? `ref_${parsed.referenceId}` : contentId;
+
+    // The backend is the authority on what is already recorded. Locally we only skip an SMS
+    // whose exact identity is already in the store; anything that merely looks similar is sent,
+    // so a genuine second payment still reaches the server's duplicate review.
+    const existingTransactions = useTransactionStore.getState().transactions || [];
+    const localLedger: any[] =
+      parsed.type === 'credit' ? useIncomeStore.getState().incomeRecords || [] : existingTransactions;
+    const sameRow = localLedger.find((row: any) => {
+      const rowSmsId = row.smsId ?? row.sms_id;
+      const rowContentId = row.contentId ?? row.content_id;
+      if (parsed.referenceId && (rowSmsId === `ref_${parsed.referenceId}` || row.referenceId === parsed.referenceId)) {
+        return true;
+      }
+      const textMatches =
+        (!!rowSmsId && (rowSmsId === candidateSmsId || rowSmsId === contentId)) ||
+        (!!rowContentId && rowContentId === contentId);
+      // Same text at a different sent second is a second payment: leave that call to the server
+      return textMatches && Math.abs(Number(row.timestamp || 0) - msgTimestamp) < 1000;
+    });
+    // Already recorded: skip, unless the stored row predates counterparty keys and this SMS
+    // has one. Sent once more, the server recognises it as the same SMS and only adds the key.
+    if (sameRow && !(parsed.counterpartyKey && !sameRow.counterpartyKey)) continue;
+
+    // Looks-alike check, used only to avoid repeating a budget nudge for a spend already shown
+    const normIncoming = (parsed.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    // Credits live in the income store, debits in transactions
+    const lookAlikeLedger: any[] =
+      parsed.type === 'credit' ? useIncomeStore.getState().incomeRecords || [] : existingTransactions;
+    const isTxExisting = lookAlikeLedger.some((tx: any) => {
+      if (parsed.referenceId && tx.smsId && tx.smsId.startsWith('ref_') && tx.smsId !== `ref_${parsed.referenceId}`) {
+        return false;
+      }
+
+      const txTime = Number(tx.timestamp || 0);
+      const sameAmount = Math.abs(Number(tx.amount || 0) - parsed.amount) < 0.01;
+      const sameType = tx.type === parsed.type;
+      const isDateClose = Math.abs(txTime - msgTimestamp) < 86400000 || tx.date === dateStr;
+      if (!sameAmount || !sameType || !isDateClose) return false;
+
+      const normTx = (tx.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (normTx && normIncoming && normTx !== normIncoming) return false;
+
+      // Deduplicate if within 10 minutes of matching transaction
+      return Math.abs(txTime - msgTimestamp) < 600000;
+    });
+
+    bankTxsMap.get(targetGroupKey)!.push({
+      amount: parsed.amount,
+      type: parsed.type,
+      merchant: parsed.merchant,
+      category: predictedCategory,
+      date: dateStr,
+      time: timeStr,
+      timestamp: msgTimestamp,
+      availableBalance: parsed.availableBalance,
+      referenceId: parsed.referenceId,
+      smsId: candidateSmsId,
+      contentId,
+      ...(parsed.counterpartyKey ? { counterpartyKey: parsed.counterpartyKey } : {}),
+      kind: parsed.kind,
+      confidence: parsed.confidence,
+      templateKey: smsTemplateKey(sender, body),
+      // Same amount, payee and time as a saved row: the review page starts it unticked
+      looksRecorded: isTxExisting,
+    });
+
+    if (!isTxExisting && opts.alerts) {
+      try {
+        checkAndDispatchBudgetAlert(
+          {
+            amount: parsed.amount,
+            type: parsed.type,
+            merchant: parsed.merchant,
+            category: predictedCategory,
+            isSalary: parsed.isSalary,
+            timestamp: msgTimestamp,
+            date: dateStr,
+          },
+          existingTransactions
+        );
+      } catch (alertErr) {
+        console.warn('[Budget Nudge] Error checking budget alert:', alertErr);
+      }
+    }
+  }
+
+  return { bankTxsMap: bankTxsMap as Map<string, SmsCandidate[]>, bankProfiles };
+}
 
 export const smsCatchupService = {
   /**
@@ -59,6 +353,27 @@ export const smsCatchupService = {
     const bufferedHours = elapsedHours + 0.25;
 
     return Math.min(720, Math.max(0.25, bufferedHours));
+  },
+
+  /**
+   * Bank SMS from the last `lookbackHours` for one account that aren't saved yet, for the
+   * review page. Saves nothing: the user ticks what to add. Null when SMS can't be read.
+   * Newest first; rows that look like saved ones carry looksRecorded (they start unticked).
+   */
+  async findMissed(bankProfileId: string, lookbackHours = 48): Promise<SmsCandidate[] | null> {
+    if (Platform.OS !== 'android') return null;
+    const token = authService.getAccessToken();
+    if (!token) return null;
+    try {
+      const ok = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_SMS);
+      if (!ok) return null;
+    } catch {
+      return null;
+    }
+    if (typeof NativeModules.Sms?.list !== 'function') return null;
+    const scan = await scanInbox(Date.now(), lookbackHours, token, bankProfileId, false, { alerts: false });
+    const rows = scan?.bankTxsMap.get(bankProfileId) ?? [];
+    return [...rows].sort((x, y) => y.timestamp - x.timestamp);
   },
 
   /**
@@ -118,250 +433,9 @@ export const smsCatchupService = {
     lastReconcileTime = now;
 
     try {
-      const minDate = now - lookbackHours * 60 * 60 * 1000;
-      // Dynamically scale maxCount based on lookback timeframe
-      // 10 minutes (~0.17h) -> 100 max
-      // 24 hours -> 500 max
-      // 30 days (720h) -> up to 2500 max
-      const maxCount = Math.min(2500, Math.max(100, Math.ceil(lookbackHours * 40)));
-
-      const filter = JSON.stringify({
-        box: 'inbox',
-        minDate,
-        maxCount,
-      });
-
-      const rawMessages: any[] = await new Promise((resolve) => {
-        Sms.list(
-          filter,
-          (err: any) => {
-            console.warn('[SMS Catch-up] Error reading SMS inbox:', err);
-            resolve([]);
-          },
-          (count: number, smsList: string) => {
-            try {
-              const parsed = JSON.parse(smsList || '[]');
-              resolve(parsed);
-            } catch (e) {
-              console.warn('[SMS Catch-up] Error parsing SMS list JSON:', e);
-              resolve([]);
-            }
-          }
-        );
-      });
-
-      if (!rawMessages || rawMessages.length === 0) {
-        if (targetBankId) {
-          const bank = useBankStore.getState().bankProfiles.find((b: any) => b.id === targetBankId);
-          if (bank) {
-            useBankStore.getState().updateBankProfileState({
-              ...bank,
-              lastSyncTimestamp: Date.now(),
-            });
-          }
-        }
-        return { syncedCount: 0, matchedCandidateCount: 0 };
-      }
-
-      // Fetch active bank profiles
-      let bankProfiles = useBankStore.getState().bankProfiles;
-      if (!bankProfiles || bankProfiles.length === 0) {
-        try {
-          const syncRes = await fetch(`${BACKEND_URL}/sync`, {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-          });
-          if (syncRes.ok) {
-            const syncData = await syncRes.json();
-            bankProfiles = syncData.bankProfiles || [];
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (!bankProfiles || bankProfiles.length === 0) {
-        return { syncedCount: 0, matchedCandidateCount: 0 };
-      }
-
-      // Group candidate transactions by matched bankProfileId
-      const bankTxsMap = new Map<string, any[]>();
-      const configuredSenderIds = bankProfiles.map((b: any) => b.smsSenderId || b.sms_sender_id);
-
-      for (const msg of rawMessages) {
-        const sender = msg.address || '';
-        const body = msg.body || '';
-        if (!body) continue;
-        // Second layer behind the native filter: only bank senders are ever parsed
-        if (!isBankSmsSender(sender, configuredSenderIds)) continue;
-
-        const parsed = parseSMS(sender, body);
-        if (!parsed) continue;
-
-        const parsedSuffix = (parsed.accountSuffix || '').replace(/\D/g, '').slice(-4);
-
-        // Strict Bank Confidence Matching:
-        // Priority 1: Match from Sender ID DLT code or parsed bankName
-        const senderBank = detectBankFromSender(sender) || (parsed.bankName !== 'Bank' ? parsed.bankName : null);
-
-        // Filter profiles that belong to this sender's bank
-        const candidateBanks = bankProfiles.filter((b: any) => {
-          const profileBankName = (b.bankName || '').toLowerCase();
-          const senderMatches = matchesSmsSender(sender, b.smsSenderId || b.sms_sender_id);
-          const bankNameMatches = senderBank && profileBankName.includes(senderBank.toLowerCase());
-          return senderMatches || bankNameMatches;
-        });
-
-        let matchedBank: any = null;
-
-        // Condition A: Suffix matches an account at the same bank
-        if (parsedSuffix && parsedSuffix !== 'XXXX') {
-          matchedBank = candidateBanks.find((b: any) => {
-            const dbSuffix = (b.accountNumberSuffix || b.account_number_suffix || '')
-              .replace(/\D/g, '')
-              .slice(-4);
-            return dbSuffix === parsedSuffix;
-          });
-          // A linked debit card routes its spends to the card's account
-          if (!matchedBank) {
-            matchedBank = candidateBanks.find((b: any) =>
-              parseDebitCardSuffixes(b.debitCardSuffixes ?? b.debit_card_suffixes).includes(parsedSuffix)
-            );
-          }
-          // If a suffix was present in the SMS but did not match any account at this bank,
-          // do NOT assign to any other bank. Leave matchedBank as null (Review Queue).
-        } else if (candidateBanks.length === 1) {
-          // Condition B: No suffix mentioned in SMS (e.g. UPI), but user has EXACTLY ONE account at this bank
-          matchedBank = candidateBanks[0];
-        }
-
-        // If not 100% confident, group under 'unassigned' (Review Queue)
-        if (strictProfilesOnly && !matchedBank) {
-          continue;
-        }
-
-        const targetGroupKey = matchedBank ? matchedBank.id : 'unassigned';
-
-        if (targetBankId && targetGroupKey !== targetBankId) {
-          continue;
-        }
-
-        if (matchedBank) {
-          // Verify SMS consent
-          const hasConsent = matchedBank.smsConsent !== false && (matchedBank as any).sms_consent !== false;
-          if (!hasConsent) continue;
-        }
-
-        const msgTimestamp = Number(msg.date) || now;
-        const d = new Date(msgTimestamp);
-        const year = d.getFullYear();
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        const dateStr = `${year}-${month}-${day}`;
-        const hours = String(d.getHours()).padStart(2, '0');
-        const minutes = String(d.getMinutes()).padStart(2, '0');
-        const seconds = String(d.getSeconds()).padStart(2, '0');
-        const timeStr = `${hours}:${minutes}:${seconds}`;
-
-        if (!bankTxsMap.has(targetGroupKey)) {
-          bankTxsMap.set(targetGroupKey, []);
-        }
-
-        const predictedCategory = tagLearningService.predict(
-          parsed.merchant,
-          body,
-          parsed.type,
-          parsed.isSalary
-        );
-
-        const cleanBody = (body || '').replace(/\s+/g, ' ').trim();
-        let bodyHash = 0;
-        for (let i = 0; i < cleanBody.length; i++) {
-          bodyHash = ((bodyHash << 5) - bodyHash) + cleanBody.charCodeAt(i);
-          bodyHash |= 0;
-        }
-        // contentId depends only on the text, so a re-scan is recognised even after parser changes
-        const contentId = `sms_${Math.abs(bodyHash)}`;
-        const candidateSmsId = parsed.referenceId ? `ref_${parsed.referenceId}` : contentId;
-
-        // The backend is the authority on what is already recorded. Locally we only skip an SMS
-        // whose exact identity is already in the store; anything that merely looks similar is sent,
-        // so a genuine second payment still reaches the server's duplicate review.
-        const existingTransactions = useTransactionStore.getState().transactions || [];
-        const localLedger: any[] =
-          parsed.type === 'credit' ? useIncomeStore.getState().incomeRecords || [] : existingTransactions;
-        const sameRow = localLedger.find((row: any) => {
-          const rowSmsId = row.smsId ?? row.sms_id;
-          const rowContentId = row.contentId ?? row.content_id;
-          if (parsed.referenceId && (rowSmsId === `ref_${parsed.referenceId}` || row.referenceId === parsed.referenceId)) {
-            return true;
-          }
-          const textMatches =
-            (!!rowSmsId && (rowSmsId === candidateSmsId || rowSmsId === contentId)) ||
-            (!!rowContentId && rowContentId === contentId);
-          // Same text at a different sent second is a second payment: leave that call to the server
-          return textMatches && Math.abs(Number(row.timestamp || 0) - msgTimestamp) < 1000;
-        });
-        // Already recorded: skip, unless the stored row predates counterparty keys and this SMS
-        // has one. Sent once more, the server recognises it as the same SMS and only adds the key.
-        if (sameRow && !(parsed.counterpartyKey && !sameRow.counterpartyKey)) continue;
-
-        // Looks-alike check, used only to avoid repeating a budget nudge for a spend already shown
-        const normIncoming = (parsed.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isTxExisting = existingTransactions.some((tx: any) => {
-          if (parsed.referenceId && tx.smsId && tx.smsId.startsWith('ref_') && tx.smsId !== `ref_${parsed.referenceId}`) {
-            return false;
-          }
-
-          const txTime = Number(tx.timestamp || 0);
-          const sameAmount = Math.abs(Number(tx.amount || 0) - parsed.amount) < 0.01;
-          const sameType = tx.type === parsed.type;
-          const isDateClose = Math.abs(txTime - msgTimestamp) < 86400000 || tx.date === dateStr;
-          if (!sameAmount || !sameType || !isDateClose) return false;
-
-          const normTx = (tx.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (normTx && normIncoming && normTx !== normIncoming) return false;
-
-          // Deduplicate if within 10 minutes of matching transaction
-          return Math.abs(txTime - msgTimestamp) < 600000;
-        });
-
-        bankTxsMap.get(targetGroupKey)!.push({
-          amount: parsed.amount,
-          type: parsed.type,
-          merchant: parsed.merchant,
-          category: predictedCategory,
-          date: dateStr,
-          time: timeStr,
-          timestamp: msgTimestamp,
-          availableBalance: parsed.availableBalance,
-          referenceId: parsed.referenceId,
-          smsId: candidateSmsId,
-          contentId,
-          ...(parsed.counterpartyKey ? { counterpartyKey: parsed.counterpartyKey } : {}),
-        });
-
-        if (!isTxExisting) {
-          try {
-            checkAndDispatchBudgetAlert(
-              {
-                amount: parsed.amount,
-                type: parsed.type,
-                merchant: parsed.merchant,
-                category: predictedCategory,
-                isSalary: parsed.isSalary,
-                timestamp: msgTimestamp,
-                date: dateStr,
-              },
-              existingTransactions
-            );
-          } catch (alertErr) {
-            console.warn('[Budget Nudge] Error checking budget alert:', alertErr);
-          }
-        }
-      }
+      const scan = await scanInbox(now, lookbackHours, token, targetBankId, strictProfilesOnly, { alerts: true });
+      if (!scan) return { syncedCount: 0, matchedCandidateCount: 0 };
+      const { bankTxsMap, bankProfiles } = scan;
 
       let totalIngested = 0;
       let totalCandidates = 0;
@@ -386,7 +460,7 @@ export const smsCatchupService = {
         }
         const bodyPayload: any = {
           bankProfileId: isUnassigned ? null : bankProfileId,
-          transactions: txList,
+          transactions: txList.map(({ looksRecorded, ...t }) => t),
         };
         // Unassigned review queue transactions MUST NEVER update any bank balance
         if (!isUnassigned && latestAvailableBalance !== undefined) {
@@ -408,9 +482,11 @@ export const smsCatchupService = {
           if (res.status === 404) {
             res = await post('/sync/ocr-sync');
           }
-          // A server older than counterparty keys rejects the unknown field: send again without it
-          if (res.status === 400 && txList.some((t: any) => t.counterpartyKey)) {
-            bodyPayload.transactions = txList.map(({ counterpartyKey, ...t }: any) => t);
+          // A server older than these fields rejects them: send again without them
+          if (res.status === 400) {
+            bodyPayload.transactions = txList.map(
+              ({ counterpartyKey, looksRecorded, kind, confidence, templateKey, ...t }: any) => t,
+            );
             res = await post('/sync/sms-catchup');
             if (res.status === 404) res = await post('/sync/ocr-sync');
           }

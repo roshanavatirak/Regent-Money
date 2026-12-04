@@ -66,3 +66,13 @@ test('same-amount debit and credit both count; nothing is guessed as a transfer'
   assert.strictEqual(res.out, 500);
   assert.strictEqual(res.in, 500);
 });
+
+test('a credit waiting for review is left out of Money in until answered', () => {
+  const monthStart = 1_000_000;
+  const incomes = [
+    { id: 'r', type: 'credit', amount: 270.4, category: 'money_received', status: 'needs_review', bankProfileId: 'b', timestamp: monthStart + 5 },
+    { id: 'c', type: 'credit', amount: 500, category: 'money_received', status: 'cleared', bankProfileId: 'b', timestamp: monthStart + 6 },
+  ];
+  assert.strictEqual(isExcludedFromBudget(incomes[0]), true);
+  assert.strictEqual(monthSummary([], incomes, monthStart, new Set(), false, getColor).in, 500);
+});

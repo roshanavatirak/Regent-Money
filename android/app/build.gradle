@@ -88,8 +88,8 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace 'com.regentmoney'
-    def appVersionCode = Integer.parseInt(findProperty('versionCode') ?: '152')
-    def appVersionName = findProperty('versionName') ?: '1.0.67'
+    def appVersionCode = Integer.parseInt(findProperty('versionCode') ?: '153')
+    def appVersionName = findProperty('versionName') ?: '1.0.68'
 
     defaultConfig {
         applicationId 'com.regentmoney'

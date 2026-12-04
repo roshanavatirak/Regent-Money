@@ -1,6 +1,35 @@
+/**
+ * What the SMS is about, decided before any tag. Kinds other than account_debit/account_credit
+ * name money that is moved rather than earned or spent (see KIND_TAGS in merchantTagRules.ts).
+ */
+export type SmsKind =
+  | 'account_debit'
+  | 'account_credit'
+  | 'card_spend'
+  | 'card_refund'
+  | 'card_bill_payment'
+  | 'self_transfer'
+  | 'cash_withdrawal'
+  | 'cash_deposit'
+  | 'refund'
+  | 'investment_return'
+  | 'loan_disbursal'
+  | 'emi_debit'
+  | 'bank_charge'
+  | 'salary';
+
+export const SMS_KINDS: SmsKind[] = [
+  'account_debit', 'account_credit', 'card_spend', 'card_refund', 'card_bill_payment', 'self_transfer',
+  'cash_withdrawal', 'cash_deposit', 'refund', 'investment_return', 'loan_disbursal', 'emi_debit',
+  'bank_charge', 'salary',
+];
+
 export interface ParsedTransaction {
   amount: number;
   type: 'debit' | 'credit';
+  kind: SmsKind;
+  /** 0.05–0.99: how sure the parser is that this is a real movement on the user's account. */
+  confidence: number;
   merchant: string;
   accountSuffix: string;
   bankName: string;
@@ -57,6 +86,137 @@ export function isOtpMessage(body: string): boolean {
   if (OTP_COMPLETED_TX.test(lower)) return false;
   const text = lower.replace(OTP_DISCLAIMER, ' ');
   return OTP_PHRASE.test(text) || OTP_CODE_AFTER.test(text) || OTP_CODE_BEFORE.test(text);
+}
+
+// Notices that are not money moving in or out of the user's bank account, kept identical in
+// SmsParser.kt and backend/src/sync/sms-parser.util.ts. See docs/plans/sms-parser-hardening.md.
+// A card issuer or lender confirming a repayment: the bank debit that paid it is the real
+// movement, and the "received"/"credited" wording here must never become income.
+const LIABILITY = /\b(?:credit\s*card|card\s*(?:account|a\/c)|loan|emi|outstanding|pay\s*later|bnpl|limit)\b/;
+const REPAYMENT_RECEIVED = /\b(?:re)?payment\s+(?:of\s+)?(?:(?:rs\.?|inr|₹)\s*)?[\d,]*(?:\.\d+)?\s*(?:has\s+been\s+|is\s+|was\s+)?received\b/;
+const RECEIVED_YOUR_PAYMENT = /\b(?:received|receipt\s+of)\s+(?:your\s+|the\s+)?(?:emi\s+|loan\s+|card\s+|bill\s+)?(?:re)?payment\b/;
+const PAYMENT_CREDITED_TO_CARD = /\b(?:re)?payment\b.*\bcredited\s+(?:to|in|into)\s+(?:your\s+)?(?:[a-z]+\s+){0,3}?(?:credit\s*)?card\b/;
+const THANKS_FOR_PAYMENT = /\bthank\s*(?:you|s)\s+for\s+(?:your\s+|the\s+)?(?:re)?payment\b/;
+const BANK_ACCOUNT_CREDIT = /\b(?:credited\s+(?:to|in|into)\s+(?:your\s+)?(?:bank\s+|savings\s+)?(?:a\/c|acct|account|ac)\b|(?:in|to|into)\s+your\s+(?:bank\s+|savings\s+)?(?:a\/c|acct|account)\b)/;
+// Collect requests ask for money; nothing has moved yet
+const COLLECT_REQUEST = /\b(?:collect\s+request|(?:has\s+)?requested\s+(?:money|a\s+payment|payment|rs|inr)|money\s+request|payment\s+request)/;
+// Due reminders and statements carry an amount but are not a transaction
+const DUE_NOTICE = /\b(?:is\s+due|due\s+(?:on|by|date)|min(?:imum)?\s*(?:amount\s*)?due|total\s*(?:amount\s*)?due|amount\s+due|overdue|statement\s+(?:for|of|is|has)|bill\s+(?:is\s+|has\s+been\s+)?generated|payment\s+reminder)/;
+const COMPLETED_MOVE = /\b(?:debited|credited|deducted|spent|withdrawn|deposited|charged|transferred|used\s+(?:at|for|on)|done\s+(?:at|on|for)|purchase|txn\s+(?:of|at)|transaction\s+(?:of|at))\b/;
+const CHEQUE_RETURNED = /\b(?:cheque|chq)\b.*\b(?:returned|dishono(?:u)?red|unpaid)\b/;
+// The user's own account, named as where the money landed or left: "credited to A/c XX5039"
+const CREDITED_TO_ACCOUNT = /\bcredited\s+(?:to|in|into)\s+(?:your\s+)?(?:a\/c|acct|account|ac)\.?\s*(?:no\.?\s*)?[x*.]*(\d{3,18})\b/i;
+const DEBITED_FROM_ACCOUNT = /\bdebited\s+from\s+(?:your\s+)?(?:a\/c|acct|account|ac)\.?\s*(?:no\.?\s*)?[x*.]*(\d{3,18})\b/i;
+
+const DEBITED_WORD = /\bdebited\b/;
+const RECEIVED_OR_CREDITED = /\b(?:received|credited)\b/;
+const CASHBACK_WORD = /\b(?:cashback|reward|rewards)\b/;
+// A cheque-return or similar charge: "Charges Rs 236 debited"
+const CHARGE_AMOUNT = /\b(?:charges?|penalty|fee)\s*(?:of\s*)?(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i;
+
+export type SenderType = 'lender' | 'card_issuer' | 'other';
+// Lenders, BNPL and card-only issuers. Their messages are about what the user owes, so a
+// "received"/"credited" from them is a repayment, never money into a bank account.
+const LENDER_SENDER = /(?:LAZYP|LZYPAY|SIMPL|BAJAJ|BAJFIN|KREDIT|KRDTBE|MONEYV|MNYVW|HOMECR|TATACAP|HDBFS|KISSHT|ZESTMN|CASHE|DMIFIN)/;
+const CARD_ISSUER_SENDER = /(?:SBICRD|SBICARD|ONECRD|ONECARD|UNICRD|UNICARD|AMEX)/;
+
+/** Who sent the SMS, from its DLT header ("VM-BAJAJF" → lender). */
+export function senderType(sender: string): SenderType {
+  const core = (sender || '').toUpperCase().replace(/^[A-Z]{2}-/, '').replace(/[^A-Z0-9]/g, '');
+  if (LENDER_SENDER.test(core)) return 'lender';
+  if (CARD_ISSUER_SENDER.test(core)) return 'card_issuer';
+  return 'other';
+}
+
+/**
+ * Why a money-looking SMS is not a transaction on the user's account, or null when it may be one.
+ * `lower` is the collapsed, lower-cased message.
+ */
+export function nonTransactionReason(lower: string, fromSender: SenderType = 'other'): string | null {
+  const owedTo = fromSender !== 'other';
+  if (
+    (LIABILITY.test(lower) || owedTo) &&
+    !REVERSAL.test(lower) &&
+    !CASHBACK_WORD.test(lower) &&
+    !DEBITED_WORD.test(lower) &&
+    !BANK_ACCOUNT_CREDIT.test(lower) &&
+    (REPAYMENT_RECEIVED.test(lower) ||
+      RECEIVED_YOUR_PAYMENT.test(lower) ||
+      PAYMENT_CREDITED_TO_CARD.test(lower) ||
+      THANKS_FOR_PAYMENT.test(lower) ||
+      (owedTo && RECEIVED_OR_CREDITED.test(lower)))
+  ) {
+    return 'repayment_ack';
+  }
+  if (COLLECT_REQUEST.test(lower) && !/\b(?:debited|credited|deducted)\b/.test(lower)) return 'collect_request';
+  if (DUE_NOTICE.test(lower) && !COMPLETED_MOVE.test(lower)) return 'due_notice';
+  if (CHEQUE_RETURNED.test(lower)) return 'cheque_returned';
+  return null;
+}
+
+// Kind rules, kept identical in SmsParser.kt and backend/src/sync/sms-parser.util.ts
+const KIND_CASH_WITHDRAWAL = /\b(?:atm\s*(?:wdl|withdrawal|txn|cash)|cash\s*(?:wdl|withdrawal|withdrawn)|withdrawn\b[^.]{0,40}\batm|at\s+atm)\b/;
+const KIND_CARD_BILL = /\btowards\s+(?:[a-z0-9]+\s+){0,4}credit\s*card\b|\bcredit\s*card\s+(?:(?:ending|no\.?)\s+)?(?:[x*]*\d+\s+)?(?:bill\s+)?payment\b/;
+const KIND_SELF = /\(\s*self\s*\)|\bself\s*(?:transfer|trf|tfr)\b|\b(?:to|from)\s+own\s+(?:a\/c|acct|account|acc)\b|\btransfer(?:red)?\s+(?:to|from)\s+self\b/;
+const KIND_EMI = /\b(?:emi\s+(?:for|of|towards|debited|deducted|paid|amount)|towards\s+(?:your\s+)?(?:loan|emi)|nach|ach\s*(?:dr|debit)|ecs|loan\s+(?:a\/c|account|repayment|emi)|instal+ment)\b/;
+const KIND_BANK_CHARGE = /\b(?:sms|annual|maintenance|min(?:imum)?\s*bal(?:ance)?|non[-\s]?maintenance|amc|cheque\s*return|ecs\s*return|nach\s*return|penal)\s*(?:alert\s*)?(?:charges?|fee|penalty)\b/;
+const KIND_CASH_DEPOSIT = /\b(?:cash\s*dep(?:osit(?:ed)?)?|deposited\s+(?:in|by|as)\s+cash|by\s+cash)\b/;
+const KIND_INVESTMENT_RETURN = /\b(?:fd|rd|fixed\s+deposit|recurring\s+deposit|term\s+deposit)\b[^.]{0,40}\b(?:matur\w*|closed|closure)|\bmaturity\s+proceeds\b|\bredemption\b|\bredeemed\b/;
+const KIND_LOAN_DISBURSAL = /\bloan\b[^.]{0,40}\b(?:disburs\w*|credited)\b|\bdisburs(?:ed|al|ement)\b/;
+
+/** What the message is about. `lower` is the collapsed, lower-cased message. */
+function classifyKind(
+  lower: string,
+  type: 'debit' | 'credit',
+  onCreditCard: boolean,
+  isSalary: boolean,
+  isCharge: boolean,
+): SmsKind {
+  if (type === 'debit') {
+    if (isCharge) return 'bank_charge';
+    if (KIND_CASH_WITHDRAWAL.test(lower)) return 'cash_withdrawal';
+    if (KIND_CARD_BILL.test(lower)) return 'card_bill_payment';
+    if (onCreditCard) return 'card_spend';
+    if (KIND_SELF.test(lower)) return 'self_transfer';
+    if (KIND_EMI.test(lower)) return 'emi_debit';
+    if (KIND_BANK_CHARGE.test(lower)) return 'bank_charge';
+    return 'account_debit';
+  }
+  if (REVERSAL.test(lower)) return onCreditCard ? 'card_refund' : 'refund';
+  if (KIND_SELF.test(lower)) return 'self_transfer';
+  if (KIND_CASH_DEPOSIT.test(lower)) return 'cash_deposit';
+  if (KIND_INVESTMENT_RETURN.test(lower)) return 'investment_return';
+  if (KIND_LOAN_DISBURSAL.test(lower)) return 'loan_disbursal';
+  if (isSalary) return 'salary';
+  if (onCreditCard) return 'card_refund';
+  return 'account_credit';
+}
+
+/**
+ * How sure the parser is, in whole points so every engine gets the same number. A specific kind
+ * starts higher than a plain debit/credit; each missing piece of evidence lowers it.
+ */
+function scoreConfidence(f: {
+  kind: SmsKind;
+  type: 'debit' | 'credit';
+  strongVerb: boolean;
+  mixedVerbs: boolean;
+  accountSuffix: string;
+  merchantFallback: boolean;
+  senderKnown: boolean;
+  hasReference: boolean;
+  fromSender: SenderType;
+}): number {
+  let points = f.kind === 'account_debit' || f.kind === 'account_credit' ? 80 : 90;
+  if (!f.strongVerb) points -= 10;
+  if (f.mixedVerbs) points -= 5;
+  if (f.accountSuffix === 'XXXX') points -= 15;
+  if (f.merchantFallback) points -= 10;
+  if (!f.senderKnown) points -= 15;
+  if (f.hasReference) points += 5;
+  // Money "in" from a lender or card issuer is rarely money in a bank account
+  if (f.type === 'credit' && f.fromSender !== 'other' && f.kind === 'account_credit') points -= 30;
+  return Math.min(99, Math.max(5, points)) / 100;
 }
 
 const STRONG_CREDIT = /\b(?:credited|received|deposited|refunded)\b/;
@@ -129,6 +289,16 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
   if (/\b(?:pre-approved\s*loan|apply\s*now|claim\s*your\s*reward|congratulations!?\s*you\s*are\s*eligible)\b/i.test(lower)) {
     return null;
   }
+  // Repayment thank-yous, collect requests, due reminders, statements, returned cheques.
+  // A returned cheque is still a real debit when the bank charged for it: only the charge counts.
+  const fromSender = senderType(sender);
+  const ignoreReason = nonTransactionReason(lower, fromSender);
+  const chargeMatch = ignoreReason === 'cheque_returned' ? clean.match(CHARGE_AMOUNT) : null;
+  const charge = chargeMatch ? parseFloat(chargeMatch[1].replace(/,/g, '')) : NaN;
+  const isCharge = charge > 0;
+  if (ignoreReason && !isCharge) {
+    return null;
+  }
 
   // 3. Detect Transaction Type (Debit vs Credit)
   // Mask 'credit card' / 'debit card' so "credit card" does not falsely trigger credit type
@@ -139,7 +309,11 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
   // "Acct XX6090 debited for Rs 89; NETFLIX credited" is a debit. Refunds/reversals are credits.
   const creditAt = firstIndex(STRONG_CREDIT, textWithoutCard);
   const debitAt = firstIndex(STRONG_DEBIT, textWithoutCard);
-  if (creditAt !== -1 && REVERSAL.test(textWithoutCard)) {
+  const strongVerb = isCharge || creditAt !== -1 || debitAt !== -1;
+  const mixedVerbs = creditAt !== -1 && debitAt !== -1;
+  if (isCharge) {
+    type = 'debit';
+  } else if (creditAt !== -1 && REVERSAL.test(textWithoutCard)) {
     type = 'credit';
   } else if (creditAt !== -1 && debitAt !== -1) {
     type = debitAt < creditAt ? 'debit' : 'credit';
@@ -177,9 +351,10 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
     }
   }
 
-  // 4. Extract Amount (Mask available/ledger balance to prevent picking up balance amount)
+  // 4. Extract Amount. Balances, limits and amounts due are masked first: each figure has a role,
+  // and only the transaction amount may be picked ("Total due Rs 8,000" is never the spend).
   const maskedForBalance = clean.replace(
-    /(?:avl\s*bal|available\s*balance|avail\s*bal|bal|balance|clear\s*bal|total\s*bal|closing\s*bal|ledger\s*bal|limit)(?:\s*(?:in|of|for)\s+(?:your\s+)?(?:a\/c|acct|account|ac)\.?\s*(?:no\.?\s*)?[xX*.]*\d+\s*(?:is)?)?[:\s]*(?:rs\.?|inr|₹)?\s*[\d,]+(?:\.\d{1,2})?/gi,
+    /(?:avl\s*bal|available\s*balance|avail\s*bal|bal|balance|clear\s*bal|total\s*bal|closing\s*bal|ledger\s*bal|limit|min(?:imum)?\s*(?:amount\s*)?due|total\s*(?:amount\s*)?due|amount\s*due|outstanding)(?:\s*(?:in|of|for)\s+(?:your\s+)?(?:a\/c|acct|account|ac)\.?\s*(?:no\.?\s*)?[xX*.]*\d+\s*(?:is)?)?[:\s]*(?:rs\.?|inr|₹)?\s*[\d,]+(?:\.\d{1,2})?/gi,
     '[BALANCE_MASK]',
   );
 
@@ -197,7 +372,8 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
     /([\d,]+(?:\.\d{1,2})?)\s*(?:rs\.?|inr|₹)/i,
   ];
 
-  for (const rx of amountRegexes) {
+  if (isCharge) amount = charge;
+  for (const rx of isCharge ? [] : amountRegexes) {
     const match = maskedForBalance.match(rx);
     if (match && match[1]) {
       const parsedVal = parseFloat(match[1].replace(/,/g, ''));
@@ -216,7 +392,11 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
   // 5. Extract Account Number / Suffix
   // Matches: "A/C X4020", "Debit Card X6090", "A/C **9876", "Card ending with 4567", "A/c ...4020", "AC 5039"
   // Money paid into a credit card belongs to the card, not the account it came from
-  const accountSuffix = extractAccountSuffix(clean, type === 'credit' && CREDIT_CARD_HINT.test(clean));
+  // An account named as where the money landed or left is the user's own ("Your FD A/c XX9911
+  // matured. Rs 1,05,230 credited to A/c XX5039" belongs to XX5039)
+  const preferCard = type === 'credit' && CREDIT_CARD_HINT.test(clean);
+  const ownAccount = preferCard ? null : clean.match(type === 'credit' ? CREDITED_TO_ACCOUNT : DEBITED_FROM_ACCOUNT);
+  const accountSuffix = ownAccount ? ownAccount[1].slice(-4) : extractAccountSuffix(clean, preferCard);
 
   // 6. Extract Merchant / Beneficiary / Counterparty
   let merchant = '';
@@ -303,7 +483,9 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
     const toAccount = clean.match(TO_ACCOUNT);
     if (toAccount) merchant = `Transfer XX${toAccount[1].slice(-4)}`;
   }
-  if (!merchant || merchant.length < 2) {
+  if (isCharge) merchant = 'Cheque return charges';
+  const merchantFallback = !merchant || merchant.length < 2;
+  if (merchantFallback) {
     merchant = type === 'debit' ? 'Spends' : 'Credits';
   }
 
@@ -367,9 +549,25 @@ export const parseSMS = (sender: string, body: string): ParsedTransaction | null
       lower.includes('stipend') ||
       merchant.toLowerCase().includes('payroll'));
 
+  // 9. What the message is about, and how sure we are
+  const kind = classifyKind(lower, type, CREDIT_CARD_HINT.test(clean), isSalary, isCharge);
+  const confidence = scoreConfidence({
+    kind,
+    type,
+    strongVerb,
+    mixedVerbs,
+    accountSuffix,
+    merchantFallback,
+    senderKnown: detectBankFromSender(sender) !== null,
+    hasReference: !!referenceId,
+    fromSender,
+  });
+
   return {
     amount,
     type,
+    kind,
+    confidence,
     merchant,
     accountSuffix,
     bankName,
@@ -423,6 +621,31 @@ const BRAND_NAMES: [RegExp, string][] = [
   [/\bflipkart/, 'Flipkart'],
   [/\bstarbucks/, 'Starbucks'],
 ];
+
+/**
+ * Template fingerprint: the same bank message with a different amount, date, account or
+ * reference gets the same key. Lets a user's answer ("this isn't money in") apply to every
+ * future SMS of that template. Kept identical in SmsParser.kt (templateKey) and the backend copy.
+ */
+export function smsTemplateKey(sender: string, body: string): string {
+  const who = (sender || '').toUpperCase().replace(/^[A-Z]{2}-/, '').replace(/-[A-Z]$/, '').replace(/[^A-Z0-9]/g, '');
+  const skeleton = (body || '')
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, ' url ')
+    .replace(/[a-z0-9._+-]+@[a-z0-9.-]+/g, ' @ ')
+    .replace(/[x*]*\d[\dx*,.:\/-]*/g, ' # ')
+    .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)\b/g, ' mon ')
+    .replace(/[^a-z#@ ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const text = `${who}|${skeleton}`;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `tpl_${h.toString(16).padStart(8, '0')}`;
+}
 
 /**
  * Authoritatively identifies bank from the SMS sender header (e.g. AD-SBIINB -> SBI, VK-KOTAKB -> Kotak).

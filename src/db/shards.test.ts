@@ -1,10 +1,42 @@
 import assert from 'node:assert';
 import { test, beforeEach } from 'node:test';
 import { mmkvStorage } from './mmkv.ts';
-import { monthOf, txShards, incShards, migrateBlobToShards } from './shards.ts';
+import { monthOf, txShards, incShards, migrateBlobToShards, syncSnapshot } from './shards.ts';
 
 beforeEach(() => {
   mmkvStorage.clearAll();
+});
+
+const NOV = Date.UTC(2026, 10, 5);
+
+test('sync apply: an apply killed halfway is rolled back on the next load', () => {
+  txShards.saveAll([{ id: 'good_tx', amount: 3000, timestamp: NOV }]);
+  incShards.saveAll([{ id: 'good_inc', amount: 2500, timestamp: NOV }]);
+
+  syncSnapshot.begin();
+  txShards.saveAll([{ id: 'blank_tx', amount: 0, timestamp: NOV }]); // new transactions written...
+  // ...app killed here, before income is written and before commit
+
+  assert.deepStrictEqual(txShards.loadAll().map((t) => t.id), ['good_tx']);
+  assert.deepStrictEqual(incShards.loadAll().map((i) => i.id), ['good_inc']);
+  assert.strictEqual(syncSnapshot.isPending(), false);
+});
+
+test('sync apply: a finished apply stays, and the previous copy is kept for a restore', () => {
+  txShards.saveAll([{ id: 'old', amount: 1, timestamp: NOV }]);
+  syncSnapshot.begin();
+  txShards.saveAll([{ id: 'new', amount: 2, timestamp: NOV }]);
+  incShards.saveAll([]);
+  syncSnapshot.commit();
+
+  assert.deepStrictEqual(txShards.loadAll().map((t) => t.id), ['new']);
+  assert.deepStrictEqual(syncSnapshot.previous()?.transactions.map((t) => t.id), ['old']);
+});
+
+test('sync apply: recovery does nothing when no apply is pending', () => {
+  txShards.saveAll([{ id: 'a', amount: 1, timestamp: NOV }]);
+  assert.strictEqual(syncSnapshot.recoverIfInterrupted(), false);
+  assert.deepStrictEqual(txShards.loadAll().map((t) => t.id), ['a']);
 });
 
 test('monthOf returns UTC YYYY-MM string', () => {

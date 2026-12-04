@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { SyncService } from './sync.service';
 import { SyncController } from './sync.controller';
 import { TombstonePurgeService } from './tombstone-purge.service';
+import { SyncCanaryService } from './sync-canary.service';
 import { BankProfile } from './entities/bank-profile.entity';
 import { Transaction } from './entities/transaction.entity';
 import { BudgetDeclaration } from './entities/budget-declaration.entity';
@@ -13,6 +14,8 @@ import { NetWorthSnapshot } from './entities/net-worth-snapshot.entity';
 import { IncomeRecord } from './entities/income-record.entity';
 import { UserMerchantTag } from './entities/user-merchant-tag.entity';
 import { BudgetTransactionExclusion } from './entities/budget-exclusion.entity';
+import { ScanAccountRule } from './entities/scan-account-rule.entity';
+import { GlobalScanService } from './global-scan/global-scan.service';
 import { AuthModule } from '../auth/auth.module';
 import { User } from '../users/entities/user.entity';
 import { AiModule } from '../ai/ai.module';
@@ -32,6 +35,7 @@ import { CryptoModule } from '../crypto/crypto.module';
       IncomeRecord,
       UserMerchantTag,
       BudgetTransactionExclusion,
+      ScanAccountRule,
       User,
     ]),
     AuthModule,
@@ -40,7 +44,7 @@ import { CryptoModule } from '../crypto/crypto.module';
     NotificationsModule,
     CryptoModule,
   ],
-  providers: [SyncService, TombstonePurgeService, SyncVersionInterceptor],
+  providers: [SyncService, GlobalScanService, TombstonePurgeService, SyncVersionInterceptor, SyncCanaryService],
   controllers: [SyncController],
 })
 export class SyncModule {}

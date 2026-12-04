@@ -83,6 +83,29 @@ test('a TOKEN_EXPIRED reply is refreshed and the request sent once more', async 
   assert.strictEqual(calls.at(-1)!.auth, 'Bearer fresh');
 });
 
+test('a TOKEN_INVALID reply (server signing key changed) is refreshed and sent once more', async () => {
+  tokenStore.setSession({ accessToken: 'signed-with-old-key', refreshToken: 'r1', expiresIn: 900 });
+  let first = true;
+  handler = async (url) => {
+    if (url.endsWith('/auth/refresh')) return json(200, { accessToken: 'fresh', refreshToken: 'r2', expiresIn: 900 });
+    if (first) {
+      first = false;
+      return json(401, { code: 'TOKEN_INVALID' });
+    }
+    return json(200, { ok: true });
+  };
+  const res = await fetch(`${API}/sync`, { headers: { Authorization: 'Bearer signed-with-old-key' } });
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(calls.at(-1)!.auth, 'Bearer fresh');
+});
+
+test('TOKEN_INVALID on an old session with no refresh token asks the user to sign in', async () => {
+  tokenStore.setAccessToken('old-30-day-token');
+  handler = async () => json(401, { code: 'TOKEN_INVALID' });
+  await fetch(`${API}/sync`, { headers: { Authorization: 'Bearer old-30-day-token' } });
+  assert.strictEqual(sessionEnded, 1);
+});
+
 test('a refused refresh ends the session', async () => {
   tokenStore.setSession({ accessToken: 'old', refreshToken: 'gone', expiresIn: 5 });
   handler = async (url) => (url.endsWith('/auth/refresh') ? json(401, { code: 'SESSION_REVOKED' }) : json(200, {}));

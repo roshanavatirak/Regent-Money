@@ -8,9 +8,12 @@ import {
   IsPositive,
   Matches,
   MaxLength,
+  Max,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { SMS_KINDS } from '../sms-parser.util';
 
 /** Transaction fields extracted from a bank SMS on the phone. */
 export class ParsedSmsDto {
@@ -56,6 +59,23 @@ export class ParsedSmsDto {
   @MaxLength(120)
   // Checked (and dropped if malformed) in SyncService, so an odd value never loses the transaction
   counterpartyKey?: string;
+
+  /** What the SMS is about (SmsKind in sms-parser.util.ts). Picks the tag, since no text is sent. */
+  @IsOptional()
+  @IsIn(SMS_KINDS)
+  kind?: string;
+
+  /** 0–1: how sure the phone's parser is. A credit below 0.70 is held for the user to confirm. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  confidence?: number;
+
+  /** Hash of the SMS wording without amounts, names or numbers (smsTemplateKey). */
+  @IsOptional()
+  @Matches(/^tpl_[0-9a-f]{8}$/)
+  templateKey?: string;
 }
 
 export class DirectSmsDto {

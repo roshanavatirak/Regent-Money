@@ -10,6 +10,11 @@
 export const SAME_SMS_WINDOW_MS = 5 * 60_000;
 /** Two distinct SMS this close together with the same amount and merchant may be a double payment. */
 export const DUPLICATE_WINDOW_MS = 2 * 60_000;
+/**
+ * A payment-app notification and the bank SMS for the same payment arrive within this window
+ * (the notification usually first, the SMS seconds to minutes later; sometimes the other way).
+ */
+export const NOTIF_SMS_WINDOW_MS = 10 * 60_000;
 
 export interface SmsCandidate {
   amount: number;
@@ -33,11 +38,15 @@ export interface LedgerRow {
   party?: string | null;
   bankProfileId?: string | null;
   isDeleted: boolean;
+  /** `notif_<hash>` of the payment-app notification matched to this row, if any. */
+  notifId?: string | null;
 }
 
 export type SmsMatch =
   | { kind: 'same'; row: LedgerRow }
   | { kind: 'legacy'; row: LedgerRow }
+  /** A row created from a payment notification, not yet confirmed by an SMS: the SMS completes it. */
+  | { kind: 'merge'; row: LedgerRow }
   | { kind: 'duplicate'; row: LedgerRow }
   | { kind: 'new' };
 
@@ -108,8 +117,28 @@ export function hasConflictingIdentity(row: LedgerRow, item: SmsCandidate): bool
  */
 export function classifySms(rows: LedgerRow[], item: SmsCandidate, claimed: Set<string> = new Set()): SmsMatch {
   // 1. Exactly this SMS is already stored (live, earlier scan, confirmed or dismissed review).
+  //    A notification row carrying this SMS's UPI reference hasn't had its SMS yet: complete it.
   const same = rows.find((row) => isSameSms(row, item));
-  if (same) return { kind: 'same', row: same };
+  if (same) {
+    const completes = isNotificationOnly(same) && !same.isDeleted && !claimed.has(same.id);
+    return completes ? { kind: 'merge', row: same } : { kind: 'same', row: same };
+  }
+
+  // 1.5 The payment notification for this SMS arrived first. Names aren't compared: the app says
+  //     "Sharma Tea Stall" where the bank says "SHARMATEA". Amount, time and account decide.
+  const fromNotification = rows
+    .filter(
+      (row) =>
+        !claimed.has(row.id) &&
+        isNotificationOnly(row) &&
+        strictlySameAmount(row.amount, item.amount) &&
+        bankCompatible(row.bankProfileId, item.bankProfileId) &&
+        !conflictingRefs(row, item) &&
+        Math.abs(Number(row.timestamp) - item.timestamp) <= NOTIF_SMS_WINDOW_MS,
+    )
+    .sort((a, b) => Math.abs(Number(a.timestamp) - item.timestamp) - Math.abs(Number(b.timestamp) - item.timestamp))[0];
+  // The user deleted it: its SMS is recognised but brings nothing back
+  if (fromNotification) return fromNotification.isDeleted ? { kind: 'same', row: fromNotification } : { kind: 'merge', row: fromNotification };
 
   // 2. A row stored before SMS identities were saved (income, old confirms, parser drift).
   //    It is the same money movement when amount, merchant, bank and time all line up.
@@ -136,6 +165,76 @@ export function classifySms(rows: LedgerRow[], item: SmsCandidate, claimed: Set<
       Math.abs(Number(row.timestamp) - item.timestamp) <= DUPLICATE_WINDOW_MS,
   );
   if (duplicate) return { kind: 'duplicate', row: duplicate };
+
+  return { kind: 'new' };
+}
+
+/** Created from a payment notification and no SMS has been matched to it yet. */
+export function isNotificationOnly(row: LedgerRow): boolean {
+  if (!row.notifId) return false;
+  const hasSmsText = (row.contentId || '').startsWith('sms_') || (row.smsId || '').startsWith('sms_');
+  return !hasSmsText;
+}
+
+/** Both sides carry a UPI reference and they differ: two different payments. */
+function conflictingRefs(row: LedgerRow, item: SmsCandidate): boolean {
+  const ref = cleanRef(item.referenceId);
+  return !!ref && !!row.smsId && row.smsId.startsWith('ref_') && row.smsId !== `ref_${ref}`;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Payment-app notifications                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface NotificationCandidate {
+  amount: number;
+  timestamp: number;
+  /** `notif_<hash>` computed on the phone from app + text + minute. */
+  notifId: string;
+  referenceId?: string | null;
+  bankProfileId?: string | null;
+}
+
+export type NotificationMatch =
+  /** This payment already has a notification (a retry, or a second app announcing it): nothing to do. */
+  | { kind: 'same'; row: LedgerRow }
+  /** Stored from the bank SMS (or entered by hand): attach the notification to it. */
+  | { kind: 'attach'; row: LedgerRow }
+  | { kind: 'new' };
+
+/**
+ * Classifies a payment-app notification against stored rows. Deleted rows count, so a payment
+ * the user deleted is never brought back by its notification.
+ */
+export function classifyNotification(
+  rows: LedgerRow[],
+  item: NotificationCandidate,
+  claimed: Set<string> = new Set(),
+): NotificationMatch {
+  // 1. Exactly this notification again (WorkManager retry)
+  const same = rows.find((row) => row.notifId === item.notifId);
+  if (same) return { kind: 'same', row: same };
+
+  // 2. Same UPI reference: the SMS, or another app's notification, for this payment
+  const ref = cleanRef(item.referenceId);
+  if (ref) {
+    const byRef = rows.find((row) => row.smsId === `ref_${ref}` || row.smsId === ref);
+    if (byRef) return byRef.notifId ? { kind: 'same', row: byRef } : { kind: 'attach', row: byRef };
+  }
+
+  // 3. Same amount on a row with no notification yet, within minutes
+  const near = rows
+    .filter(
+      (row) =>
+        !row.notifId &&
+        !claimed.has(row.id) &&
+        strictlySameAmount(row.amount, item.amount) &&
+        bankCompatible(row.bankProfileId, item.bankProfileId) &&
+        !(ref && row.smsId && row.smsId.startsWith('ref_') && row.smsId !== `ref_${ref}`) &&
+        Math.abs(Number(row.timestamp) - item.timestamp) <= NOTIF_SMS_WINDOW_MS,
+    )
+    .sort((a, b) => Math.abs(Number(a.timestamp) - item.timestamp) - Math.abs(Number(b.timestamp) - item.timestamp))[0];
+  if (near) return { kind: 'attach', row: near };
 
   return { kind: 'new' };
 }

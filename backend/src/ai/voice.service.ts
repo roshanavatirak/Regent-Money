@@ -16,8 +16,10 @@ import {
   SCAN_CATEGORIES,
 } from './ai.service';
 import { redactFinancialPii } from './pii-redaction';
+import { BANK_ALIASES, bankOfLabel } from './bank-match';
 import {
   amountWasSpoken,
+  cleanPayee,
   istToday,
   matchAccount,
   normalizeSpoken,
@@ -68,6 +70,32 @@ interface SttProvider {
   send: (signal: AbortSignal) => Promise<Response>;
   extract: (json: any) => string | undefined;
 }
+
+/** Each account with the other names people use for its bank, for the AI. */
+export const describeAccounts = (accounts: string[]): string =>
+  accounts.length
+    ? accounts
+        .map((a) => {
+          const bank = bankOfLabel(a);
+          const said = bank ? BANK_ALIASES[bank].filter((x) => /^[a-z0-9 ]+$/.test(x)).slice(0, 4) : [];
+          return said.length ? `"${a}" (also said: ${said.join(', ')})` : `"${a}"`;
+        })
+        .join(', ')
+    : '(none)';
+
+/** Bank names said letter by letter, written in capitals. */
+const ACRONYMS = new Set(['sbi', 'hdfc', 'icici', 'pnb', 'bob', 'boi', 'idfc', 'idbi', 'ippb', 'iob', 'uco', 'rbl', 'dbs', 'au']);
+
+/** The short names speech-to-text should expect for these accounts ("SBI", "Kotak", "811"). */
+export const accountTerms = (accounts: string[]): string[] => {
+  const out: string[] = [];
+  for (const a of accounts) {
+    const bank = bankOfLabel(a);
+    const names = bank ? BANK_ALIASES[bank].filter((x) => /^[a-z0-9 ]+$/.test(x)).slice(0, 2) : [a.split(/\s+/)[0]];
+    for (const n of names) out.push(ACRONYMS.has(n) ? n.toUpperCase() : n.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' '));
+  }
+  return out;
+};
 
 /** Words the speech services should expect, so brand and bank names come out spelled right. */
 const COMMON_TERMS = [
@@ -143,11 +171,8 @@ export const cleanDraft = (
       ? Math.round(n * 100) / 100
       : null;
 
-  const merchant = String(raw.merchant || '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[<>{}]/g, '')
-    .trim()
-    .slice(0, 50);
+  // Never a bank, card or "paid via" in the name, whatever the AI wrote
+  const merchant = cleanPayee(String(raw.merchant || ''), accounts);
 
   let category = normalizeScanCategory(raw.category) || 'miscellaneous';
   if (type === 'credit' && category === 'miscellaneous')
@@ -203,6 +228,18 @@ export class VoiceService {
 
   private get(key: string) {
     return this.configService.get<string>(key)?.trim() || undefined;
+  }
+
+  /** Speech-to-text providers with a key set (name and label only), for the admin AI services page. */
+  sttChain(): { name: string; label: string }[] {
+    return this.sttProviders(Buffer.alloc(0), 'auto', []).map((p) => ({
+      name: p.name,
+      label: p.name.startsWith('sarvam')
+        ? `Sarvam${p.name === 'sarvam' ? ' 1' : ` ${p.name.split('-')[1]}`}`
+        : p.name === 'groq-stt'
+        ? 'Groq Whisper'
+        : 'Gemini',
+    }));
   }
 
   /** The speech-to-text services with a key set, in the order they are tried. */
@@ -394,11 +431,18 @@ For each transaction in the sentence (usually one, at most ${MAX_DRAFTS}) return
 - amount: a positive number in rupees, or null if no amount was said. NEVER guess an amount.
   Hindi numbers: sau=100, hazaar=1000, lakh=100000, dedh sau=150, dhai hazaar=2500, sava sau=125,
   saade teen sau=350, paune do sau=175. "2k" = 2000.
-- merchant: the shop, app, person or purpose, in English letters with normal capitals ("Swiggy", "Rahul", "Chai", "Pawar Petroleum"). Transliterate Devanagari names. At most 4 words. "" if none.
+- merchant: the shop, app, person or purpose, in English letters with normal capitals ("Swiggy", "Rahul", "Chai", "Pawar Petroleum"). Transliterate Devanagari names. At most 3 words. "" if none.
+  NEVER put the bank, account, card, UPI app or the words of the sentence in it: "spent 450 on Swiggy from SBI card" -> "Swiggy", not "Swiggy SBI Card"; "200 ka petrol bank of baroda se" -> "Petrol".
 - category: exactly one of: ${SCAN_CATEGORIES.join(', ')}. Use money_transfer for money given to a person, money_received for money from a person, miscellaneous if unsure.
-- account: exactly one of these, copied as written: ${accounts.length ? accounts.map((a) => `"${a}"`).join(', ') : '(none)'}, or "cash" when they said cash / nakad / कैश, or null when no account was said. NEVER pick an account that was not said.
+- account: exactly one of these, copied as written: ${describeAccounts(accounts)}, or "cash" when they said cash / nakad / कैश, or null when no account was said. People use short names: SBI / State Bank = State Bank of India, BoB / Baroda = Bank of Baroda, 811 = Kotak; 4 digits said = the account ending in them. Two accounts at the same bank and no digits said: null. NEVER pick an account that was not said.
 - date: "YYYY-MM-DD" only when a day was said (kal / yesterday = the day before today, parso = two days before; never a future date), otherwise null.
 - time: "HH:mm" (24-hour) only when a clock time was said, otherwise null.
+
+Examples (accounts as listed above; yours may differ):
+- "spent 450 on swiggy from sbi card" -> {"type": "debit", "amount": 450, "merchant": "Swiggy", "category": "food", "account": <the SBI account>}
+- "kal rahul ko 500 bheje phonepe se" -> {"type": "debit", "amount": 500, "merchant": "Rahul", "category": "money_transfer", "account": null, "date": <yesterday>}
+- "dhai sau ka petrol bank of baroda wale account se" -> {"amount": 250, "merchant": "Petrol", "category": "fuel", "account": <the Bank of Baroda account>}
+- "salary aayi 45000 kotak mein" -> {"type": "credit", "amount": 45000, "merchant": "", "category": "salary", "account": <the Kotak account>}
 
 Return ONLY this JSON:
 {"isTransaction": true, "transactions": [{"type": "debit", "amount": 450, "merchant": "Swiggy", "category": "food", "account": null, "date": null, "time": null}]}
@@ -414,7 +458,7 @@ Return ONLY this JSON:
   ): Promise<VoiceResult> {
     const accounts = this.cleanAccounts(accountsIn);
     const terms = [
-      ...new Set([...accounts.map((a) => a.split(/\s+/)[0]), ...COMMON_TERMS]),
+      ...new Set([...accountTerms(accounts), ...COMMON_TERMS]),
     ];
 
     const heard = await this.transcribe(audio, lang, terms);

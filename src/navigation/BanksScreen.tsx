@@ -18,9 +18,6 @@ import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withSpring,
-  withTiming,
-  withDelay,
-  Easing,
   FadeInDown,
 } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
@@ -92,44 +89,6 @@ const useCountUp = (target: number, duration = 800) => {
 /* ------------------------------------------------------------------ */
 /* Pieces                                                              */
 /* ------------------------------------------------------------------ */
-
-const ShareBar: React.FC<{ items: { id: string; value: number; color: string }[]; total: number; track: string }> = ({
-  items,
-  total,
-  track,
-}) => {
-  const [width, setWidth] = useState(0);
-  const reveal = useSharedValue(0);
-  useEffect(() => {
-    if (width > 0) {
-      reveal.value = 0;
-      reveal.value = withDelay(150, withTiming(width, { duration: 700, easing: Easing.out(Easing.cubic) }));
-    }
-  }, [width, total]);
-  const style = useAnimatedStyle(() => ({ width: reveal.value }));
-
-  return (
-    <View
-      style={{ height: 10, borderRadius: 5, backgroundColor: track, overflow: 'hidden' }}
-      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-    >
-      <Animated.View style={[{ height: 10, overflow: 'hidden' }, style]}>
-        <View style={{ flexDirection: 'row', width, height: 10, gap: 3 }}>
-          {items.map((it) => (
-            <View
-              key={it.id}
-              style={{
-                width: total > 0 ? Math.max((it.value / total) * width - 3, 6) : 0,
-                backgroundColor: it.color,
-                borderRadius: 5,
-              }}
-            />
-          ))}
-        </View>
-      </Animated.View>
-    </View>
-  );
-};
 
 const AccountCard: React.FC<{
   bank: any;
@@ -268,13 +227,6 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
   const whole = Math.floor(Math.abs(animatedTotal)).toLocaleString('en-IN');
   const paise = (Math.abs(total) % 1).toFixed(2).slice(1);
 
-  const shareItems = sorted.map((b) => ({
-    id: b.id,
-    value: Math.max(0, Number(b.currentBalance) || 0),
-    color: brandColor(b.bankName),
-    label: shortName(b.bankName),
-  }));
-
   useFocusEffect(
     useCallback(() => {
       syncIfStale();
@@ -408,23 +360,6 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
               </View>
             </Animated.View>
 
-            {/* ---------------- Where it sits ---------------- */}
-            {sorted.length > 1 && positiveTotal > 0 && (
-              <Animated.View entering={FadeInDown.delay(80).duration(400)} style={styles.shareWrap}>
-                <ShareBar items={shareItems} total={positiveTotal} track={isDark ? '#1E3329' : '#E3EAE6'} />
-                <View style={styles.legend}>
-                  {shareItems.map((it) => (
-                    <View key={it.id} style={styles.legendItem}>
-                      <View style={[styles.legendDot, { backgroundColor: it.color }]} />
-                      <Text style={[styles.legendText, { color: muted }]} numberOfLines={1}>
-                        {it.label} {sharePct(it.value, positiveTotal)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </Animated.View>
-            )}
-
             {/* ---------------- Accounts ---------------- */}
             <View style={styles.cards}>
               {sorted.map((bank, i) => (
@@ -492,11 +427,6 @@ const styles = StyleSheet.create({
   totalPaise: { fontSize: 22, fontWeight: '700', marginLeft: 1 },
   totalSub: { fontSize: 13, marginTop: 2 },
 
-  shareWrap: { paddingHorizontal: 20, paddingTop: 18 },
-  legend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 16, rowGap: 6, marginTop: 10 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '48%' },
-  legendDot: { width: 8, height: 8, borderRadius: 4 },
-  legendText: { fontSize: 12 },
 
   cards: { paddingHorizontal: 16, paddingTop: 22, gap: 12 },
   card: { height: 168, borderRadius: 26, padding: 18, overflow: 'hidden' },

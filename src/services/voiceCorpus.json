@@ -1,0 +1,1797 @@
+{
+ "accounts": [
+  "Kotak Mahindra Bank ••6341",
+  "State Bank of India ••0918",
+  "Bank of Baroda ••5604",
+  "HDFC Bank ••4421",
+  "HDFC Bank ••7788",
+  "Cash"
+ ],
+ "cases": [
+  {
+   "text": "spent 450 on swiggy from sbi",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for zomato using sbi",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to amazon via sbi",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought uber for 2499 from sbi",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "petrol ₹350 rupees sbi",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "sbi se 5000 rupaye chai pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine sbi se 450 ka blinkit liya",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "netflix ke liye 1200 diye sbi se",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka jio sbi wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on dmart from sbi",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for swiggy using state bank",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to zomato via state bank",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought amazon for 450 from state bank",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "uber 1200 rupees state bank",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "state bank se 99 rupaye petrol pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine state bank se 2499 ka chai liya",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "blinkit ke liye ₹350 diye state bank se",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka netflix state bank wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on jio from state bank",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for dmart using state bank",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to swiggy via s b i",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought zomato for 2499 from s b i",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "amazon ₹350 rupees s b i",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "s b i se 5000 rupaye uber pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine s b i se 450 ka petrol liya",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "chai ke liye 1200 diye s b i se",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka blinkit s b i wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on netflix from s b i",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for jio using s b i",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to dmart via s b i",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought swiggy for 450 from yono",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "zomato 1200 rupees yono",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "yono se 99 rupaye amazon pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine yono se 2499 ka uber liya",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "petrol ke liye ₹350 diye yono se",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka chai yono wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on blinkit from yono",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for netflix using yono",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to jio via yono",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought dmart for 2499 from yono",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "swiggy ₹350 rupees baroda",
+   "expect": {
+    "amount": 350,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "baroda se 5000 rupaye zomato pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine baroda se 450 ka amazon liya",
+   "expect": {
+    "amount": 450,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "uber ke liye 1200 diye baroda se",
+   "expect": {
+    "amount": 1200,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka petrol baroda wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on chai from baroda",
+   "expect": {
+    "amount": 2499,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for blinkit using baroda",
+   "expect": {
+    "amount": 350,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to netflix via baroda",
+   "expect": {
+    "amount": 5000,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought jio for 450 from baroda",
+   "expect": {
+    "amount": 450,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "dmart 1200 rupees baroda",
+   "expect": {
+    "amount": 1200,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bank of baroda se 99 rupaye swiggy pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine bank of baroda se 2499 ka zomato liya",
+   "expect": {
+    "amount": 2499,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "amazon ke liye ₹350 diye bank of baroda se",
+   "expect": {
+    "amount": 350,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka uber bank of baroda wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on petrol from bank of baroda",
+   "expect": {
+    "amount": 450,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for chai using bank of baroda",
+   "expect": {
+    "amount": 1200,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to blinkit via bank of baroda",
+   "expect": {
+    "amount": 99,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought netflix for 2499 from bank of baroda",
+   "expect": {
+    "amount": 2499,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "jio ₹350 rupees bank of baroda",
+   "expect": {
+    "amount": 350,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bank of baroda se 5000 rupaye dmart pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine bob se 450 ka swiggy liya",
+   "expect": {
+    "amount": 450,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "zomato ke liye 1200 diye bob se",
+   "expect": {
+    "amount": 1200,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka amazon bob wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on uber from bob",
+   "expect": {
+    "amount": 2499,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for petrol using bob",
+   "expect": {
+    "amount": 350,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to chai via bob",
+   "expect": {
+    "amount": 5000,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought blinkit for 450 from bob",
+   "expect": {
+    "amount": 450,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "netflix 1200 rupees bob",
+   "expect": {
+    "amount": 1200,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bob se 99 rupaye jio pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine bob se 2499 ka dmart liya",
+   "expect": {
+    "amount": 2499,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "swiggy ke liye ₹350 diye kotak se",
+   "expect": {
+    "amount": 350,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka zomato kotak wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on amazon from kotak",
+   "expect": {
+    "amount": 450,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for uber using kotak",
+   "expect": {
+    "amount": 1200,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to petrol via kotak",
+   "expect": {
+    "amount": 99,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought chai for 2499 from kotak",
+   "expect": {
+    "amount": 2499,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "blinkit ₹350 rupees kotak",
+   "expect": {
+    "amount": 350,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "kotak se 5000 rupaye netflix pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine kotak se 450 ka jio liya",
+   "expect": {
+    "amount": 450,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "dmart ke liye 1200 diye kotak se",
+   "expect": {
+    "amount": 1200,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka swiggy kotak 811 wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on zomato from kotak 811",
+   "expect": {
+    "amount": 2499,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for amazon using kotak 811",
+   "expect": {
+    "amount": 350,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to uber via kotak 811",
+   "expect": {
+    "amount": 5000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought petrol for 450 from kotak 811",
+   "expect": {
+    "amount": 450,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "chai 1200 rupees kotak 811",
+   "expect": {
+    "amount": 1200,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "kotak 811 se 99 rupaye blinkit pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine kotak 811 se 2499 ka netflix liya",
+   "expect": {
+    "amount": 2499,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "jio ke liye ₹350 diye kotak 811 se",
+   "expect": {
+    "amount": 350,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka dmart kotak 811 wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on swiggy from hdfc 4421",
+   "expect": {
+    "amount": 450,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for zomato using hdfc 4421",
+   "expect": {
+    "amount": 1200,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to amazon via hdfc 4421",
+   "expect": {
+    "amount": 99,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought uber for 2499 from hdfc 4421",
+   "expect": {
+    "amount": 2499,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "petrol ₹350 rupees hdfc 4421",
+   "expect": {
+    "amount": 350,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "hdfc 4421 se 5000 rupaye chai pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine hdfc 4421 se 450 ka blinkit liya",
+   "expect": {
+    "amount": 450,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "netflix ke liye 1200 diye hdfc 4421 se",
+   "expect": {
+    "amount": 1200,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka jio hdfc 4421 wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on dmart from hdfc 4421",
+   "expect": {
+    "amount": 2499,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for swiggy using hdfc 7788",
+   "expect": {
+    "amount": 350,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to zomato via hdfc 7788",
+   "expect": {
+    "amount": 5000,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought amazon for 450 from hdfc 7788",
+   "expect": {
+    "amount": 450,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "uber 1200 rupees hdfc 7788",
+   "expect": {
+    "amount": 1200,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "hdfc 7788 se 99 rupaye petrol pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine hdfc 7788 se 2499 ka chai liya",
+   "expect": {
+    "amount": 2499,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "blinkit ke liye ₹350 diye hdfc 7788 se",
+   "expect": {
+    "amount": 350,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka netflix hdfc 7788 wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on jio from hdfc 7788",
+   "expect": {
+    "amount": 450,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for dmart using hdfc 7788",
+   "expect": {
+    "amount": 1200,
+    "account": "HDFC Bank ••7788",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to swiggy via cash",
+   "expect": {
+    "amount": 99,
+    "account": "Cash",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought zomato for 2499 from cash",
+   "expect": {
+    "amount": 2499,
+    "account": "Cash",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "amazon ₹350 rupees cash",
+   "expect": {
+    "amount": 350,
+    "account": "Cash",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "cash se 5000 rupaye uber pe kharch kiye",
+   "expect": {
+    "amount": 5000,
+    "account": "Cash",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine cash se 450 ka petrol liya",
+   "expect": {
+    "amount": 450,
+    "account": "Cash",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "chai ke liye 1200 diye cash se",
+   "expect": {
+    "amount": 1200,
+    "account": "Cash",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "99 rupaye ka blinkit cash wale account se",
+   "expect": {
+    "amount": 99,
+    "account": "Cash",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 2499 on netflix from cash",
+   "expect": {
+    "amount": 2499,
+    "account": "Cash",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid ₹350 for jio using cash",
+   "expect": {
+    "amount": 350,
+    "account": "Cash",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 5000 to dmart via cash",
+   "expect": {
+    "amount": 5000,
+    "account": "Cash",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought swiggy for 450 from nakad",
+   "expect": {
+    "amount": 450,
+    "account": "Cash",
+    "merchant": "Swiggy",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "zomato 1200 rupees nakad",
+   "expect": {
+    "amount": 1200,
+    "account": "Cash",
+    "merchant": "Zomato",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "nakad se 99 rupaye amazon pe kharch kiye",
+   "expect": {
+    "amount": 99,
+    "account": "Cash",
+    "merchant": "Amazon",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "maine nakad se 2499 ka uber liya",
+   "expect": {
+    "amount": 2499,
+    "account": "Cash",
+    "merchant": "Uber",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "petrol ke liye ₹350 diye nakad se",
+   "expect": {
+    "amount": 350,
+    "account": "Cash",
+    "merchant": "Petrol",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "5000 rupaye ka chai nakad wale account se",
+   "expect": {
+    "amount": 5000,
+    "account": "Cash",
+    "merchant": "Chai",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 450 on blinkit from nakad",
+   "expect": {
+    "amount": 450,
+    "account": "Cash",
+    "merchant": "Blinkit",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 1200 for netflix using nakad",
+   "expect": {
+    "amount": 1200,
+    "account": "Cash",
+    "merchant": "Netflix",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "paid 99 to jio via nakad",
+   "expect": {
+    "amount": 99,
+    "account": "Cash",
+    "merchant": "Jio",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "bought dmart for 2499 from nakad",
+   "expect": {
+    "amount": 2499,
+    "account": "Cash",
+    "merchant": "Dmart",
+    "type": "debit"
+   }
+  },
+  {
+   "text": "spent 300 on swiggy",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Swiggy"
+   }
+  },
+  {
+   "text": "swiggy pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Swiggy"
+   }
+  },
+  {
+   "text": "spent 300 on zomato",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Zomato"
+   }
+  },
+  {
+   "text": "zomato pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Zomato"
+   }
+  },
+  {
+   "text": "spent 300 on amazon",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Amazon"
+   }
+  },
+  {
+   "text": "amazon pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Amazon"
+   }
+  },
+  {
+   "text": "spent 300 on uber",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Uber"
+   }
+  },
+  {
+   "text": "uber pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Uber"
+   }
+  },
+  {
+   "text": "spent 300 on petrol",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Petrol"
+   }
+  },
+  {
+   "text": "petrol pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Petrol"
+   }
+  },
+  {
+   "text": "spent 300 on chai",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Chai"
+   }
+  },
+  {
+   "text": "chai pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Chai"
+   }
+  },
+  {
+   "text": "spent 300 on blinkit",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Blinkit"
+   }
+  },
+  {
+   "text": "blinkit pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Blinkit"
+   }
+  },
+  {
+   "text": "spent 300 on netflix",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Netflix"
+   }
+  },
+  {
+   "text": "netflix pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Netflix"
+   }
+  },
+  {
+   "text": "spent 300 on jio",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Jio"
+   }
+  },
+  {
+   "text": "jio pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Jio"
+   }
+  },
+  {
+   "text": "spent 300 on dmart",
+   "expect": {
+    "amount": 300,
+    "account": null,
+    "merchant": "Dmart"
+   }
+  },
+  {
+   "text": "dmart pe 150 rupaye kharch kiye",
+   "expect": {
+    "amount": 150,
+    "account": null,
+    "merchant": "Dmart"
+   }
+  },
+  {
+   "text": "paid 500 at the bank for locker",
+   "expect": {
+    "account": null
+   }
+  },
+  {
+   "text": "bank mein 2000 jama kiye",
+   "expect": {
+    "account": null
+   }
+  },
+  {
+   "text": "withdrew 3000 from the bank atm",
+   "expect": {
+    "account": null
+   }
+  },
+  {
+   "text": "spent 800 on amazon from hdfc",
+   "expect": {
+    "account": null
+   }
+  },
+  {
+   "text": "hdfc card se 450 ka swiggy",
+   "expect": {
+    "account": null
+   }
+  },
+  {
+   "text": "paid 1200 using my hdfc card",
+   "expect": {
+    "account": null
+   }
+  },
+  {
+   "text": "dhai sau rupaye ka swiggy sbi se",
+   "expect": {
+    "amount": 250,
+    "account": "State Bank of India ••0918",
+    "merchant": "Swiggy"
+   }
+  },
+  {
+   "text": "dedh sau rupaye ka zomato sbi se",
+   "expect": {
+    "amount": 150,
+    "account": "State Bank of India ••0918",
+    "merchant": "Zomato"
+   }
+  },
+  {
+   "text": "sava sau rupaye ka amazon sbi se",
+   "expect": {
+    "amount": 125,
+    "account": "State Bank of India ••0918",
+    "merchant": "Amazon"
+   }
+  },
+  {
+   "text": "do hazaar rupaye ka uber sbi se",
+   "expect": {
+    "amount": 2000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber"
+   }
+  },
+  {
+   "text": "paanch sau rupaye ka petrol sbi se",
+   "expect": {
+    "amount": 500,
+    "account": "State Bank of India ••0918",
+    "merchant": "Petrol"
+   }
+  },
+  {
+   "text": "five hundred rupaye ka chai sbi se",
+   "expect": {
+    "amount": 500,
+    "account": "State Bank of India ••0918",
+    "merchant": "Chai"
+   }
+  },
+  {
+   "text": "two thousand rupaye ka blinkit sbi se",
+   "expect": {
+    "amount": 2000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Blinkit"
+   }
+  },
+  {
+   "text": "ek lakh rupaye ka netflix sbi se",
+   "expect": {
+    "amount": 100000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Netflix"
+   }
+  },
+  {
+   "text": "saade teen sau rupaye ka jio sbi se",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "Jio"
+   }
+  },
+  {
+   "text": "2k rupaye ka dmart sbi se",
+   "expect": {
+    "amount": 2000,
+    "account": "State Bank of India ••0918",
+    "merchant": "Dmart"
+   }
+  },
+  {
+   "text": "एसबीआई से 450 रुपये चाय पर खर्च किए",
+   "expect": {
+    "amount": 450,
+    "account": "State Bank of India ••0918",
+    "merchant": "चाय"
+   }
+  },
+  {
+   "text": "कोटक से 1200 रुपये पेट्रोल पर खर्च किए",
+   "expect": {
+    "amount": 1200,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "पेट्रोल"
+   }
+  },
+  {
+   "text": "बड़ौदा से 99 रुपये दूध पर खर्च किए",
+   "expect": {
+    "amount": 99,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "दूध"
+   }
+  },
+  {
+   "text": "स्टेट बैंक से 2499 रुपये चाय पर खर्च किए",
+   "expect": {
+    "amount": 2499,
+    "account": "State Bank of India ••0918",
+    "merchant": "चाय"
+   }
+  },
+  {
+   "text": "एसबीआई से 350 रुपये पेट्रोल पर खर्च किए",
+   "expect": {
+    "amount": 350,
+    "account": "State Bank of India ••0918",
+    "merchant": "पेट्रोल"
+   }
+  },
+  {
+   "text": "कोटक से 5000 रुपये दूध पर खर्च किए",
+   "expect": {
+    "amount": 5000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "दूध"
+   }
+  },
+  {
+   "text": "बड़ौदा से 450 रुपये चाय पर खर्च किए",
+   "expect": {
+    "amount": 450,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "चाय"
+   }
+  },
+  {
+   "text": "स्टेट बैंक से 1200 रुपये पेट्रोल पर खर्च किए",
+   "expect": {
+    "amount": 1200,
+    "account": "State Bank of India ••0918",
+    "merchant": "पेट्रोल"
+   }
+  },
+  {
+   "text": "एसबीआई से 99 रुपये दूध पर खर्च किए",
+   "expect": {
+    "amount": 99,
+    "account": "State Bank of India ••0918",
+    "merchant": "दूध"
+   }
+  },
+  {
+   "text": "कोटक से 2499 रुपये चाय पर खर्च किए",
+   "expect": {
+    "amount": 2499,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "चाय"
+   }
+  },
+  {
+   "text": "बड़ौदा से 350 रुपये पेट्रोल पर खर्च किए",
+   "expect": {
+    "amount": 350,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "पेट्रोल"
+   }
+  },
+  {
+   "text": "स्टेट बैंक से 5000 रुपये दूध पर खर्च किए",
+   "expect": {
+    "amount": 5000,
+    "account": "State Bank of India ••0918",
+    "merchant": "दूध"
+   }
+  },
+  {
+   "text": "salary 45000 received in sbi",
+   "expect": {
+    "amount": 45000,
+    "account": "State Bank of India ••0918",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "sbi mein 2000 aaye rahul se",
+   "expect": {
+    "amount": 2000,
+    "account": "State Bank of India ••0918",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "refund of 899 from amazon credited to sbi",
+   "expect": {
+    "amount": 899,
+    "account": "State Bank of India ••0918",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "salary 45000 received in kotak",
+   "expect": {
+    "amount": 45000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "kotak mein 2000 aaye rahul se",
+   "expect": {
+    "amount": 2000,
+    "account": "Kotak Mahindra Bank ••6341",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "refund of 899 from amazon credited to kotak",
+   "expect": {
+    "amount": 899,
+    "account": "Kotak Mahindra Bank ••6341",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "salary 45000 received in baroda",
+   "expect": {
+    "amount": 45000,
+    "account": "Bank of Baroda ••5604",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "baroda mein 2000 aaye rahul se",
+   "expect": {
+    "amount": 2000,
+    "account": "Bank of Baroda ••5604",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "refund of 899 from amazon credited to baroda",
+   "expect": {
+    "amount": 899,
+    "account": "Bank of Baroda ••5604",
+    "type": "credit"
+   }
+  },
+  {
+   "text": "kal sbi se 400 ka petrol",
+   "expect": {
+    "date": "yesterday"
+   }
+  },
+  {
+   "text": "yesterday spent 650 on zomato from kotak",
+   "expect": {
+    "date": "yesterday"
+   }
+  },
+  {
+   "text": "kal 120 ki chai cash",
+   "expect": {
+    "date": "yesterday"
+   }
+  },
+  {
+   "text": "paid 300 from hdfc 4421 for medicines",
+   "expect": {
+    "amount": 300,
+    "account": "HDFC Bank ••4421"
+   }
+  },
+  {
+   "text": "7788 wale hdfc se 1500 ka amazon",
+   "expect": {
+    "amount": 1500,
+    "account": "HDFC Bank ••7788"
+   }
+  },
+  {
+   "text": "kotak 6341 se 999 netflix",
+   "expect": {
+    "amount": 999,
+    "account": "Kotak Mahindra Bank ••6341"
+   }
+  },
+  {
+   "text": "spent 450 on swiggy from esbiai",
+   "expect": {
+    "onPhone": false
+   }
+  },
+  {
+   "text": "paid 300 to rahul for the movie tickets yesterday",
+   "expect": {
+    "onPhone": false
+   }
+  },
+  {
+   "text": "dinner at barbeque nation 3400 from icici",
+   "expect": {
+    "onPhone": false
+   }
+  },
+  {
+   "text": "chai 20 aur auto 50",
+   "expect": {
+    "onPhone": false
+   }
+  },
+  {
+   "text": "स्विगी पे 450 रुपये",
+   "expect": {
+    "onPhone": false
+   }
+  },
+  {
+   "text": "gave sharma ji 500 for the society maintenance and water bill",
+   "expect": {
+    "onPhone": false
+   }
+  },
+  {
+   "text": "uber ride 230 sbi card",
+   "expect": {
+    "amount": 230,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber"
+   }
+  },
+  {
+   "text": "zomato order 540 paid with kotak debit card",
+   "expect": {
+    "amount": 540,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Zomato"
+   }
+  },
+  {
+   "text": "petrol bharwaya 1000 ka baroda se",
+   "expect": {
+    "amount": 1000,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Petrol"
+   }
+  },
+  {
+   "text": "netflix subscription 649 hdfc 4421",
+   "expect": {
+    "amount": 649,
+    "account": "HDFC Bank ••4421",
+    "merchant": "Netflix"
+   }
+  },
+  {
+   "text": "amazon se 1299 ka order sbi credit card se",
+   "expect": {
+    "amount": 1299,
+    "account": "State Bank of India ••0918",
+    "merchant": "Amazon"
+   }
+  },
+  {
+   "text": "blinkit groceries 860 from bob",
+   "expect": {
+    "amount": 860,
+    "account": "Bank of Baroda ••5604",
+    "merchant": "Blinkit"
+   }
+  },
+  {
+   "text": "jio recharge 299 kotak se",
+   "expect": {
+    "amount": 299,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Jio"
+   }
+  },
+  {
+   "text": "swiggy instamart 430 via yono",
+   "expect": {
+    "amount": 430,
+    "account": "State Bank of India ••0918",
+    "merchant": "Swiggy"
+   }
+  },
+  {
+   "text": "uber 180 s.b.i. se",
+   "expect": {
+    "amount": 180,
+    "account": "State Bank of India ••0918",
+    "merchant": "Uber"
+   }
+  },
+  {
+   "text": "S.B.I se 500 ka petrol",
+   "expect": {
+    "amount": 500,
+    "account": "State Bank of India ••0918",
+    "merchant": "Petrol"
+   }
+  },
+  {
+   "text": "chai 30 rupaye nakad",
+   "expect": {
+    "amount": 30,
+    "account": "Cash",
+    "merchant": "Chai"
+   }
+  },
+  {
+   "text": "dmart 2150 kotak 811 card",
+   "expect": {
+    "amount": 2150,
+    "account": "Kotak Mahindra Bank ••6341",
+    "merchant": "Dmart"
+   }
+  }
+ ]
+}

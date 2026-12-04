@@ -26,6 +26,14 @@ export class IncomeRecord {
   @Column({ type: 'text', nullable: true })
   category: string;
 
+  /** 'needs_review': an SMS credit we weren't sure was really money in; left out of totals until answered */
+  @Column({ type: 'text', nullable: true })
+  status: string | null;
+
+  /** The SMS template this came from (smsTemplateKey), so the user's answer can cover the next one */
+  @Column({ name: 'template_key', type: 'text', nullable: true })
+  templateKey: string | null;
+
   @Column({ type: 'bigint', nullable: true, transformer: {
     to: (value: number) => value ? String(value) : null,
     from: (value: string) => value ? Number(value) : null
@@ -42,6 +50,10 @@ export class IncomeRecord {
   /** Hash of the SMS text alone. */
   @Column({ name: 'content_id', type: 'text', nullable: true })
   contentId?: string | null;
+
+  /** `notif_<hash>` of the payment-app notification matched to this row (see sms-dedupe.util.ts). */
+  @Column({ name: 'notif_id', type: 'text', nullable: true })
+  notifId?: string | null;
 
   @Column({ name: 'updated_at', type: 'bigint', transformer: {
     to: (value: number) => value ? String(value) : null,
@@ -71,6 +83,10 @@ export class IncomeRecord {
   /** The person or merchant the user linked this to on the phone (opaque id). */
   @Column({ name: 'counterparty_id', type: 'text', nullable: true })
   counterpartyId?: string | null;
+
+  /** The other side of a self transfer (see Transaction.transferGroupId). */
+  @Column({ name: 'transfer_group_id', type: 'text', nullable: true })
+  transferGroupId?: string | null;
 
   @Column({ name: 'row_version', type: 'bigint', default: 1, transformer: {
     to: (value: bigint | number) => value != null ? String(value) : '1',
