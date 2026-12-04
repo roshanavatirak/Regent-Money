@@ -55,8 +55,9 @@ test('the rules know when they are enough and when the AI should look', () => {
   assert.strictEqual(readSpokenLocally('chai 20 aur auto 50', ACCOUNTS, NOW).confident, false);
   // Unknown purpose
   assert.strictEqual(readSpokenLocally('Sharma ji ko 300 rupaye diye', ACCOUNTS, NOW).confident, false);
-  // Name written in Devanagari needs transliterating
-  assert.strictEqual(readSpokenLocally('स्विगी पे 450 रुपये', ACCOUNTS, NOW).confident, false);
+  // A brand said in Hindi is read on the phone; a Hindi name it doesn't know goes to the AI
+  assert.strictEqual(readSpokenLocally('स्विगी पे 450 रुपये', ACCOUNTS, NOW).confident, true);
+  assert.strictEqual(readSpokenLocally('शर्मा स्टोर पे 450 रुपये', ACCOUNTS, NOW).confident, false);
 });
 
 test('amountWasSpoken', () => {
@@ -98,7 +99,7 @@ test('a payee from the AI is cleaned the same way', () => {
   assert.strictEqual(cleanPayee('Pawar Petroleum', MINE), 'Pawar Petroleum');
 });
 
-test('the voice reader and bank module are the same on the phone and the server', () => {
+test('the voice reader, bank module and category engine are the same on the phone and the server', () => {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8').split(String.fromCharCode(13)).join('');
   const fix = 'Run node scripts/sync-voice-parser.mjs';
   assert.strictEqual(read('../../backend/src/ai/bank-match.ts'), read('./bankMatch.ts'), fix);
@@ -106,6 +107,17 @@ test('the voice reader and bank module are the same on the phone and the server'
     .replace("from '../sync/merchant-tag-rules';", "from '../constants/merchantTagRules';")
     .replace("from './bank-match';", "from './bankMatch';");
   assert.strictEqual(server, read('./voiceParser.ts'), fix);
+  const fromServer = (s: string) =>
+    s
+      .replace("from '../sync/merchant-tag-rules';", "from '../constants/merchantTagRules';")
+      .replace("from './merchant-dictionary';", "from './merchantDictionary';");
+  for (const [app, srv] of [
+    ['./categoryEngine.ts', '../../backend/src/ai/category-engine.ts'],
+    ['./merchantDictionary.ts', '../../backend/src/ai/merchant-dictionary.ts'],
+    ['./transliterate.ts', '../../backend/src/ai/transliterate.ts'],
+  ]) {
+    assert.strictEqual(fromServer(read(srv)), read(app), `${app}: ${fix}`);
+  }
 });
 
 test('clear sentences stay on the phone; unsure ones go to the AI', () => {

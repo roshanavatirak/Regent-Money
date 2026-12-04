@@ -1,36 +1,28 @@
 {
   "notes": [
     {
-      "title": "Payments We Weren't Sure About",
-      "detail": "Unclear bank messages are held back and asked about, instead of landing in Money in or Money out."
+      "title": "Voice Gets the Category Right",
+      "detail": "Say it in Hindi, Hinglish or English: 800+ brands are recognised, even when misheard, and land in the right category."
     },
     {
-      "title": "Remembered Answers",
-      "detail": "Tick “Treat messages like this the same way” once. Change it anytime in Settings → Saved answers."
+      "title": "Names in English",
+      "detail": "“स्विग्गी” shows as Swiggy. Prefer names as you said them? Turn on Settings → Voice → Show names as said."
     },
     {
-      "title": "Automatic Clean-Up",
-      "detail": "Older entries that weren't real payments are removed for you, each with an Undo."
+      "title": "Says When It's Unsure",
+      "detail": "Not sure of a category? Voice entry shows why it picked one and offers the likely ones to tap."
     },
     {
-      "title": "Payment App Alerts",
-      "detail": "Payments are picked up from UPI and bank app notifications too, without double counting."
+      "title": "Learns Once, Everywhere",
+      "detail": "Fix a category or a name once and it sticks, on all your devices, for voice, SMS, scans and manual entry."
     },
     {
-      "title": "Scan Anything",
-      "detail": "Add payments from screenshots, statements or a diary page, and we work out the account."
-    },
-    {
-      "title": "Split Bills & Salary Plan",
-      "detail": "Split a bill with friends, and plan where your salary goes the day it lands."
-    },
-    {
-      "title": "Smarter Voice Entry",
-      "detail": "Voice entry learns from your corrections."
+      "title": "Smarter Auto-Tagging",
+      "detail": "Bank messages and scanned statements now recognise far more shops and apps, and type a name when adding by hand to get the category filled in."
     },
     {
       "title": "Fixes & Polish",
-      "detail": "Sturdier SMS reading, self-transfer linking, a quick home tour and more reliable sync."
+      "detail": "Voice entry no longer stops early on a pause, a clearer message when no account was heard, and smoother sign-up."
     }
   ]
 }

@@ -1459,7 +1459,7 @@
    "expect": {
     "amount": 450,
     "account": "State Bank of India ••0918",
-    "merchant": "चाय"
+    "merchant": "Chai"
    }
   },
   {
@@ -1467,7 +1467,7 @@
    "expect": {
     "amount": 1200,
     "account": "Kotak Mahindra Bank ••6341",
-    "merchant": "पेट्रोल"
+    "merchant": "Petrol"
    }
   },
   {
@@ -1483,7 +1483,7 @@
    "expect": {
     "amount": 2499,
     "account": "State Bank of India ••0918",
-    "merchant": "चाय"
+    "merchant": "Chai"
    }
   },
   {
@@ -1491,7 +1491,7 @@
    "expect": {
     "amount": 350,
     "account": "State Bank of India ••0918",
-    "merchant": "पेट्रोल"
+    "merchant": "Petrol"
    }
   },
   {
@@ -1507,7 +1507,7 @@
    "expect": {
     "amount": 450,
     "account": "Bank of Baroda ••5604",
-    "merchant": "चाय"
+    "merchant": "Chai"
    }
   },
   {
@@ -1515,7 +1515,7 @@
    "expect": {
     "amount": 1200,
     "account": "State Bank of India ••0918",
-    "merchant": "पेट्रोल"
+    "merchant": "Petrol"
    }
   },
   {
@@ -1531,7 +1531,7 @@
    "expect": {
     "amount": 2499,
     "account": "Kotak Mahindra Bank ••6341",
-    "merchant": "चाय"
+    "merchant": "Chai"
    }
   },
   {
@@ -1539,7 +1539,7 @@
    "expect": {
     "amount": 350,
     "account": "Bank of Baroda ••5604",
-    "merchant": "पेट्रोल"
+    "merchant": "Petrol"
    }
   },
   {
@@ -1688,7 +1688,7 @@
   {
    "text": "स्विगी पे 450 रुपये",
    "expect": {
-    "onPhone": false
+    "onPhone": true
    }
   },
   {

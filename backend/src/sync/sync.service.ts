@@ -63,7 +63,8 @@ import { ConfirmDuplicateDto } from './dto/confirm-duplicate.dto';
 import type { PDFExtractOptions } from 'pdf.js-extract';
 import { loadPdfExtract } from './pdf-extract.loader';
 import { reconcileCashTopups, ReadAmount } from './cash-wallet-topups';
-import { predictTag } from './merchant-tag-rules';
+import { categoryForTransaction, merchantKey, prepareRules } from '../ai/category-engine';
+import { cleanAliases, MAX_ALIASES_PER_USER, type AliasRow } from './merchant-aliases';
 import { normalizeScanCategory } from '../ai/ai.service';
 
 /** Tags that only make sense for money coming in. */
@@ -539,6 +540,16 @@ export class SyncService implements OnModuleInit {
       `);
       await this.dataSource.query(`
         CREATE INDEX IF NOT EXISTS idx_user_merchant_lookup ON finance.user_merchant_tags(user_id, merchant_normalized);
+      `);
+      // Names the user gave payees on the voice review screen (merchant-aliases.ts)
+      await this.dataSource.query(`
+        CREATE TABLE IF NOT EXISTS finance.user_merchant_aliases (
+          user_id UUID NOT NULL,
+          spoken_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (user_id, spoken_key)
+        );
       `);
       // Tags the user created themselves ("Your tags"), so every device shows the same list
       await this.dataSource.query(`
@@ -1327,16 +1338,42 @@ export class SyncService implements OnModuleInit {
     return this.getCustomTags(userId);
   }
 
+  /** Names the user gave payees, oldest first (the phone keeps the newest when it trims). */
+  async getMerchantAliases(userId: string): Promise<Array<AliasRow & { updatedAt: number }>> {
+    const rows = await this.dataSource.query(
+      `SELECT spoken_key, name, updated_at FROM finance.user_merchant_aliases
+       WHERE user_id = $1 ORDER BY updated_at ASC LIMIT $2`,
+      [userId, MAX_ALIASES_PER_USER],
+    );
+    return rows.map((r: any) => ({ spokenKey: r.spoken_key, name: r.name, updatedAt: Number(r.updated_at) }));
+  }
+
+  /** Saves aliases ({ aliases: [{ spoken, name }] }); the newest 500 per user are kept. */
+  async saveMerchantAliases(userId: string, body: unknown): Promise<{ saved: number }> {
+    const list = cleanAliases(body);
+    if (!list.length) return { saved: 0 };
+    await this.dataSource.query(
+      `INSERT INTO finance.user_merchant_aliases (user_id, spoken_key, name, updated_at)
+       SELECT $1, t.k, t.n, $4 FROM unnest($2::text[], $3::text[]) AS t(k, n)
+       ON CONFLICT (user_id, spoken_key) DO UPDATE SET name = EXCLUDED.name, updated_at = EXCLUDED.updated_at`,
+      [userId, list.map((a) => a.spokenKey), list.map((a) => a.name), Date.now()],
+    );
+    await this.dataSource.query(
+      `DELETE FROM finance.user_merchant_aliases WHERE user_id = $1 AND spoken_key IN (
+         SELECT spoken_key FROM finance.user_merchant_aliases WHERE user_id = $1
+         ORDER BY updated_at DESC OFFSET $2)`,
+      [userId, MAX_ALIASES_PER_USER],
+    );
+    return { saved: list.length };
+  }
+
   private static readonly MAX_CUSTOM_TAGS = 100;
   private static readonly MAX_CUSTOM_TAG_LENGTH = 40;
 
   async saveMerchantTagRule(userId: string, merchant: string, tag: string) {
     if (!merchant || !tag) return null;
-    const norm = merchant
-      .toLowerCase()
-      .replace(/[^\w\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    // Same key as the app (normalizeMerchantName): Hindi names are kept, not emptied
+    const norm = merchantKey(merchant);
     if (!norm) return null;
 
     let existing = await this.userMerchantTagRepository.findOne({
@@ -1367,11 +1404,8 @@ export class SyncService implements OnModuleInit {
 
   async deleteMerchantTagRule(userId: string, merchant: string) {
     if (!merchant) return { success: false };
-    const norm = merchant
-      .toLowerCase()
-      .replace(/[^\w\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    // Same key as the app (normalizeMerchantName): Hindi names are kept, not emptied
+    const norm = merchantKey(merchant);
     if (!norm) return { success: false };
 
     const existing = await this.userMerchantTagRepository.findOne({
@@ -1927,52 +1961,28 @@ export class SyncService implements OnModuleInit {
     /** The parser's SmsKind ("card_bill_payment", "emi_debit"...), checked after the user's rules */
     kind?: string,
   ): Promise<string> {
-    const name = (merchantName || '')
-      .toLowerCase()
-      .replace(/[^\w\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const name = merchantKey(merchantName);
 
     if (!name && !body) return 'miscellaneous';
 
-    // 1. Check preloaded user rules (in-memory to eliminate N+1 database queries)
+    // 1. The user's own rules: same name, same sound, or every word of a saved name (never part
+    // of a word: a rule for "ola" doesn't tag "Coca Cola"). Same matching as the app (findSavedRule).
     // Rules passed in (even an empty list: the user has none) mean no database lookup per row
-    if (preloadedUserRules) {
-      const direct = preloadedUserRules.find((r) => r.merchantNormalized === name);
-      if (direct && direct.tag) {
-        return direct.tag;
-      }
-      const fuzzy = preloadedUserRules.find(
-        (r) => name.includes(r.merchantNormalized) || r.merchantNormalized.includes(name)
-      );
-      if (fuzzy && fuzzy.tag) {
-        return fuzzy.tag;
-      }
-    } else if (userId) {
-      // Fallback: Check user learned memory if userId provided and no preloaded rules
-      try {
-        const learned = await this.userMerchantTagRepository.findOne({
-          where: { userId, merchantNormalized: name },
-        });
-        if (learned && learned.tag) {
-          return learned.tag;
-        }
-
-        const allUserRules = await this.userMerchantTagRepository.find({
-          where: { userId },
-        });
-        for (const rule of allUserRules) {
-          if (name.includes(rule.merchantNormalized) || rule.merchantNormalized.includes(name)) {
-            return rule.tag;
-          }
-        }
-      } catch (err: any) {
-        this.logger.warn(`Failed to check user merchant rules: ${err.message}`);
-      }
+    let rules = preloadedUserRules;
+    if (!rules && userId) {
+      rules = await this.userMerchantTagRepository.find({ where: { userId } }).catch((err: any) => {
+        this.logger.warn(`Failed to check user merchant rules: ${err?.message || err}`);
+        return [];
+      });
     }
+    const prepared =
+      rules && rules.length && name
+        ? prepareRules(rules.filter((r) => r && r.tag).map((r) => ({ merchant: r.merchantNormalized, category: r.tag })))
+        : undefined;
 
-    // 2. Shared auto-tag rules (same as the app: merchant-tag-rules.ts)
-    return predictTag(merchantName, body, 'debit', false, kind);
+    // 2. Then what the message says, the brand dictionary and the shared rules: the same engine
+    // as the app's SMS tagging and voice entry (category-engine.ts)
+    return categoryForTransaction({ merchant: merchantName, body, type: 'debit', kind, rules: prepared }).category;
   }
 
   /**
@@ -1987,7 +1997,7 @@ export class SyncService implements OnModuleInit {
   ): Promise<string> {
     const ai = normalizeScanCategory(tx.category);
     if (tx.type === 'credit') {
-      return ai && SCAN_CREDIT_TAGS.has(ai) ? ai : predictTag(tx.merchant, undefined, 'credit');
+      return ai && SCAN_CREDIT_TAGS.has(ai) ? ai : categoryForTransaction({ merchant: tx.merchant, type: 'credit' }).category;
     }
     const ruled = await this.classifyCategory(tx.merchant, userId, userRules);
     if (ruled !== 'miscellaneous') return ruled;
@@ -3169,7 +3179,7 @@ export class SyncService implements OnModuleInit {
       // Same rules as the app: salary, refund/cashback, interest, money from yourself, else Money in
       category: item.category
         ? item.category.toLowerCase()
-        : predictTag(item.merchant, item.body, 'credit', !!item.isSalary, item.kind),
+        : categoryForTransaction({ merchant: item.merchant, body: item.body, type: 'credit', isSalary: !!item.isSalary, kind: item.kind }).category,
       timestamp: item.timestamp,
       bankProfileId: item.bankProfileId ?? null,
       smsId: item.smsId || item.contentId || null,

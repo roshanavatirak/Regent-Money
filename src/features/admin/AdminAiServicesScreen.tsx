@@ -24,6 +24,21 @@ import { BrandSwitch } from '../../components/BrandSwitch';
 import { DateTimePickerSheet } from '../../components/DateTimePickerSheet';
 import { useAuthStore } from '../../store';
 import { apiFetch } from '../../services/apiClient';
+
+/** What picked a voice entry's category, in words (category engine sources). */
+const CATEGORY_SOURCE_LABEL: Record<string, string> = {
+  rule: 'Saved rule',
+  history: 'Past choices',
+  custom: 'Own tag',
+  said: 'Word said',
+  brand: 'Known brand',
+  self: 'Own account',
+  shared_rules: 'Shared rules',
+  person: 'Person',
+  direction: 'Money in/out',
+  ai: 'AI',
+  none: 'No guess',
+};
 import { aiStatus, formatBackTime, type AiServiceStatus } from '../../services/aiStatusService';
 import {
   useAdminTheme,
@@ -75,7 +90,12 @@ export const AdminAiServicesScreen: React.FC = () => {
   const [saving, setSaving] = useState<string | null>(null);
   const [pausing, setPausing] = useState<{ svc: AdminAiService; edit: boolean } | null>(null);
   // How often people fix each field of a voice entry (last 30 days)
-  const [voiceAccuracy, setVoiceAccuracy] = useState<{ entries: number; fields: { field: string; corrected: number; total: number; rate: number | null }[] } | null>(null);
+  const [voiceAccuracy, setVoiceAccuracy] = useState<{
+    entries: number;
+    fields: { field: string; corrected: number; total: number; rate: number | null }[];
+    /** Per category source: how often the category it picked was fixed (flagged above 5%). */
+    categorySources?: { source: string; corrected: number; total: number; rate: number | null; flagged: boolean }[];
+  } | null>(null);
   useEffect(() => {
     apiFetch('/admin/ai/voice-accuracy')
       .then((r) => (r.ok ? r.json() : null))
@@ -271,6 +291,26 @@ export const AdminAiServicesScreen: React.FC = () => {
                     </View>
                   ))}
                 </View>
+                {voiceAccuracy.categorySources?.length ? (
+                  <>
+                    <SectionLabel right={<Text style={subText}>red above 5%</Text>}>Voice: category fixed, by source</SectionLabel>
+                    <View style={[styles.group, { backgroundColor: p.card, borderColor: p.line }]}>
+                      {voiceAccuracy.categorySources.map((s, i) => (
+                        <View key={s.source} style={[styles.change, i > 0 && { borderTopWidth: 1, borderTopColor: p.divider }]}>
+                          <Text style={[{ flex: 1, fontSize: 14, color: p.text }, ff(font.bodySemi, '600')]}>
+                            {CATEGORY_SOURCE_LABEL[s.source] ?? s.source}
+                          </Text>
+                          <Text style={[{ fontSize: 14, color: s.flagged ? p.danger : p.text }, ff(font.bodyBold, '700')]}>
+                            {s.rate === null ? '–' : `${s.rate}%`}
+                          </Text>
+                          <Text style={[subText, { marginLeft: 8 }]}>
+                            {s.corrected}/{s.total}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </>
+                ) : null}
               </>
             ) : null}
 

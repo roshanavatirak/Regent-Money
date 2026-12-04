@@ -40,6 +40,8 @@ export const CASCADE_DELETE_TABLES = [
   { schema: 'finance', table: 'subscription_tracking', column: 'user_id' },
   { schema: 'finance', table: 'transactions', column: 'user_id' },
   { schema: 'finance', table: 'user_merchant_tags', column: 'user_id' },
+  { schema: 'finance', table: 'user_merchant_aliases', column: 'user_id' },
+  { schema: 'finance', table: 'user_custom_tags', column: 'user_id' },
   { schema: 'wealth', table: 'assets', column: 'user_id' },
   { schema: 'wealth', table: 'goal_contributions', column: 'user_id' },
   { schema: 'wealth', table: 'goal_history', column: 'user_id' },

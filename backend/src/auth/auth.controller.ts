@@ -37,6 +37,19 @@ export class AuthController {
     return this.withTokenPair(req, await this.authService.signUp(body), true);
   }
 
+  /**
+   * Sign-up, one step at a time: { email } or { phone } → { ok: true } or { ok: false, field,
+   * message }. Says no more than the final sign-up already does; tightly limited per IP so it
+   * can't be used to list who has an account.
+   */
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('signup/check')
+  @HttpCode(HttpStatus.OK)
+  async checkSignupField(@Body() body: { email?: string; phone?: string }) {
+    const problem = await this.authService.checkSignupField(body);
+    return problem ? { ok: false, ...problem } : { ok: true };
+  }
+
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @Post('login')
   @HttpCode(HttpStatus.OK)

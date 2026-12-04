@@ -12,13 +12,17 @@ import { getBackendUrl } from '../config/api';
 import { getCashProfile } from './cashService';
 import { tagLearningService } from './tagLearningService';
 import { getCategory } from '../constants/categories';
-import { readSpokenLocally } from './voiceLocalRead';
+import { amountClearlySaid, readSpokenLocally } from './voiceLocalRead';
 import { learnedAccountFor } from '../features/voice/voiceLearning';
+import { withEngineCategory, type CategoryHints } from '../features/voice/draftCategory';
+import { voiceNamesAsSaid } from '../features/voice/voiceSettings';
+import { merchantAliasService } from './merchantAliasService';
+import { getCategoryHistory } from './categoryHistory';
 import { apiFetch } from './apiClient';
 
 export type VoiceLanguage = 'hi' | 'en';
 
-export interface VoiceDraft {
+export interface VoiceDraft extends CategoryHints {
   type: 'debit' | 'credit';
   amount: number | null;
   merchant: string;
@@ -83,7 +87,7 @@ export async function sendVoiceRecording(fileUri: string, lang: VoiceLanguage): 
     if (json?.status === 'no_speech') return { ok: false, problem: 'no_speech' };
     if (json?.status === 'not_a_transaction') return { ok: false, problem: 'not_a_transaction', transcript };
 
-    const drafts = toDrafts(json?.drafts);
+    const drafts = toDrafts(json?.drafts).map((d) => categorise(d, transcript, true));
     if (drafts.length === 0) return { ok: false, problem: 'not_a_transaction', transcript };
     return { ok: true, transcript, drafts };
   } catch (e: any) {
@@ -111,7 +115,32 @@ const toDrafts = (list: any): VoiceDraft[] =>
       date: typeof d.date === 'string' ? d.date : null,
       time: typeof d.time === 'string' ? d.time : null,
       amountVerified: d.amountVerified === true,
+      categoryEvidence: typeof d.categoryEvidence === 'string' ? d.categoryEvidence : null,
     }));
+
+/**
+ * The category engine on a draft, with this person's saved rules and tags: the payee in English,
+ * the category with how sure it is, and the options to offer. Falls back to the draft as it was.
+ */
+const categorise = (draft: VoiceDraft, transcript: string, fromAi: boolean): VoiceDraft => {
+  try {
+    const rules = Object.entries(tagLearningService.getLearnedMap()).map(([merchant, tag]) => ({
+      merchant,
+      category: getCategory(tag).id,
+    }));
+    const customTags = tagLearningService.getCustomTags().map((name) => ({ id: getCategory(name).id, label: name }));
+    return withEngineCategory(draft, transcript, {
+      rules,
+      customTags,
+      fromAi,
+      namesAsSaid: voiceNamesAsSaid(),
+      aliases: merchantAliasService.getAll(),
+      history: getCategoryHistory(),
+    });
+  } catch {
+    return draft;
+  }
+};
 
 /** How long the app waits for the AI to read a sentence before using its own rules. */
 const TEXT_TIMEOUT_MS = 9000;
@@ -119,11 +148,13 @@ const TEXT_TIMEOUT_MS = 9000;
 /**
  * Words the phone's own recogniser heard -> drafts.
  *
- *   1. The rules on the phone read the sentence. When they are sure, that is the answer:
- *      nothing leaves the phone and the review screen opens at once.
+ *   1. The rules on the phone read the sentence and the category engine names the payee and
+ *      category. When they are sure, that is the answer: nothing leaves the phone and the review
+ *      screen opens at once.
  *   2. Otherwise the text (never audio) goes to the AI, which is better with names,
  *      Devanagari and several transactions in one sentence.
- *   3. If the AI can't be reached, the rules' reading is used anyway, flagged for checking.
+ *   3. If the AI can't be reached, the rules' reading is used anyway. Its amount is flagged for
+ *      checking unless it was clearly said (amountClearlySaid).
  *
  * Never throws.
  */
@@ -133,13 +164,16 @@ export async function understandSpokenText(text: string): Promise<VoiceOutcome> 
 
   const accounts = spokenAccountNames();
   const local = readSpokenLocally(transcript, accounts);
-  const localDraft: VoiceDraft = { ...local.draft, amountVerified: local.draft.amount !== null };
-  if (local.confident) return { ok: true, transcript, drafts: [localDraft] };
+  const localDraft = categorise({ ...local.draft, amountVerified: local.draft.amount !== null }, transcript, false);
+  // The engine sure of the category (a brand, a saved rule, a category word) is as good as the
+  // rules being sure: "स्विग्गी पर 400" or "शर्मा जनरल स्टोर 640" need no AI
+  const engineSure = local.structureOk && local.notes.leftover.length === 0 && localDraft.categoryBand === 'sure';
+  if (local.confident || engineSure) return { ok: true, transcript, drafts: [localDraft] };
 
   const usable = local.draft.amount !== null;
   const fromRules = (): VoiceOutcome =>
     usable
-      ? { ok: true, transcript, drafts: [{ ...localDraft, amountVerified: false }] }
+      ? { ok: true, transcript, drafts: [{ ...localDraft, amountVerified: amountClearlySaid(transcript, local.draft.amount) }] }
       : { ok: false, problem: 'not_a_transaction', transcript };
 
   const token = authService.getAccessToken();
@@ -165,7 +199,7 @@ export async function understandSpokenText(text: string): Promise<VoiceOutcome> 
     if (!res.ok) return fromRules();
     const json = await res.json();
     if (json?.status === 'not_a_transaction') return { ok: false, problem: 'not_a_transaction', transcript };
-    const drafts = toDrafts(json?.drafts);
+    const drafts = toDrafts(json?.drafts).map((d) => categorise(d, transcript, true));
     return drafts.length ? { ok: true, transcript, drafts } : fromRules();
   } catch {
     // Offline, timed out, or the server is down: the rules' reading still gets the person to review
@@ -225,8 +259,12 @@ export const suggestedVoiceAccounts = (n = 3): string[] => {
     .slice(0, n);
 };
 
-/** The person's own "Always tag X as Y" rule beats the AI's guess. */
+/**
+ * The category the review screen starts on. The category engine already used the person's own
+ * "Always tag" rules; a draft it didn't see falls back to the old lookup.
+ */
 export const resolveDraftCategory = (draft: VoiceDraft): string => {
+  if (draft.categoryBand) return getCategory(draft.category).id;
   const learned = draft.merchant ? tagLearningService.getLearnedTag(draft.merchant) : null;
   const fallback = draft.type === 'credit' ? 'money_received' : 'miscellaneous';
   return getCategory(learned || draft.category || fallback).id;
@@ -250,10 +288,14 @@ export const resolveDraftTimestamp = (draft: VoiceDraft, now = Date.now()): numb
  * accuracy can be followed release to release. Only these yes/no answers are sent: never the
  * words, amount, payee or account.
  */
-export function reportVoiceCorrections(fields: { amount: boolean; account: boolean; note: boolean; category: boolean; type: boolean }) {
+export function reportVoiceCorrections(
+  fields: { amount: boolean; account: boolean; note: boolean; category: boolean; type: boolean },
+  /** What picked the category and how sure it was (no words), so each source's fix rate can be followed. */
+  category?: { source: string; band: string },
+) {
   apiFetch('/ai/voice-feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields }),
+    body: JSON.stringify(category ? { fields, category } : { fields }),
   }).catch(() => {});
 }

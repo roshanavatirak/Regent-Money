@@ -59,6 +59,10 @@ import {
 } from '../services/voiceEntryService';
 import { isLocalVoiceAvailable, startLocalVoice } from '../services/voiceRecognizer';
 import { useVoiceDiscovery } from '../features/voice/voiceDiscovery';
+import { showVoiceUnavailable } from '../features/voice/openVoiceEntry';
+import { useAiService } from '../services/aiStatusService';
+import { tagLearningService } from '../services/tagLearningService';
+import { merchantAliasService } from '../services/merchantAliasService';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
@@ -228,6 +232,20 @@ export const VoiceEntryScreen: React.FC = () => {
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate('Main');
   }, [navigation]);
+
+  // Voice busy or turned off by an admin (found on opening, or while open): leave and say why.
+  // Leaving stops the recording (the unmount cleanup below).
+  const voiceAi = useAiService('voice');
+  // Rules and names saved on other devices, fetched while the person speaks (cached ones work meanwhile)
+  useEffect(() => {
+    tagLearningService.syncWithBackend().catch(() => {});
+    merchantAliasService.syncWithBackend().catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (voiceAi.live) return;
+    showVoiceUnavailable();
+    close();
+  }, [voiceAi.live, close]);
 
   const isCurrent = (myRun: number) => alive.current && myRun === run.current;
 

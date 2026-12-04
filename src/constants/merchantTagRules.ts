@@ -51,7 +51,7 @@ export const TAG_RULES: TagRule[] = [
   {
     tag: 'emi_loans',
     merchant: [
-      'emi', 'loan', 'loans', 'bajaj finserv', 'bajaj finance', 'home credit', 'kreditbee', 'lazypay', 'simpl',
+      'emi', 'loan', 'loans', 'bajaj finserv', 'bajaj finance', 'home credit', 'kreditbee', 'lazypay', '=simpl',
       'tata capital', 'hdb financial', 'muthoot', 'moneyview', 'navi loan',
     ],
   },

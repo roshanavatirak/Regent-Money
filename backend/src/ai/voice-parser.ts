@@ -29,15 +29,52 @@ export interface VoiceDraft {
 
 const DEVANAGARI_DIGITS = '०१२३४५६७८९';
 
-/** Lower-cases, turns Devanagari digits into 0-9, and joins "1,200" into "1200". */
+/**
+ * Brands and everyday payees said in Hindi, as their English names: "स्विग्गी" is Swiggy, so
+ * it gets Swiggy's category and shows as "Swiggy". Keys are written without the nukta dot
+ * (ज़ = ज), which is stripped before lookup, so both spellings match.
+ */
+export const HINDI_BRANDS: Record<string, string> = {
+  स्विग्गी: 'swiggy', स्विगी: 'swiggy', स्वीगी: 'swiggy',
+  जोमैटो: 'zomato', जोमाटो: 'zomato', जमैटो: 'zomato',
+  ब्लिंकिट: 'blinkit', ब्लिंकइट: 'blinkit', जेप्टो: 'zepto', इंस्टामार्ट: 'instamart',
+  बिगबास्केट: 'bigbasket', बिगबास्किट: 'bigbasket', डंजो: 'dunzo',
+  अमेजन: 'amazon', अमेजॉन: 'amazon', एमेजॉन: 'amazon', फ्लिपकार्ट: 'flipkart', फ्लिपकाट: 'flipkart',
+  मिंत्रा: 'myntra', मिन्त्रा: 'myntra', अजियो: 'ajio', नायका: 'nykaa', नाइका: 'nykaa', मीशो: 'meesho',
+  // Not ओला: it is also the Hindi word for hail
+  उबर: 'uber', ऊबर: 'uber', रैपिडो: 'rapido', रेपिडो: 'rapido',
+  आईआरसीटीसी: 'irctc', रेडबस: 'redbus', मेकमायट्रिप: 'makemytrip',
+  नेटफ्लिक्स: 'netflix', हॉटस्टार: 'hotstar', स्पॉटिफाई: 'spotify', स्पोटिफाई: 'spotify', यूट्यूब: 'youtube',
+  डीमार्ट: 'dmart', जियोमार्ट: 'jiomart', स्टारबक्स: 'starbucks', डोमिनोज: 'dominos', डोमिनोस: 'dominos',
+  मैकडॉनल्ड्स: 'mcdonalds', मैकडोनाल्ड्स: 'mcdonalds', मैकडी: 'mcdonalds', केएफसी: 'kfc', सबवे: 'subway',
+  फार्मईजी: 'pharmeasy', फार्मइजी: 'pharmeasy', नेटमेड्स: 'netmeds', अपोलो: 'apollo',
+  बुकमायशो: 'bookmyshow', डेकाथलॉन: 'decathlon', डेकाथलन: 'decathlon', आइकिया: 'ikea', क्रोमा: 'croma',
+  तनिष्क: 'tanishq', लेंसकार्ट: 'lenskart', अर्बनक्लैप: 'urbanclap', अर्बनकंपनी: 'urbancompany',
+  चाय: 'chai', पेट्रोल: 'petrol', डीजल: 'diesel',
+  जियो: 'jio', एयरटेल: 'airtel', बीएसएनएल: 'bsnl', टाटास्काई: 'tatasky', डिशटीवी: 'dishtv',
+};
+
+/** Letters with a nukta written as one character (U+0958-U+095F) and as two: both -> the plain letter. */
+const NUKTA_LETTERS = 'कखगजडढफय';
+const withoutNukta = (s: string): string =>
+  s.replace(/[\u0958-\u095F]/g, (c) => NUKTA_LETTERS[c.charCodeAt(0) - 0x0958]).replace(/\u093C/g, '');
+
+/** Each run of Devanagari letters that is a known brand becomes its English name. */
+const englishBrands = (text: string): string =>
+  text.replace(/[\u0900-\u0963\u0966-\u097F]+/g, (run) => HINDI_BRANDS[withoutNukta(run)] ?? run);
+
+/**
+ * Lower-cases, turns Devanagari digits into 0-9, joins "1,200" into "1200", and writes known
+ * brands said in Hindi in English ("स्विग्गी" -> "swiggy").
+ */
 export const normalizeSpoken = (raw: string): string =>
-  joinSpelledLetters(String(raw || '')
+  joinSpelledLetters(englishBrands(String(raw || '')
     .toLowerCase()
     .replace(/[०-९]/g, (d) => String(DEVANAGARI_DIGITS.indexOf(d)))
     .replace(/(\d),(?=\d)/g, '$1')
     .replace(/[“”"'‘’।|]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim());
+    .trim()));
 
 /* ------------------------------------------------------------------ */
 /* Numbers said as words                                               */
@@ -774,7 +811,9 @@ export const readSentence = (
     null;
   const amount = best ? Math.round(best.value * 100) / 100 : null;
 
-  const credit = CREDIT_WORDS.some((w) => hasWord(joined, w));
+  // "ghar aaya" is coming home and "income tax" is a payment: not money coming in
+  const forDirection = joined.replace(/\b(ghar|office|wapas) (aaya|aaye|aayi|aa gaya|aa gaye)\b/g, ' ').replace(/\bincome tax\b/g, 'tax');
+  const credit = CREDIT_WORDS.some((w) => hasWord(forDirection, w));
   const debit = DEBIT_WORDS.some((w) => hasWord(joined, w));
   const type: 'debit' | 'credit' = credit && !debit ? 'credit' : 'debit';
 

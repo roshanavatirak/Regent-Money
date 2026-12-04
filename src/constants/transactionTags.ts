@@ -4,7 +4,7 @@
  * icons, pastel backgrounds, and comprehensive Indian merchant brand mappings.
  */
 
-import { predictTag } from './merchantTagRules';
+import { categoryForTransaction, prepareRuleMap } from '../services/categoryEngine';
 
 export interface TransactionTagDef {
   id: string;
@@ -332,16 +332,20 @@ export function normalizeMerchantName(name: string): string {
   if (!name) return '';
   return name
     .toLowerCase()
-    .replace(/[^\w\s]/g, ' ')
+    // Hindi (Devanagari, with its vowel signs) and accented letters stay: a name said in Hindi
+    // ("शर्मा स्टोर") must not become "" and so never match a saved "Always tag" rule.
+    // Plain ranges, not Unicode classes: older phones' JavaScript engines may not support them.
+    .replace(/[^a-z0-9_\s\u00C0-\u024F\u0900-\u0963\u0966-\u097F]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * Predicts the tag for a transaction:
- * 1. The user's own "Always tag" choices (exact merchant, then a merchant that contains it)
- * 2. The shared rules in merchantTagRules.ts (self transfer, money in, brands, payments to people)
- * 3. 'miscellaneous' when nothing fits (never a guessed 'shopping')
+ * Predicts the tag for a transaction with the same engine as voice (categoryForTransaction):
+ * 1. The user's own "Always tag" choices (same name, same sound, or all its words: findSavedRule)
+ * 2. What the SMS says (card bill, salary, EMI, ATM, self transfer) from merchantTagRules.ts
+ * 3. The brand dictionary (merchantDictionary.ts) and clear category words in the name
+ * 4. The shared rules on the name, else 'miscellaneous' (never a guessed 'shopping')
  */
 export function predictTagForTransaction(
   merchant: string,
@@ -368,18 +372,9 @@ export function predictTagForTransaction(
   }
 
   const normMerchant = normalizeMerchantName(merchant);
-  if (userLearnedTags && normMerchant) {
-    if (userLearnedTags[normMerchant]) {
-      return userLearnedTags[normMerchant];
-    }
-    for (const [learnedMerchant, tag] of Object.entries(userLearnedTags)) {
-      if (normMerchant.includes(learnedMerchant) || learnedMerchant.includes(normMerchant)) {
-        return tag;
-      }
-    }
-  }
-
-  return predictTag(merchant, body, type, isSalary, kind);
+  if (userLearnedTags && normMerchant && userLearnedTags[normMerchant]) return userLearnedTags[normMerchant];
+  const rules = userLearnedTags ? prepareRuleMap(userLearnedTags) : undefined;
+  return categoryForTransaction({ merchant, body, type, isSalary, kind, rules }).category;
 }
 
 /**

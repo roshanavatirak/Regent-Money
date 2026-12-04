@@ -30,18 +30,21 @@ import { getCategory } from '../../constants/categories';
 import { getBankCode, niceName } from '../../constants/bankBrand';
 import { isCashProfile } from '../../services/cashService';
 import { tagLearningService } from '../../services/tagLearningService';
+import { merchantAliasService } from '../../services/merchantAliasService';
+import { recordCategoryChoice } from '../../services/categoryHistory';
 import { addTransaction } from '../../services/addTransaction';
 import {
   VoiceDraft,
   resolveDraftAccount,
   resolveDraftCategory,
   resolveDraftTimestamp,
-  suggestedVoiceAccounts,
   spokenAccountNames,
   reportVoiceCorrections,
+  voiceAccountLabel,
 } from '../../services/voiceEntryService';
+import { accountPrompt } from './accountPrompt';
 import { readSpokenLocally } from '../../services/voiceLocalRead';
-import { highlightSentence, learnAccountWord, learnNote, learnedNote } from './voiceLearning';
+import { highlightSentence, learnAccountWord, learnedNote } from './voiceLearning';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
@@ -129,13 +132,23 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
   const [type, setType] = useState<'debit' | 'credit'>(draft.type);
   const [amountStr, setAmountStr] = useState(draft.amount ? String(draft.amount) : '');
   const [category, setCategory] = useState(() => resolveDraftCategory(draft));
-  // A note this person corrected before for the same words wins over the reader's
-  const [note, setNote] = useState(() => learnedNote(draft.merchant) ?? draft.merchant);
+  // The person picked the category themselves (sheet or chip): the engine's hints step aside
+  const [categoryPicked, setCategoryPicked] = useState(false);
+  const pickCategory = (tag: string) => {
+    setCategory(tag);
+    setCategoryPicked(true);
+  };
+  // The category engine already applied names this person chose before; older drafts use the old notes
+  const [note, setNote] = useState(() => (draft.categoryBand ? draft.merchant : learnedNote(draft.merchant) ?? draft.merchant));
   const [timestamp, setTimestamp] = useState(() => resolveDraftTimestamp(draft));
   const [account, setAccount] = useState(() => resolveDraftAccount(draft.account, transcript));
   // What the form started with, to tell which fields the person corrected
   const start = useRef({ account: account.id, category, type: draft.type, amount: draft.amount, note });
-  const said = useMemo(() => highlightSentence(transcript, draft, spokenAccountNames()), [transcript, draft]);
+  // Mark the payee by the words as said: "Sharma General Store" was said "शर्मा जनरल स्टोर"
+  const said = useMemo(
+    () => highlightSentence(transcript, { ...draft, merchant: draft.spokenMerchant ?? draft.merchant }, spokenAccountNames()),
+    [transcript, draft],
+  );
   const [amountChecked, setAmountChecked] = useState(draft.amountVerified && draft.amount !== null);
   const [rememberRule, setRememberRule] = useState<boolean | null>(null);
 
@@ -163,9 +176,10 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
     () => (account.id ? bankProfiles.find((b) => b.id === account.id) || null : null),
     [bankProfiles, account.id],
   );
-  const quickAccounts = useMemo(
-    () => suggestedVoiceAccounts(3).map((id) => bankProfiles.find((b) => b.id === id)).filter(Boolean) as typeof bankProfiles,
-    [bankProfiles],
+  // A bank was said but isn't one of theirs, or fits several accounts: say so above "Choose account"
+  const prompt = useMemo(
+    () => accountPrompt(transcript, bankProfiles.map((b) => ({ id: b.id, label: voiceAccountLabel(b) }))),
+    [transcript, bankProfiles],
   );
 
   /* ---------------- Derived ---------------- */
@@ -183,17 +197,22 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
     account: isDark ? '#7DB8FF' : '#1450A3',
     payee: isDark ? '#FFB547' : '#8A5A00',
   };
-  const catLabel = getCategory(category).label;
+  // What the category engine said: sure (a reason), check (options to tap) or choose (no guess yet)
+  const band = categoryPicked ? undefined : draft.categoryBand;
+  const needsCategory = band === 'choose';
+  const categoryChips = band === 'check' || band === 'choose' ? (draft.categoryOptions ?? []).slice(0, 3) : [];
+  const catLabel = needsCategory ? 'Choose a category' : getCategory(category).label;
+  const categoryWhy = band === 'sure' || band === 'check' ? draft.categoryReason || '' : '';
   const payee = niceName(note.trim()) || (isCredit ? 'Money received' : 'Payment');
   const bankName = selectedBank?.bankName;
   const currentBal = Number(selectedBank?.currentBalance) || 0;
   const newBal = isCredit ? currentBal + parsedAmount : currentBal - parsedAmount;
-  const canSave = parsedAmount > 0 && !!selectedBank;
+  const canSave = parsedAmount > 0 && !!selectedBank && !needsCategory;
 
   const ink = colors.text;
   const muted = colors.textSecondary;
   const pageBg = isDark ? colors.background : '#F3F6F4';
-  const band = isCredit ? (isDark ? '#0F2A1E' : '#E4F4EA') : isDark ? '#2A1512' : '#FFEFEA';
+  const bandBg = isCredit ? (isDark ? '#0F2A1E' : '#E4F4EA') : isDark ? '#2A1512' : '#FFEFEA';
   const accentText = isCredit ? (isDark ? LIME : '#0B6B3A') : isDark ? '#FFA8A8' : '#B42318';
   const chip = isDark ? 'rgba(255,255,255,0.08)' : '#FFFFFF';
   const line = isDark ? colors.border : '#E1E9E4';
@@ -218,28 +237,37 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
     // Keep a category that fits the new direction
     const id = getCategory(category).id;
     if (nextType === 'credit' && !['salary', 'money_received', 'investment', 'cashback', 'interest', 'self_transfer'].includes(id)) {
-      setCategory('money_received');
+      pickCategory('money_received');
     } else if (nextType === 'debit' && ['salary', 'money_received', 'cashback', 'interest'].includes(id)) {
       setCategory('miscellaneous');
+      setCategoryPicked(false);
     }
   };
 
   /** Remember what the person fixed, and count which fields needed fixing (no words are sent). */
   const learnFromCorrections = () => {
     const was = start.current;
-    if (draft.merchant && note.trim() !== draft.merchant.trim()) learnNote(draft.merchant, note);
+    // Renamed: the words as said and the name read both become this name next time, on every device
+    if (draft.merchant && note.trim() !== draft.merchant.trim()) {
+      merchantAliasService.save([draft.spokenMerchant ?? '', draft.merchant], note);
+    }
+    // What they kept or picked for this payee counts towards next time
+    if (note.trim() || draft.merchant) recordCategoryChoice(note.trim() || draft.merchant, category);
     // No account was understood and they picked one: one word the reader couldn't place is their name for it
     if (!draft.account && selectedBank && !account.said) {
       const unknown = readSpokenLocally(transcript, spokenAccountNames()).notes.leftover;
       if (unknown.length === 1) learnAccountWord(unknown[0], selectedBank.id);
     }
-    reportVoiceCorrections({
-      amount: parsedAmount !== (was.amount ?? 0),
-      account: selectedBank?.id !== was.account,
-      note: note.trim() !== was.note.trim(),
-      category: category !== was.category,
-      type: type !== was.type,
-    });
+    reportVoiceCorrections(
+      {
+        amount: parsedAmount !== (was.amount ?? 0),
+        account: selectedBank?.id !== was.account,
+        note: note.trim() !== was.note.trim(),
+        category: category !== was.category,
+        type: type !== was.type,
+      },
+      draft.categoryBand ? { source: draft.categorySource ?? 'none', band: draft.categoryBand } : undefined,
+    );
   };
 
   const save = async () => {
@@ -255,6 +283,11 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
       setBankModalOpen(true);
       return;
     }
+    if (needsCategory) {
+      setErrorText('Choose a category.');
+      setTagSheet(true);
+      return;
+    }
     setSaving(true);
     setErrorText('');
     try {
@@ -266,7 +299,10 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
         note: note.trim(),
         timestamp,
       });
-      if (rememberRule && note.trim()) tagLearningService.saveLearnedTag(note.trim(), category).catch(() => {});
+      // A category the person changed is remembered for this payee ("Always tag"), unless they
+      // switched that off in the tag sheet
+      const corrected = categoryPicked && category !== start.current.category;
+      if ((rememberRule ?? corrected) && note.trim()) tagLearningService.saveLearnedTag(note.trim(), category).catch(() => {});
       learnFromCorrections();
       setSaved(true);
       setTimeout(() => onDone(true), 850);
@@ -424,31 +460,12 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
               </Pressable>
             )}
           </View>
-          {/* No account said: the most used ones, one tap each, instead of guessing */}
-          {!selectedBank && quickAccounts.length > 1 && (
-            <View style={styles.quickAccounts}>
-              {quickAccounts.map((b) => (
-                <Pressable
-                  key={b.id}
-                  onPress={() => setAccount({ id: b.id, said: true })}
-                  style={({ pressed }) => [styles.metaChip, { backgroundColor: chip, paddingLeft: 4 }, pressed && { opacity: 0.75 }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Use ${b.bankName}${b.accountNumberSuffix ? ` ending ${b.accountNumberSuffix}` : ''}`}
-                >
-                  {isCashProfile(b) ? (
-                    <View style={styles.cashDot}>
-                      <MaterialCommunityIcons name="cash" size={16} color={FOREST} />
-                    </View>
-                  ) : (
-                    <BankIcon code={getBankCode(b.bankName)} name={b.bankName || ''} size={26} />
-                  )}
-                  <Text style={[styles.metaText, { color: ink }]} numberOfLines={1}>
-                    {firstWord(b.bankName || '')}
-                    {b.accountNumberSuffix ? ` •• ${b.accountNumberSuffix}` : ''}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+          {!selectedBank && (prompt.notHere || prompt.choiceIds.length > 1) && (
+            <Text style={[styles.accountWhy, { color: warnText }]}>
+              {prompt.notHere
+                ? `You said ${prompt.notHere}, but you have no ${prompt.notHere} account here. Choose the account you paid from.`
+                : 'You have more than one account at that bank. Choose which one.'}
+            </Text>
           )}
         </Animated.View>
 
@@ -461,16 +478,38 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
             onPress={() => setTagSheet(true)}
             style={({ pressed }) => [styles.row, { borderBottomColor: line, borderBottomWidth: StyleSheet.hairlineWidth }, pressed && { opacity: 0.7 }]}
             accessibilityRole="button"
-            accessibilityLabel={`Category ${catLabel}. Change`}
+            accessibilityLabel={`Category ${catLabel}${categoryWhy ? `. ${categoryWhy}` : ''}. Change`}
           >
             <CategoryIcon category={category} size={38} />
             <View style={{ flex: 1 }}>
-              <Text style={[styles.rowLabel, { color: muted }]}>Category</Text>
-              <Text style={[styles.rowValue, { color: ink }]} numberOfLines={1}>{catLabel}</Text>
+              <Text style={[styles.rowLabel, { color: band === 'check' ? warnText : muted }, band === 'check' && { fontWeight: '700' }]}>
+                {band === 'check' ? 'Check category' : 'Category'}
+              </Text>
+              <Text style={[styles.rowValue, { color: needsCategory ? warnText : ink }]} numberOfLines={1}>{catLabel}</Text>
+              {categoryWhy ? (
+                <Text style={[styles.categoryWhy, { color: muted }]} numberOfLines={1}>{categoryWhy}</Text>
+              ) : null}
             </View>
-            <Text style={[styles.rowAction, { color: muted }]}>Change</Text>
+            <Text style={[styles.rowAction, { color: muted }]}>{needsCategory ? 'Choose' : 'Change'}</Text>
             <Feather name="chevron-right" size={16} color={muted} />
           </Pressable>
+
+          {categoryChips.length > 0 && (
+            <View style={[styles.categoryChips, { borderBottomColor: line }]}>
+              {categoryChips.map((id) => (
+                <Pressable
+                  key={id}
+                  onPress={() => pickCategory(id)}
+                  style={({ pressed }) => [styles.categoryChip, { backgroundColor: pageBg, borderColor: line }, pressed && { opacity: 0.7 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Use ${getCategory(id).label}`}
+                >
+                  <CategoryIcon category={id} size={22} />
+                  <Text style={[styles.categoryChipText, { color: ink }]} numberOfLines={1}>{getCategory(id).label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
 
           <View style={[styles.row, { borderBottomColor: line, borderBottomWidth: StyleSheet.hairlineWidth }]}>
             <View style={[styles.noteIcon, { backgroundColor: pageBg }]}>
@@ -577,10 +616,11 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
         onClose={() => setTagSheet(false)}
         selectedTag={category}
         onSelectTag={(tag, updateRule) => {
-          setCategory(tag);
+          pickCategory(tag);
           if (updateRule !== undefined) setRememberRule(Boolean(updateRule));
         }}
         merchantName={niceName(note.trim()) || undefined}
+        rememberByDefault
         transactionType={type}
         isDark={isDark}
         colors={colors}
@@ -696,7 +736,7 @@ const styles = StyleSheet.create({
   hintText: { fontSize: 12, fontWeight: '700' },
 
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 14 },
-  quickAccounts: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 10 },
+  accountWhy: { fontSize: 13, fontWeight: '600', textAlign: 'center', marginTop: 10, paddingHorizontal: 16 },
   metaChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 12, borderRadius: 17, maxWidth: 220 },
   metaText: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
   cashDot: { width: 26, height: 26, borderRadius: 13, backgroundColor: '#E4F4EA', alignItems: 'center', justifyContent: 'center' },
@@ -705,6 +745,10 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, minHeight: 60 },
   rowLabel: { fontSize: 12 },
   rowValue: { fontSize: 15, fontWeight: '700', marginTop: 1 },
+  categoryWhy: { fontSize: 12, marginTop: 2 },
+  categoryChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  categoryChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingLeft: 6, paddingRight: 12, borderRadius: 17, borderWidth: 1 },
+  categoryChipText: { fontSize: 13, fontWeight: '600' },
   rowAction: { fontSize: 13, fontWeight: '600' },
   noteIcon: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   noteInput: { fontSize: 15, fontWeight: '600', paddingVertical: 0, marginTop: 1, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },

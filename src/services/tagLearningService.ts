@@ -1,12 +1,10 @@
 import { mmkvStorage } from '../db/mmkv';
-import {
-  normalizeMerchantName,
-  predictTagForTransaction,
-} from '../constants/transactionTags';
+import { normalizeMerchantName } from '../constants/transactionTags';
 import { authService } from './authService';
 import { getBackendUrl } from '../config/api';
 import { getCategory } from '../constants/categories';
 import { cleanTagName, isCustomTagName, mergeTagNames } from './customTagNames';
+import { categoryForTransaction, findSavedRule, prepareRules, type PreparedRule } from './categoryEngine';
 
 const LEARNED_TAGS_STORAGE_KEY = 'user_merchant_tags_map';
 const CUSTOM_TAGS_STORAGE_KEY = 'user_custom_transaction_tags';
@@ -16,6 +14,8 @@ const isBuiltIn = (name: string) => !getCategory(name).isCustom;
 
 class TagLearningService {
   private learnedMap: Record<string, string> | null = null;
+  /** learnedMap's rules ready for matching; cleared whenever a rule changes. */
+  private prepared: PreparedRule[] | null = null;
   private customTags: string[] | null = null;
   private customTagListeners = new Set<(tags: string[]) => void>();
 
@@ -118,26 +118,14 @@ class TagLearningService {
       return this.learnedMap![norm];
     }
 
-    // Substring match
-    for (const [key, tag] of Object.entries(this.learnedMap!)) {
-      if (norm.includes(key) || key.includes(norm)) {
-        return tag;
-      }
-    }
+    // Same sound, or every word of a saved name ("maharash sbin" in "maharash sbin ticket").
+    // Never part of a word: a rule for "ola" must not tag "Coca Cola".
+    return findSavedRule([merchant], this.rules())?.rule.category ?? null;
+  }
 
-    // Token / word overlap match (e.g. "maharash sbin" inside "maharash sbin ticket")
-    const words = norm.split(/\s+/).filter((w) => w.length > 2);
-    for (const [key, tag] of Object.entries(this.learnedMap!)) {
-      const keyWords = key.split(/\s+/).filter((w) => w.length > 2);
-      if (keyWords.length > 0 && keyWords.every((w) => norm.includes(w))) {
-        return tag;
-      }
-      if (words.length > 0 && words.every((w) => key.includes(w))) {
-        return tag;
-      }
-    }
-
-    return null;
+  private rules(): PreparedRule[] {
+    this.prepared ??= prepareRules(Object.entries(this.learnedMap!).map(([m, category]) => ({ merchant: m, category })));
+    return this.prepared;
   }
 
   /**
@@ -163,6 +151,7 @@ class TagLearningService {
 
     // Update in-memory & MMKV
     this.learnedMap![norm] = tag;
+    this.prepared = null;
     try {
       mmkvStorage.setObject(LEARNED_TAGS_STORAGE_KEY, this.learnedMap!);
     } catch (e) {
@@ -208,6 +197,7 @@ class TagLearningService {
 
     if (this.learnedMap && this.learnedMap[norm]) {
       delete this.learnedMap[norm];
+      this.prepared = null;
       try {
         mmkvStorage.setObject(LEARNED_TAGS_STORAGE_KEY, this.learnedMap);
       } catch (e) {
@@ -256,6 +246,7 @@ class TagLearningService {
             }
           });
           if (updated) {
+            this.prepared = null;
             mmkvStorage.setObject(LEARNED_TAGS_STORAGE_KEY, this.learnedMap!);
           }
         }
@@ -294,10 +285,22 @@ class TagLearningService {
   }
 
   /**
+   * A category for a name typed by hand ("Swiggy", "Sharma store"), with why, or null when
+   * nothing points to one (then the screen keeps its default). Same engine as SMS and voice.
+   */
+  suggest(name: string, type: 'debit' | 'credit' = 'debit'): { category: string; reason: string } | null {
+    if (!name.trim()) return null;
+    this.ensureInitialized();
+    const customTags = this.getCustomTags().map((label) => ({ id: getCategory(label).id, label }));
+    const r = categoryForTransaction({ merchant: name, type, rules: this.rules(), customTags });
+    return r.source ? { category: r.category, reason: r.reason } : null;
+  }
+
+  /**
    * Predicts tag for any transaction using:
-   * 1. User memory
-   * 2. Transaction semantics
-   * 3. 30+ Indian merchant keywords
+   * 1. Saved rules
+   * 2. What the SMS says
+   * 3. The brand dictionary and the person's own tags (categoryForTransaction)
    */
   predict(
     merchant: string,
@@ -307,7 +310,11 @@ class TagLearningService {
     kind?: string
   ): string {
     this.ensureInitialized();
-    return predictTagForTransaction(merchant, body, type, this.learnedMap!, isSalary, kind);
+    const norm = normalizeMerchantName(merchant);
+    if (norm && this.learnedMap![norm]) return this.learnedMap![norm];
+    // Same engine as voice: saved rules, what the SMS says, brands, the person's own tags
+    const customTags = this.getCustomTags().map((name) => ({ id: getCategory(name).id, label: name }));
+    return categoryForTransaction({ merchant, body, type, isSalary, kind, rules: this.rules(), customTags }).category;
   }
 }
 

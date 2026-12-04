@@ -211,11 +211,36 @@ describe('cleanDraft (checks on the AI answer)', () => {
       ACCOUNTS,
       NOW,
     );
+    // Not a category: the engine reads the sentence instead (Swiggy is Food)
     expect(d).toMatchObject({
-      category: 'miscellaneous',
+      category: 'food',
+      categoryBand: 'sure',
       date: null,
       time: null,
     });
+  });
+
+  it("drops the AI's category when the word it relied on wasn't said", () => {
+    const d = cleanDraft(
+      { type: 'debit', amount: 450, merchant: 'Rahul', category: 'medical', categoryWord: 'dawai' },
+      'Rahul ko 450 diye',
+      ACCOUNTS,
+      NOW,
+    );
+    expect(d).toMatchObject({ category: 'money_transfer', categoryBand: 'check' });
+    const said2 = cleanDraft(
+      { type: 'debit', amount: 300, merchant: 'Xyz', category: 'medical', categoryWord: 'dawai' },
+      'xyz se dawai 300',
+      ACCOUNTS,
+      NOW,
+    );
+    expect(said2?.category).toBe('medical');
+  });
+
+  it('gives no guess rather than an unsupported one', () => {
+    const d = cleanDraft({ type: 'debit', amount: 200, merchant: 'Xyz', category: 'shopping', categoryWord: '' }, 'xyz 200', ACCOUNTS, NOW);
+    expect(d).toMatchObject({ category: 'miscellaneous', categoryBand: 'choose' });
+    expect(d?.categoryOptions).toHaveLength(3);
   });
 
   it('rejects junk', () => {
@@ -232,7 +257,8 @@ describe('cleanDraft (checks on the AI answer)', () => {
       ACCOUNTS,
       NOW,
     );
-    expect(d?.merchant).toBe('bSwiggy/b x');
+    // The sentence named Swiggy, so the brand's proper name replaces whatever the AI wrote
+    expect(d?.merchant).toBe('Swiggy');
   });
 });
 

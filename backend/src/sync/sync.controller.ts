@@ -1,3 +1,4 @@
+import { Throttle } from '@nestjs/throttler';
 import { Controller, Get, Post, Patch, Body, Req, Res, UseGuards, HttpCode, HttpStatus, Delete, Param, Query, UseInterceptors, UploadedFile, UploadedFiles, BadRequestException, Optional } from '@nestjs/common';
 import { DataHealthService } from '../health/data-health.service';
 import type { Response } from 'express';
@@ -196,6 +197,21 @@ export class SyncController {
   @HttpCode(HttpStatus.OK)
   async getCustomTags(@Req() req: any) {
     return this.syncService.getCustomTags(req.user.id);
+  }
+
+  /** Names the user gave payees on the voice review screen, shared by all their devices. */
+  @Get('merchant-aliases')
+  @HttpCode(HttpStatus.OK)
+  async getMerchantAliases(@Req() req: any) {
+    return this.syncService.getMerchantAliases(req.user.id);
+  }
+
+  /** Saves aliases: { aliases: [{ spoken, name }] }, at most 200 per request. */
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('merchant-aliases')
+  @HttpCode(HttpStatus.OK)
+  async saveMerchantAliases(@Req() req: any, @Body() body: unknown) {
+    return this.syncService.saveMerchantAliases(req.user.id, body);
   }
 
   /** Adds one tag ({ name }) or several ({ names: [...] }); returns the full list. */

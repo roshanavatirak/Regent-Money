@@ -54,6 +54,8 @@ interface TagPaymentModalProps {
   /** `extra.dueDate`: Lent or Borrowed due date. `extra.transferAccountId`: Self transfer's other account. */
   onSelectTag: (tag: string, updatePayeeRule?: boolean, extra?: TagExtra) => void;
   merchantName?: string;
+  /** "Always tag {merchant} as …" starts switched on (voice entry: a correction is remembered). */
+  rememberByDefault?: boolean;
   /** Offer the other account for a self transfer, so both sides get connected. */
   transfer?: TagTransferContext;
   transactionType?: 'credit' | 'debit';
@@ -85,6 +87,7 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
   selectedTag,
   onSelectTag,
   merchantName,
+  rememberByDefault,
   transactionType = 'debit',
   isDark,
   colors,
@@ -137,7 +140,7 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
       setIsCreating(false);
       setNewTag('');
       setErrorText('');
-      setRememberForPayee(false);
+      setRememberForPayee(!!rememberByDefault);
       setDueDate(null);
       setTransferTo(transfer?.initialOtherId ?? null);
       setTransferOpen(false);

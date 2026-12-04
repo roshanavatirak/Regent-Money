@@ -26,6 +26,7 @@ import {
   parseSpokenTransaction,
   VoiceDraft,
 } from './voice-parser';
+import { classifyCategory, type CategoryResult } from './category-engine';
 
 /** Sarvam's single-request limit is 30 seconds of audio; the phone stops at 25. */
 export const MAX_VOICE_BYTES = 2 * 1024 * 1024;
@@ -52,7 +53,42 @@ export type VoiceLanguage = 'hi' | 'en' | 'auto';
 export interface VoiceResultDraft extends VoiceDraft {
   /** False when the amount is not one of the numbers that were said: the app highlights it. */
   amountVerified: boolean;
+  /** How sure the category engine is: sure, check (offer options) or choose (no guess). */
+  categoryBand?: CategoryResult['band'];
+  categoryReason?: string;
+  categoryOptions?: string[];
+  /** The word the AI based its category on, when it was really said (the phone re-checks it). */
+  categoryEvidence?: string | null;
 }
+
+/**
+ * The category engine's check of a draft: a brand's proper name, and a category the sentence
+ * supports. The AI's pick is one source among several, and only counts when the word it says it
+ * relied on was said. Without a supported pick the draft says "choose" instead of guessing.
+ */
+export const checkCategory = (
+  draft: VoiceResultDraft,
+  transcript: string,
+  aiPick: { category: string; evidence: string | null } | null,
+): VoiceResultDraft => {
+  const r = classifyCategory({
+    sentence: transcript,
+    type: draft.type,
+    merchant: draft.merchant,
+    ai: aiPick && aiPick.category ? aiPick : null,
+  });
+  if (r.failed) return draft;
+  const fallback = draft.type === 'credit' ? 'money_received' : 'miscellaneous';
+  return {
+    ...draft,
+    merchant: r.merchant.kind === 'brand' ? r.merchant.display : draft.merchant,
+    category: r.category ?? fallback,
+    categoryBand: r.band,
+    categoryReason: r.reason,
+    categoryOptions: r.options,
+    categoryEvidence: aiPick?.evidence ?? null,
+  };
+};
 
 export interface VoiceResult {
   /** 'ok' with drafts, 'no_speech' when nothing was heard, 'not_a_transaction' when it wasn't about money. */
@@ -205,16 +241,23 @@ export const cleanDraft = (
   const time = isClock(raw.time) ? raw.time.padStart(5, '0') : null;
 
   if (amount === null && !merchant) return null;
-  return {
-    type,
-    amount,
-    merchant,
-    category,
-    account,
-    date,
-    time,
-    amountVerified: amount !== null && amountWasSpoken(transcript, amount),
-  };
+  const evidence = typeof raw.categoryWord === 'string' && raw.categoryWord.trim() ? raw.categoryWord.trim().slice(0, 40) : null;
+  return checkCategory(
+    {
+      type,
+      amount,
+      merchant,
+      category,
+      account,
+      date,
+      time,
+      amountVerified: amount !== null && amountWasSpoken(transcript, amount),
+    },
+    transcript,
+    // categoryWord "" means the AI had no word: its pick is a guess. Missing (it ignored the field):
+    // the payee it named stands in, and must have been said too
+    { category, evidence: typeof raw.categoryWord === 'string' ? evidence : merchant || null },
+  );
 };
 
 @Injectable()
@@ -434,6 +477,7 @@ For each transaction in the sentence (usually one, at most ${MAX_DRAFTS}) return
 - merchant: the shop, app, person or purpose, in English letters with normal capitals ("Swiggy", "Rahul", "Chai", "Pawar Petroleum"). Transliterate Devanagari names. At most 3 words. "" if none.
   NEVER put the bank, account, card, UPI app or the words of the sentence in it: "spent 450 on Swiggy from SBI card" -> "Swiggy", not "Swiggy SBI Card"; "200 ka petrol bank of baroda se" -> "Petrol".
 - category: exactly one of: ${SCAN_CATEGORIES.join(', ')}. Use money_transfer for money given to a person, money_received for money from a person, miscellaneous if unsure.
+- categoryWord: the word or words of the sentence the category comes from, copied exactly as said ("dawai", "petrol", "swiggy", "किराया"). "" if none. A category with no such word is a guess: use miscellaneous instead.
 - account: exactly one of these, copied as written: ${describeAccounts(accounts)}, or "cash" when they said cash / nakad / कैश, or null when no account was said. People use short names: SBI / State Bank = State Bank of India, BoB / Baroda = Bank of Baroda, 811 = Kotak; 4 digits said = the account ending in them. Two accounts at the same bank and no digits said: null. NEVER pick an account that was not said.
 - date: "YYYY-MM-DD" only when a day was said (kal / yesterday = the day before today, parso = two days before; never a future date), otherwise null.
 - time: "HH:mm" (24-hour) only when a clock time was said, otherwise null.
@@ -445,7 +489,7 @@ Examples (accounts as listed above; yours may differ):
 - "salary aayi 45000 kotak mein" -> {"type": "credit", "amount": 45000, "merchant": "", "category": "salary", "account": <the Kotak account>}
 
 Return ONLY this JSON:
-{"isTransaction": true, "transactions": [{"type": "debit", "amount": 450, "merchant": "Swiggy", "category": "food", "account": null, "date": null, "time": null}]}
+{"isTransaction": true, "transactions": [{"type": "debit", "amount": 450, "merchant": "Swiggy", "category": "food", "categoryWord": "swiggy", "account": null, "date": null, "time": null}]}
 `;
   }
 
@@ -623,7 +667,7 @@ Return ONLY this JSON:
     return {
       status: 'ok',
       transcript,
-      drafts: [{ ...ruleDraft, amountVerified: ruleDraft.amount !== null }],
+      drafts: [checkCategory({ ...ruleDraft, amountVerified: ruleDraft.amount !== null }, transcript, null)],
       understoodBy: 'rules',
     };
   }

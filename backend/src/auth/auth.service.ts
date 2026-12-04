@@ -226,6 +226,24 @@ export class AuthService implements OnModuleInit {
     return value;
   }
 
+  /**
+   * Sign-up, step by step: is this email or phone number already on an account? Lets the app
+   * say so on the step where it was typed, instead of after the password and the agreement.
+   * Same lookup and wording as signUp() (which still checks, for anyone who skips this).
+   * Returns the problem for the one field given, or null when it is free.
+   */
+  async checkSignupField(dto: { email?: string; phone?: string }): Promise<{ field: 'email' | 'phone'; message: string } | null> {
+    if (typeof dto?.email === 'string' && dto.email.trim()) {
+      const email = this.requireText(dto.email, 'Email', 254).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { field: 'email', message: 'Enter a valid email address.' };
+      const taken = await this.userRepository.findOne({ where: { email, isDeleted: false }, select: { id: true } });
+      return taken ? { field: 'email', message: 'This email is already registered. Please log in.' } : null;
+    }
+    const phone = this.requireText(dto?.phone, 'Phone number', 20);
+    const taken = await this.userRepository.findOne({ where: { phone, isDeleted: false }, select: { id: true } });
+    return taken ? { field: 'phone', message: 'This phone number is already registered.' } : null;
+  }
+
   async signUp(dto: { name: string; email: string; phone: string; password?: string }) {
     const name = this.requireText(dto?.name, 'Name', 80);
     const email = this.requireText(dto?.email, 'Email', 254).toLowerCase();

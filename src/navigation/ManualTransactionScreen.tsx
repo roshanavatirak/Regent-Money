@@ -41,6 +41,7 @@ import { DateTimePickerSheet } from '../components/DateTimePickerSheet';
 import { VoiceMicButton } from '../features/voice/VoiceMicButton';
 import { openVoiceEntry } from '../features/voice/openVoiceEntry';
 import { useVoiceDiscovery } from '../features/voice/voiceDiscovery';
+import { tagLearningService } from '../services/tagLearningService';
 import { format, isSameDay } from 'date-fns';
 import { newTransferGroupId } from '../features/transfers/selfTransfer';
 import { SplitBillSheet, type SplitShare } from '../features/split/SplitBillSheet';
@@ -130,6 +131,24 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   const [bankSheet, setBankSheet] = useState(false);
   const [tagSheet, setTagSheet] = useState(false);
   const [success, setSuccess] = useState<{ amount: number; type: TxType } | null>(null);
+  // The category follows the note ("Swiggy" -> Food) until the person picks one themselves
+  const categoryPicked = useRef(false);
+  const [suggestedWhy, setSuggestedWhy] = useState('');
+  const pickCategory = (id: string) => {
+    categoryPicked.current = true;
+    setSuggestedWhy('');
+    setCategory(id);
+  };
+  useEffect(() => {
+    if (categoryPicked.current) return;
+    const timer = setTimeout(() => {
+      if (categoryPicked.current) return;
+      const s = note.trim().length >= 2 ? tagLearningService.suggest(note.trim(), type) : null;
+      setCategory(s?.category ?? (type === 'credit' ? 'salary' : 'food'));
+      setSuggestedWhy(s?.reason ?? '');
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [note, type]);
 
   const inputRef = useRef<TextInput>(null);
   const display = Font.isLoaded('BricolageGrotesque_800ExtraBold') ? 'BricolageGrotesque_800ExtraBold' : undefined;
@@ -225,6 +244,8 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   const switchType = (next: TxType) => {
     if (next === type) return;
     setType(next);
+    categoryPicked.current = false;
+    setSuggestedWhy('');
     setCategory(next === 'credit' ? 'salary' : 'food');
     setErrorText('');
     typeProgress.value = withSpring(next === 'credit' ? 1 : 0, { damping: 18, stiffness: 220 });
@@ -576,7 +597,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
                 <Pressable
                   key={id}
                   onPress={() => {
-                    setCategory(id);
+                    pickCategory(id);
                     // Self transfer: open the sheet so the other account can be picked
                     if (id === 'self_transfer') setTagSheet(true);
                   }}
@@ -599,6 +620,11 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
               <Text style={[styles.catLabel, { color: ink }]}>More</Text>
             </Pressable>
           </ScrollView>
+          {suggestedWhy ? (
+            <Text style={[styles.suggestedWhy, { color: muted }]} numberOfLines={1}>
+              {suggestedWhy}
+            </Text>
+          ) : null}
 
           {/* Note */}
           <View style={[styles.noteBox, { backgroundColor: surface, borderColor: line }]}>
@@ -829,7 +855,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
         onClose={() => setTagSheet(false)}
         selectedTag={category}
         onSelectTag={(tag, _rule, extra) => {
-          setCategory(tag);
+          pickCategory(tag);
           setLoanDue(extra ? extra.dueDate : undefined);
           setTransferTo(tag === 'self_transfer' ? extra?.transferAccountId ?? null : null);
         }}
@@ -897,6 +923,7 @@ const styles = StyleSheet.create({
   catRow: { paddingHorizontal: 10, paddingTop: 6, gap: 2 },
   catItem: { width: 72, alignItems: 'center', gap: 8 },
   catLabel: { fontSize: 12, fontWeight: '600', maxWidth: 70 },
+  suggestedWhy: { fontSize: 12, marginHorizontal: 20, marginTop: 6 },
   moreTile: { width: 52, height: 52, borderRadius: 17, borderWidth: 1.5, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
 
   noteBox: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 52, borderRadius: 16, borderWidth: 1, paddingHorizontal: 14, marginHorizontal: 16, marginTop: 20 },

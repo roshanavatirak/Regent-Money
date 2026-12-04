@@ -1987,11 +1987,25 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
     }
   };
 
-  const handleNext = () => {
+  // Email and phone are checked against existing accounts on their own step, so "already
+  // registered" shows here and not after the password and the agreement
+  const [checking, setChecking] = useState(false);
+  const handleNext = async () => {
+    if (checking) return;
     const msg = validate(step);
     if (msg) {
       fail(msg);
       return;
+    }
+    if (step === 1 || step === 2) {
+      const atStep = step;
+      setChecking(true);
+      const taken = await authService.checkSignupField(atStep === 1 ? 'email' : 'phone', atStep === 1 ? email : phone);
+      setChecking(false);
+      if (taken) {
+        fail(taken);
+        return;
+      }
     }
     goTo(step + 1);
   };
@@ -2312,7 +2326,7 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
                     style={styles.suNext}
                   />
                 ) : (
-                  <Button label="Next" onPress={handleNext} style={styles.suNext} />
+                  <Button label="Next" onPress={handleNext} loading={checking} style={styles.suNext} />
                 )}
               </View>
             </>

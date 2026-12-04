@@ -24,6 +24,7 @@ import { smsCatchupService } from '../services/smsCatchupService';
 import { paymentNotificationService, PAYMENT_NOTIF_FEATURE_VISIBLE } from '../services/paymentNotificationService';
 import { DeleteAccountModal } from '../components/DeleteAccountModal';
 import { SavedAnswersSheet } from '../features/needsReview/SavedAnswersSheet';
+import { setVoiceNamesAsSaid, voiceNamesAsSaid } from '../features/voice/voiceSettings';
 
 type ThemeMode = 'light' | 'dark' | 'system';
 type FeatherName = keyof typeof Feather.glyphMap;
@@ -524,6 +525,13 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
+  // Voice entry: show a payee said in Hindi as said, instead of in English
+  const [namesAsSaid, setNamesAsSaid] = useState(voiceNamesAsSaid);
+  const handleToggleNamesAsSaid = (on: boolean) => {
+    setNamesAsSaid(on);
+    setVoiceNamesAsSaid(on);
+  };
+
   const syncSubtitle = manualSyncing
     ? 'Checking messages…'
     : syncFeedback
@@ -679,6 +687,19 @@ export const SettingsScreen: React.FC = () => {
             />
           </Section>
         )}
+
+        <Section title="Voice">
+          <Row
+            icon="mic"
+            tone="mint"
+            title="Show names as said"
+            subtitle={namesAsSaid ? 'स्विग्गी stays स्विग्गी' : 'स्विग्गी shows as Swiggy'}
+            right={
+              <ToggleSwitch label="Show names as said" value={namesAsSaid} onValueChange={handleToggleNamesAsSaid} />
+            }
+            isLast
+          />
+        </Section>
 
         <Section title="Region">
           <Row icon="credit-card" tone="coral" title="Currency" value="INR (₹)" />

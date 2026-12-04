@@ -230,6 +230,27 @@ export const authService = {
     return true;
   },
 
+  /**
+   * Sign-up step check: the error for this email or phone number (already registered,
+   * invalid), or null when it's fine. Never throws: offline, rate-limited or an older server
+   * all give null, and the final sign-up still checks.
+   */
+  async checkSignupField(field: 'email' | 'phone', value: string): Promise<string | null> {
+    const body = field === 'email' ? { email: value.trim().toLowerCase() } : { phone: formatPhoneNumber(value.trim()) };
+    try {
+      const response = await fetch(`${BACKEND_URL}/auth/signup/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...SESSION_HEADERS },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) return null;
+      const data = await response.json().catch(() => null);
+      return data && data.ok === false && typeof data.message === 'string' ? data.message : null;
+    } catch {
+      return null;
+    }
+  },
+
   async signUp(name: string, email: string, phone: string, password?: string, turnstileToken?: string): Promise<{ profile: UserProfile; sessionConfirmed: boolean }> {
     const sanitizedEmail = email.trim().toLowerCase();
     const sanitizedPhone = formatPhoneNumber(phone.trim());

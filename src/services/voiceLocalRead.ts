@@ -13,6 +13,11 @@ export interface LocalVoiceRead {
   confident: boolean;
   /** What the rules were unsure about. */
   notes: ReadingNotes;
+  /**
+   * The sentence itself is clear (one amount, one payment, no misheard bank), whatever the payee.
+   * The category engine can then make the reading enough on its own.
+   */
+  structureOk: boolean;
 }
 
 const DEVANAGARI = /[ऀ-ॿ]/;
@@ -30,14 +35,25 @@ export const readSpokenLocally = (raw: string, accounts: string[] = [], now = Da
   // A bank was said but matched nothing (misheard "SBI"?): the AI reads names better.
   // Several accounts at the bank and no digits is different: the review screen asks, the AI can't know.
   const bankMisheard = notes.accountUnclear && notes.accountChoices.length === 0;
+  const structureOk = draft.amount !== null && oneAmount && !severalItems && !bankMisheard;
   const confident =
-    draft.amount !== null &&
-    oneAmount &&
-    !severalItems &&
+    structureOk &&
     !DEVANAGARI.test(draft.merchant) &&
     notes.leftover.length === 0 &&
     cleanPayee &&
-    !bankMisheard &&
     (knownCategory || notes.brand || (namedInEnglish && draft.category === 'money_received'));
-  return { draft, confident, notes };
+  return { draft, confident, notes, structureOk };
+};
+
+/**
+ * The phone's own reading of the amount needs no "Please check the amount" when it can't be
+ * mistaken: the only number in the sentence, or one said with ₹ / rupees next to it. Any other
+ * number (several said, none marked as money) is still flagged for the person to check.
+ */
+export const amountClearlySaid = (raw: string, amount: number | null): boolean => {
+  if (amount === null) return false;
+  const numbers = findNumbers(tokenize(normalizeSpoken(raw)));
+  const same = (v: number) => Math.abs(v - amount) < 0.005;
+  if (numbers.length === 1) return same(numbers[0].value);
+  return numbers.some((n) => n.nearRupee && same(n.value));
 };

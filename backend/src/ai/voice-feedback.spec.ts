@@ -1,4 +1,14 @@
-import { cleanCorrections } from './voice-feedback.logic';
+import { cleanCategoryFeedback, cleanCorrections } from './voice-feedback.logic';
+
+describe('category source from the app', () => {
+  it('keeps a known source and band only', () => {
+    expect(cleanCategoryFeedback({ source: 'brand', band: 'sure', merchant: 'Swiggy' })).toEqual({ source: 'brand', band: 'sure' });
+    expect(cleanCategoryFeedback({ source: 'none', band: 'choose' })).toEqual({ source: 'none', band: 'choose' });
+    expect(cleanCategoryFeedback({ source: 'drop table', band: 'sure' })).toBeNull();
+    expect(cleanCategoryFeedback({ source: 'brand', band: 'maybe' })).toBeNull();
+    expect(cleanCategoryFeedback(undefined)).toBeNull();
+  });
+});
 
 describe('voice corrections from the app', () => {
   it('keeps only the five fields, as yes/no', () => {
