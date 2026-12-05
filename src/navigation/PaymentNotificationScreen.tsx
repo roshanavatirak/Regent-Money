@@ -292,17 +292,25 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
             Catch payments the moment you make them
           </Animated.Text>
           <Animated.Text entering={FadeInDown.delay(220).duration(450)} style={[s.sub, { color: p.muted }, ff(font.body, '500')]}>
-            Regent reads payment notifications from {names.slice(0, 3).join(', ')}
-            {sources.length > 3 ? ' and other payment apps' : ''}.
+            Regent reads payment notifications from{' '}
+            {names.length > 0
+              ? `${names.slice(0, 3).join(', ')}${sources.length > 3 ? ' and other payment apps' : ''}`
+              : 'your payment apps'}
+            , to add those payments to your transactions.
           </Animated.Text>
 
           <Animated.View entering={FadeInDown.delay(300).duration(450)} style={s.points}>
-            {/* Keep this short: the details are in the Privacy policy ("Payment app notifications") */}
+            {/* Google Play's prominent disclosure: what is read, what is sent, that it runs in the
+                background, and how to stop. Keep in line with the Privacy policy ("Payment app notifications"). */}
             <Point p={p} font={font} icon="shield">
               Only payment and bank apps. Never chats, emails or OTPs.
             </Point>
             <Point p={p} font={font} icon="smartphone">
-              Only the payment details are saved to your account, never the message.
+              Saved to your account: the amount, who it was with, the app, the time, the account’s last digits and the UPI
+              reference. The notification text never leaves your phone.
+            </Point>
+            <Point p={p} font={font} icon="moon">
+              Works in the background, even when Regent is closed or your phone is locked.
             </Point>
             <Point p={p} font={font} icon="toggle-right">Turn it off any time.</Point>
           </Animated.View>
