@@ -375,6 +375,13 @@ const hi: DataRightsText = {
     'The list of recently detected payments': 'हाल में पहचाने गए पेमेंट की सूची',
     // Processor purposes
     'Servers and database hosting': 'सर्वर और डेटाबेस होस्टिंग',
+    'Our servers': 'हमारे सर्वर',
+    'Our database, in India (Mumbai)': 'हमारा डेटाबेस, भारत (मुंबई) में',
+    'Short-lived data for sign-in security, usage limits and sending emails':
+      'साइन-इन सुरक्षा, इस्तेमाल की सीमा और ईमेल भेजने के लिए थोड़े समय का डेटा',
+    'Nightly encrypted database backups, deleted after 14 days': 'हर रात डेटाबेस का एन्क्रिप्टेड बैकअप, 14 दिन बाद मिटा दिया जाता है',
+    'Profile photos and screenshots in bug reports': 'प्रोफ़ाइल फ़ोटो और बग रिपोर्ट के स्क्रीनशॉट',
+    'Emails: verification, password reset, notices and updates': 'ईमेल: वेरिफ़िकेशन, पासवर्ड रीसेट, सूचनाएं और अपडेट',
     'AI for Regent chat, voice entries and imported statements': 'Regent चैट, वॉइस एंट्री और इंपोर्ट किए स्टेटमेंट के लिए AI',
     'Turning a voice entry into text when your phone can’t': 'जब आपका फ़ोन न कर पाए, तब वॉइस एंट्री को टेक्स्ट में बदलना',
     'Profile photos': 'प्रोफ़ाइल फ़ोटो',
@@ -384,7 +391,7 @@ const hi: DataRightsText = {
     'Bot protection at sign-in': 'साइन-इन पर बॉट सुरक्षा',
     // Retention
     'Your data is kept while your account is open.': 'जब तक आपका अकाउंट खुला है, आपका डेटा रखा जाता है।',
-    'Transactions you delete are erased from our servers after 30 days.': 'आपके मिटाए गए लेन-देन 30 दिन बाद हमारे सर्वर से मिटा दिए जाते हैं।',
+    'Transactions you delete are erased from our servers after 30 days, or within 60 days if they came from a bank SMS or payment app notification.': 'आपके मिटाए गए लेन-देन 30 दिन बाद हमारे सर्वर से मिटा दिए जाते हैं। बैंक SMS या पेमेंट ऐप नोटिफ़िकेशन से आए लेन-देन को मिटने में 60 दिन तक लग सकते हैं।',
     'When you delete your account, it and its data are erased after 7 days.': 'अकाउंट मिटाने पर, अकाउंट और उसका डेटा 7 दिन बाद मिटा दिया जाता है।',
     'Security logs (sign-ins and account changes) are kept for one year, without your email or IP address.':
       'सुरक्षा लॉग (साइन-इन और अकाउंट बदलाव) एक साल तक रखे जाते हैं, आपके ईमेल या IP पते के बिना।',

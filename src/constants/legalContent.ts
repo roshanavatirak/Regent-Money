@@ -257,7 +257,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
       heading: 'Where it’s stored',
       paragraphs: [
         'Your data is kept on your phone and in your Regent account on our servers, so it’s there if you change phones. It travels over encrypted connections, and data on your phone is encrypted with keys held in the Android Keystore.',
-        'We keep your data while your account is active. Transactions you delete are permanently erased from our servers after 30 days. Screenshots in bug reports are deleted 30 days after the report is closed.',
+        'We keep your data while your account is active. Transactions you delete are permanently erased from our servers after 30 days. Ones that came from a bank message or payment app notification may be kept for up to 60 days, so the same message isn’t added again. Screenshots in bug reports are deleted 30 days after the report is closed.',
         'Our database is backed up every night. Each backup is encrypted so only we can open it, and is deleted after 14 days, so data you delete can stay in a backup for up to 14 days more.',
         'We keep a security log of sign-ins, consent and account changes for one year, as the law asks, to detect and investigate misuse. It holds no email or IP address, only coded versions of them that can’t be turned back into the originals, and it is not deleted with your account.',
         'We also keep a record of when you agreed to these terms and this policy, and which versions, for as long as your account is open.',

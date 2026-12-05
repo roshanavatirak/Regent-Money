@@ -51,6 +51,13 @@ describe('buildPurgeSql', () => {
     expect(buildPurgeSql(tx)).toContain('sms_id IS NULL AND content_id IS NULL');
   });
 
+  it('never keeps a deleted SMS row more than 60 days after it was deleted', () => {
+    for (const table of ['finance.transactions', 'finance.income_records']) {
+      const t = PURGE_TARGETS.find((x) => x.table === table)!;
+      expect(buildPurgeSql(t)).toContain('OR updated_at < $3');
+    }
+  });
+
   it('records erased IDs in the same statement for tables apps write to by ID', () => {
     for (const table of [
       'finance.transactions',

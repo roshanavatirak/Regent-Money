@@ -87,7 +87,7 @@ export const SUMMARY_TABLES: { key: string; label: string; table: string; column
 
 export const RETENTION_LINES: string[] = [
   'Your data is kept while your account is open.',
-  'Transactions you delete are erased from our servers after 30 days.',
+  'Transactions you delete are erased from our servers after 30 days, or within 60 days if they came from a bank SMS or payment app notification.',
   'When you delete your account, it and its data are erased after 7 days.',
   'Security logs (sign-ins and account changes) are kept for one year, without your email or IP address.',
 ];

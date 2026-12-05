@@ -35,8 +35,14 @@ export interface PurgeTarget {
   rememberIds?: boolean;
 }
 
+/**
+ * Not from an SMS, or the SMS is older than the cutoff, or the row was deleted before
+ * the cutoff. The last part caps how long a deleted SMS row is kept: a row whose date
+ * was moved later before it was deleted is still erased 60 days after deletion, and by
+ * then the message itself is older than anything the phone scans.
+ */
 const SMS_GUARD =
-  `((sms_id IS NULL AND content_id IS NULL) OR COALESCE("timestamp", 0) < $3)`;
+  `((sms_id IS NULL AND content_id IS NULL) OR COALESCE("timestamp", 0) < $3 OR updated_at < $3)`;
 
 /**
  * Order matters: child rows go before the rows they point at.
