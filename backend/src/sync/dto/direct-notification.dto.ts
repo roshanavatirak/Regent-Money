@@ -44,11 +44,17 @@ export class ParsedNotificationDto {
 }
 
 export class DirectNotificationDto {
-  /** Android package of the app that posted the notification. Must be on the server's list. */
+  /** Android package of the app that posted the notification. Never a chat or SMS app. */
   @IsString()
   @MaxLength(120)
   @Matches(/^[A-Za-z0-9_.]+$/)
   source: string;
+
+  /** The app's name, for a UPI app the phone found that isn't on the server's list. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  appName?: string;
 
   /** When the notification was posted (ms). */
   @IsNumber()

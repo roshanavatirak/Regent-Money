@@ -73,6 +73,8 @@ import { AppSplashScreen } from '../components/AppSplashScreen';
 import { NotificationPermissionModal } from '../components/NotificationPermissionModal';
 import { SmsPermissionModal } from '../components/SmsPermissionModal';
 import { TermsAndConditionsModal } from '../components/TermsAndConditionsModal';
+import { consentIsOutdated } from '../services/consentVersions';
+import { PRIVACY_VERSION, TERMS_VERSION } from '../constants/legalContent';
 import { PrivacyPolicyModal } from '../components/PrivacyPolicyModal';
 import { smsPermissionService } from '../services/smsPermissionService';
 import { updateService, UpdateInfo } from '../services/updateService';
@@ -134,6 +136,7 @@ import {
   useTermsModalStore,
   usePrivacyModalStore,
   useSyncStatusStore,
+  useMaintenanceStore,
 } from '../store';
 import { biometricService } from '../services/biometricService';
 import { BiometricLockOverlay } from '../components/BiometricLockOverlay';
@@ -141,6 +144,7 @@ import { AppSidebarDrawer } from '../components/AppSidebarDrawer';
 import { AdminEmailConfigScreen } from '../features/admin/AdminEmailConfigScreen';
 import { AdminHomeCardsScreen } from '../features/admin/AdminHomeCardsScreen';
 import { AdminAiServicesScreen } from '../features/admin/AdminAiServicesScreen';
+import { AdminMaintenanceScreen } from '../features/admin/AdminMaintenanceScreen';
 import { AdminFeedbackScreen } from '../features/admin/feedback/AdminFeedbackScreen';
 import { AdminFeedbackDetailScreen } from '../features/admin/feedback/AdminFeedbackDetailScreen';
 import { DashboardSkeleton } from '../components/DashboardSkeleton';
@@ -152,10 +156,12 @@ import { authService } from '../services/authService';
 import { notificationService } from '../services/notificationService';
 import { getBackendUrl } from '../config/api';
 const BACKEND_URL = getBackendUrl();
-import { WelcomeScreen, LoginScreen, SignupScreen, AuthLandingScreen } from './authScreens';
+import { WelcomeScreen, LoginScreen, SignupScreen, AuthLandingScreen, GoogleSignupScreen } from './authScreens';
 import { OnboardingScreen } from './OnboardingScreen';
 import { AutoTrackingSetupScreen, TRACKING_SETUP_KEY } from './AutoTrackingSetupScreen';
 import { syncService } from '../services/syncService';
+import { MaintenanceScreen } from '../components/MaintenanceScreen';
+import { installMaintenanceWatch, checkMaintenance, MAINTENANCE_POLL_MS } from '../services/maintenanceService';
 import { BankDetailsModal } from './BankDetailsModal';
 import { BanksScreen } from './BanksScreen';
 import { AddBankModal } from './AddBankModal';
@@ -179,6 +185,7 @@ import { TransactionDetailScreen } from './TransactionDetailScreen';
 import { SettingsScreen } from './SettingsScreen';
 import { PaymentNotificationScreen } from './PaymentNotificationScreen';
 import { PrivacyCenterScreen } from './PrivacyCenterScreen';
+import { DataRightsScreen } from './DataRightsScreen';
 import { SuggestFeatureScreen } from './SuggestFeatureScreen';
 import { InviteFriendScreen } from './InviteFriendScreen';
 import { AdminReferralsScreen } from '../features/admin/AdminReferralsScreen';
@@ -1919,7 +1926,12 @@ const DashboardScreen = () => {
     userId: user?.id,
     createdAt: user?.createdAt,
     firstName: user?.name?.split(' ')[0],
-    ready: !isAwaitingFirstSync && !refreshing,
+    // Not while the Terms screen is up (new account, or terms changed): the tour would draw over it
+    ready:
+      !isAwaitingFirstSync &&
+      !refreshing &&
+      !!user?.termsAccepted &&
+      !consentIsOutdated(user, { terms: TERMS_VERSION, privacy: PRIVACY_VERSION }),
     bankCount: bankAccountsOnly(bankProfiles).length,
     smsOn: isSmsPermissionActive,
     hasSpending: transactions.some((t: any) => !t?.isDeleted && t?.type !== 'credit'),
@@ -3022,7 +3034,9 @@ export default function AppNavigator() {
   const termsModalState = useTermsModalStore();
   const privacyModalState = usePrivacyModalStore();
   const isTermsAccepted = Boolean(user?.termsAccepted);
-  const showMandatoryTerms = Boolean(user && !isTermsAccepted && splashFinished && !isLoading);
+  // Agreed before, but to older versions or without the 18+ confirmation: ask again
+  const needsFreshConsent = Boolean(user && isTermsAccepted && consentIsOutdated(user, { terms: TERMS_VERSION, privacy: PRIVACY_VERSION }));
+  const showMandatoryTerms = Boolean(user && (!isTermsAccepted || needsFreshConsent) && splashFinished && !isLoading);
   const showTermsModal = showMandatoryTerms || termsModalState.isOpen;
   const isReadOnlyTerms = !showMandatoryTerms;
 
@@ -3078,6 +3092,29 @@ export default function AppNavigator() {
     if (!splashFinished || isLoading || !user?.id || !user.termsAccepted || Platform.OS !== 'android') return;
     attributionService.claimIfNeeded(user.id);
   }, [splashFinished, isLoading, user?.id, user?.termsAccepted]);
+
+  // Maintenance mode: watch every response, ask on launch and on return to the app, and every
+  // 30 s while it's on (services/maintenanceService.ts). When it ends, sync straight away.
+  const maintenanceOn = useMaintenanceStore((st) => !!st.info?.on);
+  const maintenanceJustBack = useMaintenanceStore((st) => st.justBack);
+  useEffect(() => {
+    installMaintenanceWatch();
+    checkMaintenance();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') checkMaintenance();
+    });
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    if (!maintenanceOn) return;
+    const t = setInterval(checkMaintenance, MAINTENANCE_POLL_MS);
+    return () => clearInterval(t);
+  }, [maintenanceOn]);
+  useEffect(() => {
+    if (!maintenanceJustBack || !user || user.role === 'admin' || user.role === 'superadmin') return;
+    syncService.runSync(true).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [maintenanceJustBack]);
 
   useEffect(() => {
     let isMounted = true;
@@ -3265,6 +3302,7 @@ export default function AppNavigator() {
                   )}
                   <Stack.Screen name="Login" component={LoginScreen} />
                   <Stack.Screen name="Signup" component={SignupScreen} />
+                  <Stack.Screen name="GoogleSignup" component={GoogleSignupScreen} options={{ gestureEnabled: false }} />
                 </>
               ) : user?.role === 'admin' || user?.role === 'superadmin' ? (
                 <>
@@ -3293,6 +3331,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="AdminAiServices"
                     component={AdminAiServicesScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="AdminMaintenance"
+                    component={AdminMaintenanceScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
@@ -3333,6 +3376,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="PrivacyCenter"
                     component={PrivacyCenterScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="DataRights"
+                    component={DataRightsScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
@@ -3459,6 +3507,11 @@ export default function AppNavigator() {
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
+                    name="DataRights"
+                    component={DataRightsScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
                     name="InviteFriend"
                     component={InviteFriendScreen}
                     options={sidebarAwareOptions('slide_from_right')}
@@ -3532,6 +3585,7 @@ export default function AppNavigator() {
         <TermsAndConditionsModal
           visible={showTermsModal}
           readOnly={isReadOnlyTerms}
+          updated={needsFreshConsent}
           onDismiss={() => termsModalState.closeTermsModal()}
         />
         <PrivacyPolicyModal
@@ -3547,6 +3601,7 @@ export default function AppNavigator() {
           onDismiss={() => setSmsModalVisible(false)}
           onGranted={() => setSmsModalVisible(false)}
         />
+        <MaintenanceScreen />
         {Platform.OS !== 'android' && !splashFinished && (
           <AppSplashScreen onFinish={() => setSplashFinished(true)} />
         )}

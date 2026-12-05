@@ -12,10 +12,10 @@ import {
   Modal,
   Pressable,
   TextInput,
-  Platform,
-  KeyboardAvoidingView,
   ScrollView,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { format } from 'date-fns';
 import { useTheme } from '../store';
@@ -38,6 +38,7 @@ export const RecordPeerPaymentModal: React.FC<RecordPeerPaymentModalProps> = ({
   defaultDirection = 'received',
   pendingAmountPaise = 0,
 }) => {
+  const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const addPeerEntry = usePeerStore((s) => s.addPeerEntry);
 
@@ -91,13 +92,13 @@ export const RecordPeerPaymentModal: React.FC<RecordPeerPaymentModalProps> = ({
   const accentFg = isDark ? '#0B3D2C' : '#FFFFFF';
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
         style={styles.backdrop}
       >
         <Pressable style={styles.scrim} onPress={onClose} />
-        <View style={[styles.sheet, { backgroundColor: surface, borderColor: line }]}>
+        <View style={[styles.sheet, { backgroundColor: surface, borderColor: line, paddingBottom: Math.max(insets.bottom, 16) + 20 }]}>
           {/* Header */}
           <View style={styles.header}>
             <View>

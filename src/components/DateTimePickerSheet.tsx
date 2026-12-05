@@ -48,6 +48,8 @@ export interface DateTimePickerSheetProps {
   maximumDate?: Date;
   /** 0 = Sunday first, 1 = Monday first */
   weekStartsOn?: 0 | 1;
+  /** Open on the year list (date of birth) instead of the month. */
+  initialView?: 'calendar' | 'year';
 }
 
 const FOREST = '#0B3D2C';
@@ -206,6 +208,7 @@ export const DateTimePickerSheet: React.FC<DateTimePickerSheetProps> = ({
   minimumDate,
   maximumDate,
   weekStartsOn = 1,
+  initialView = 'calendar',
 }) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
@@ -221,10 +224,11 @@ export const DateTimePickerSheet: React.FC<DateTimePickerSheetProps> = ({
     if (visible) {
       const v = value || new Date();
       setDraft(v);
-      setMonthView(startOfMonth(v));
+      // No value and today is past the latest date allowed (date of birth): start at that date's month
+      setMonthView(startOfMonth(!value && maximumDate && v > maximumDate ? maximumDate : v));
       setTab(mode === 'time' ? 'time' : 'date');
       setUnit('hour');
-      setViewMode('calendar');
+      setViewMode(mode === 'time' ? 'calendar' : initialView);
     }
   }, [visible]);
 
@@ -314,7 +318,9 @@ export const DateTimePickerSheet: React.FC<DateTimePickerSheetProps> = ({
   const headerTitle = title || (mode === 'date' ? 'Choose a date' : mode === 'time' ? 'Choose a time' : 'Choose date and time');
   const buttonLabel =
     confirmLabel ||
-    (mode === 'date'
+    (mode === 'date' && invalid
+      ? 'Pick a date'
+      : mode === 'date'
       ? `Use ${format(draft, 'd MMM yyyy')}`
       : mode === 'time'
         ? `Use ${format(draft, 'HH:mm')}`
@@ -356,7 +362,11 @@ export const DateTimePickerSheet: React.FC<DateTimePickerSheetProps> = ({
             </View>
           ) : (
             <Text style={[styles.summary, { color: accent }]}>
-              {mode === 'date' ? format(draft, 'EEEE, d MMMM yyyy') : format(draft, 'HH:mm')}
+              {mode === 'date' && invalid
+                ? 'Pick the year, then the day'
+                : mode === 'date'
+                  ? format(draft, 'EEEE, d MMMM yyyy')
+                  : format(draft, 'HH:mm')}
             </Text>
           )}
 
@@ -569,7 +579,13 @@ export const DateTimePickerSheet: React.FC<DateTimePickerSheetProps> = ({
 
           {invalid && (
             <Text style={[styles.error, { color: isDark ? '#FFA8A8' : '#C92A2A' }]}>
-              {tooLate ? 'Pick a time that has already happened.' : 'That time is too early.'}
+              {mode === 'date'
+                ? maximumDate && startOfDay(draft) > maximumDate
+                  ? `Pick a date on or before ${format(maximumDate, 'd MMM yyyy')}.`
+                  : `Pick a date on or after ${format(minimumDate ?? draft, 'd MMM yyyy')}.`
+                : tooLate
+                  ? 'Pick a time that has already happened.'
+                  : 'That time is too early.'}
             </Text>
           )}
 

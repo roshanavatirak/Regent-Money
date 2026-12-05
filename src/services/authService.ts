@@ -2,6 +2,8 @@ import { Platform, NativeModules } from 'react-native';
 import { saveSession, syncNativeAuthCredentials, setSessionEndedHandler, refreshSession } from './sessionRefresh';
 import { isRunningInExpoGo } from 'expo';
 import { mmkvStorage } from '../db/mmkv';
+import { TRACKING_SETUP_KEY } from '../constants/trackingSetup';
+import { PUSH_TOKEN_KEY } from '../constants/pushToken';
 import {
   useAuthStore,
   UserProfile,
@@ -19,6 +21,9 @@ import {
 import { getGoogleWebClientId } from '../config/auth';
 import { BACKEND_URL, getBackendUrl } from '../config/api';
 import { tokenStore } from './tokenStore';
+import Constants from 'expo-constants';
+import { PRIVACY_VERSION, TERMS_VERSION } from '../constants/legalContent';
+import { useLegalLanguageStore } from '../store/legalLanguageStore';
 import { useMoneyCycleStore } from '../store/moneyCycleStore';
 
 // Lazy loader to eliminate require cycle: syncService -> apiClient -> authService -> syncService
@@ -121,6 +126,67 @@ function applyRateLimit(err: any, response: Response, errData: any) {
   err.rateLimited = true;
   err.retryAfterSeconds = Math.ceil(seconds);
   err.message = `Too many attempts. Try again in ${Math.ceil(seconds)}s.`;
+}
+
+/**
+ * What the app sends with "I agree": the versions of the Terms and Privacy policy it showed,
+ * the language it showed them in, the 18+ confirmation, and the app version (proof of consent,
+ * DPDP Act s.6(10)).
+ */
+/** A new Google sign-in: no account yet. Finish with completeGoogleSignup (mobile, date of birth, consent). */
+export interface PendingGoogleSignup {
+  needsSignup: true;
+  signupToken: string;
+  email: string;
+  name: string;
+  photo: string;
+}
+
+function consentPayload(ageConfirmed: boolean, dob?: string) {
+  return {
+    termsVersion: TERMS_VERSION,
+    privacyVersion: PRIVACY_VERSION,
+    ageConfirmed,
+    // Date of birth (DD/MM/YYYY): the server checks the person is 18 or older
+    ...(dob ? { dob } : {}),
+    language: useLegalLanguageStore.getState().language,
+    appVersion: Constants.expoConfig?.version ?? null,
+  };
+}
+
+/** Signed in with Google: remember the account for "Continue as", save the session and open the app. */
+async function finishGoogleSession(data: any, googleUser: { email?: string; name?: string; photo?: string } | null | undefined): Promise<UserProfile> {
+  const profile: UserProfile = data.user || data.profile;
+
+  // Remember Google user details for LinkedIn-style 1-tap display
+  const gEmail = googleUser?.email || profile.email;
+  const gName = googleUser?.name || profile.name;
+  const gPhoto = googleUser?.photo || profile.avatarUrl;
+  if (gEmail) {
+    mmkvStorage.setObject(LAST_GOOGLE_USER_KEY, {
+      email: gEmail,
+      name: gName || gEmail.split('@')[0],
+      photo: gPhoto || '',
+    });
+  }
+
+  // Save profile cache and token locally
+  mmkvStorage.setString(SESSION_KEY, profile.id);
+  mmkvStorage.setObject(USER_PROFILE_KEY, profile);
+  saveSession(data, profile?.id);
+  await loadAccountData(profile);
+  useAuthStore.getState().setUser(await withFullProfile(profile));
+
+  // An older Google account that never accepted the Terms sees the Terms screen by itself while
+  // profile.termsAccepted is false. Until then the server refuses the account's requests.
+
+  if (data.accountRestored) {
+    showGlobalAlert(
+      'Account Restored! 🎉',
+      'Welcome back! Your scheduled account deletion has been cancelled and your data has been fully restored..'
+    );
+  }
+  return profile;
 }
 
 export const authService = {
@@ -251,7 +317,15 @@ export const authService = {
     }
   },
 
-  async signUp(name: string, email: string, phone: string, password?: string, turnstileToken?: string): Promise<{ profile: UserProfile; sessionConfirmed: boolean }> {
+  async signUp(
+    name: string,
+    email: string,
+    phone: string,
+    password?: string,
+    turnstileToken?: string,
+    ageConfirmed = false,
+    dob?: string,
+  ): Promise<{ profile: UserProfile; sessionConfirmed: boolean }> {
     const sanitizedEmail = email.trim().toLowerCase();
     const sanitizedPhone = formatPhoneNumber(phone.trim());
 
@@ -264,6 +338,7 @@ export const authService = {
         phone: sanitizedPhone,
         password,
         turnstileToken,
+        ...consentPayload(ageConfirmed, dob),
       }),
     });
 
@@ -289,7 +364,7 @@ export const authService = {
       useAuthStore.getState().setUser(await withFullProfile(profile));
 
       // Auto-accept terms locally and on backend since user agreed inline during signup
-      this.acceptTerms().catch(() => {});
+      this.acceptTerms(ageConfirmed).catch(() => {});
 
     }
 
@@ -348,7 +423,7 @@ export const authService = {
     if (data.accountRestored) {
       showGlobalAlert(
         'Account Restored! 🎉',
-        'Welcome back! Your scheduled account deletion has been cancelled and your data has been fully restored. (Note: A 7-day cooldown is now active before deletion can be requested again).'
+        'Welcome back! Your scheduled account deletion has been cancelled and your data has been fully restored..'
       );
     }
 
@@ -408,7 +483,7 @@ export const authService = {
   /**
    * Native Google Login flow (stub or bridged verification via ID token)
    */
-  async signInWithGoogleNative(forceAccountPicker: boolean = false): Promise<UserProfile> {
+  async signInWithGoogleNative(forceAccountPicker: boolean = false): Promise<UserProfile | PendingGoogleSignup> {
     if (isRunningInExpoGo()) {
       throw new Error(
         'Google Sign-In uses native Google Play Services, which is not supported in Expo Go. Please sign in with Email & Password in Expo Go, or test Google Sign-In in a standalone APK.'
@@ -464,7 +539,9 @@ export const authService = {
       const response = await fetch(`${BACKEND_URL}/auth/google`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...SESSION_HEADERS },
-        body: JSON.stringify({ idToken }),
+        // deferSignup: a new person gets a sign-up token, not an account, until they finish
+        // the Google sign-up screens (mobile, date of birth, Privacy and Terms)
+        body: JSON.stringify({ idToken, deferSignup: true }),
       });
 
       if (!response.ok) {
@@ -473,46 +550,48 @@ export const authService = {
       }
 
       const data = await response.json();
-      const profile: UserProfile = data.user || data.profile;
-
-      // Remember Google user details for LinkedIn-style 1-tap display
       const googleUser = signInResult?.data?.user || signInResult?.user;
-      const gEmail = googleUser?.email || profile.email;
-      const gName = googleUser?.name || profile.name;
-      const gPhoto = googleUser?.photo || profile.avatarUrl;
 
-      if (gEmail) {
-        mmkvStorage.setObject(LAST_GOOGLE_USER_KEY, {
-          email: gEmail,
-          name: gName || gEmail.split('@')[0],
-          photo: gPhoto || '',
-        });
+      if (data?.needsSignup && data?.signupToken) {
+        return {
+          needsSignup: true,
+          signupToken: String(data.signupToken),
+          email: String(data.email || googleUser?.email || ''),
+          name: String(googleUser?.name || data.name || ''),
+          photo: String(googleUser?.photo || data.avatarUrl || ''),
+        };
       }
-
-      // Save profile cache and token locally
-      mmkvStorage.setString(SESSION_KEY, profile.id);
-      mmkvStorage.setObject(USER_PROFILE_KEY, profile);
-      saveSession(data, profile?.id);
-      await loadAccountData(profile);
-      useAuthStore.getState().setUser(await withFullProfile(profile));
-
-      // A new Google account accepts the Terms on the Terms screen, which shows by itself while
-      // profile.termsAccepted is false. Until then the server refuses the account's requests.
-
-      if (data.accountRestored) {
-        showGlobalAlert(
-          'Account Restored! 🎉',
-          'Welcome back! Your scheduled account deletion has been cancelled and your data has been fully restored. (Note: A 7-day cooldown is now active before deletion can be requested again).'
-        );
-      }
-
-      // Initial database sync
-
-      return profile;
+      return await finishGoogleSession(data, googleUser);
     } catch (e: any) {
       console.error('[Auth] Native Google Sign-In failed:', e);
       throw e;
     }
+  },
+
+  /**
+   * Last step of a Google sign-up: the mobile number, date of birth (DD/MM/YYYY) and "I agree".
+   * The server creates the account here, with the Terms accepted, and signs the person in.
+   */
+  async completeGoogleSignup(pending: PendingGoogleSignup, phone: string, dob: string): Promise<UserProfile> {
+    const response = await fetch(`${BACKEND_URL}/auth/google/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...SESSION_HEADERS },
+      body: JSON.stringify({
+        signupToken: pending.signupToken,
+        phone: formatPhoneNumber(phone.trim()),
+        name: pending.name,
+        ...consentPayload(true, dob),
+      }),
+    });
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      const err: any = new Error(errData.message || 'Couldn’t finish signing up. Try again.');
+      err.status = response.status;
+      applyRateLimit(err, response, errData);
+      throw err;
+    }
+    const data = await response.json();
+    return finishGoogleSession(data, { email: pending.email, name: pending.name, photo: pending.photo });
   },
 
 
@@ -669,7 +748,7 @@ export const authService = {
   /**
    * Accept Terms & Conditions and persist status locally and in database
    */
-  async acceptTerms(): Promise<boolean> {
+  async acceptTerms(ageConfirmed = false, dob?: string): Promise<boolean> {
     // 1. Record it on the server first: the account stays locked on every device until the
     //    server has it. Throws (and the Terms screen shows an error) if it can't be saved.
     const token = this.getAccessToken();
@@ -680,7 +759,7 @@ export const authService = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ agreed: true }),
+      body: JSON.stringify({ agreed: true, ...consentPayload(ageConfirmed, dob) }),
     });
     if (!res.ok) {
       console.warn('[AuthService] Backend accept-terms responded with status:', res.status);
@@ -693,10 +772,16 @@ export const authService = {
     if (tokenStore.getRefreshToken()) await refreshSession().catch(() => undefined);
 
     // 3. Then close the Terms screen and remember it locally
-    useAuthStore.getState().updateUser({ termsAccepted: true, termsAcceptedAt: acceptedAt });
+    // The versions just agreed to: the server's answer, or what this app showed if it's an older server
+    const consent = {
+      termsVersion: typeof data?.termsVersion === 'string' ? data.termsVersion : TERMS_VERSION,
+      privacyVersion: typeof data?.privacyVersion === 'string' ? data.privacyVersion : PRIVACY_VERSION,
+      ageConfirmedAt: Number(data?.ageConfirmedAt) || (ageConfirmed ? acceptedAt : useAuthStore.getState().user?.ageConfirmedAt ?? null),
+    };
+    useAuthStore.getState().updateUser({ termsAccepted: true, termsAcceptedAt: acceptedAt, ...consent, ...(dob ? { dob } : {}) });
     const currentProfile = mmkvStorage.getObject<UserProfile>(USER_PROFILE_KEY);
     if (currentProfile) {
-      mmkvStorage.setObject(USER_PROFILE_KEY, { ...currentProfile, termsAccepted: true, termsAcceptedAt: acceptedAt });
+      mmkvStorage.setObject(USER_PROFILE_KEY, { ...currentProfile, termsAccepted: true, termsAcceptedAt: acceptedAt, ...consent });
     }
     return true;
   },
@@ -728,8 +813,9 @@ export const authService = {
         await fetch(`${BACKEND_URL}/auth/logout`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${currentToken}` },
-          // The refresh token lets the server cancel this device's session even if the access token expired
-          body: JSON.stringify({ refreshToken }),
+          // The refresh token lets the server cancel this device's session even if the access token expired.
+          // The push token lets it stop this account's pushes to this phone.
+          body: JSON.stringify({ refreshToken, pushToken: mmkvStorage.getString(PUSH_TOKEN_KEY) || undefined }),
           signal: controller.signal,
         });
       } catch {
@@ -759,6 +845,9 @@ export const authService = {
       // 1. Wipe Authentication & Session Tokens
       mmkvStorage.delete(SESSION_KEY);
       mmkvStorage.delete(USER_PROFILE_KEY);
+      // "Auto-tracking set up" belongs to the account, not the phone: the next account signed in
+      // here gets the setup screen (an account with banks skips it again after its first sync)
+      mmkvStorage.delete(TRACKING_SETUP_KEY);
       mmkvStorage.delete('user_profile');
       tokenStore.clearAccessToken();
       mmkvStorage.delete('auth_remember_me');

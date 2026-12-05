@@ -13,6 +13,7 @@ import { DataSource } from 'typeorm';
 import { AiService, istDay } from './ai.service';
 import { VoiceService } from './voice.service';
 import { RedisService } from '../redis/redis.service';
+import { extractQueryRows } from '../common/query-rows';
 
 /**
  * Whether each AI feature can be used right now, and why not.
@@ -192,13 +193,14 @@ export class AiStatusService implements OnModuleInit, OnModuleDestroy {
     for (const [key, sw] of this.switches) {
       if (sw.enabled || !sw.resumeAt || sw.resumeAt > now) continue;
       try {
-        const done: any[] = await this.dataSource.query(
+        // UPDATE ... RETURNING gives [rows, rowCount]: count the rows, not the pair
+        const done = extractQueryRows(await this.dataSource.query(
           `UPDATE core.ai_service_switches
              SET enabled = true, reason = NULL, resume_at = NULL, updated_by = 'system', updated_at = now()
            WHERE service = $1 AND enabled = false AND resume_at <= now()
            RETURNING service`,
           [key],
-        );
+        ));
         this.switches.set(key, { ...OFF_SWITCH, updatedBy: 'system', updatedAt: now });
         if (done?.length) await this.audit('system', key, 'ADMIN_AI_SERVICE_AUTO_ON', 'Turned back on at the chosen time', {});
       } catch (err: any) {

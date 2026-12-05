@@ -100,7 +100,7 @@ export const ReportAnswerSheet: React.FC<{
   const ready = canSend(reason, note);
 
   return (
-    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
       <KeyboardAvoidingView behavior="padding" style={s.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
         <View style={[s.sheet, { backgroundColor: c.surface, paddingBottom: Math.max(insets.bottom, 16) + 14 }]}>

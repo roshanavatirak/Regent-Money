@@ -1,8 +1,12 @@
 jest.mock('@nestjs/schedule', () => ({ Cron: () => () => undefined, CronExpression: {} }));
+jest.mock('./expo-push', () => ({
+  ...jest.requireActual('./expo-push'),
+  scheduleReceiptCheck: jest.fn(),
+}));
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, Not } from 'typeorm';
 import { NotificationsService } from './notifications.service';
 import { Notification } from './entities/notification.entity';
 import { NotificationLog } from './entities/notification-log.entity';
@@ -194,5 +198,106 @@ describe('NotificationsService - Live Broadcast Engine', () => {
       { id: 'user_1' },
       expect.objectContaining({ lastReadBroadcastAt: expect.any(Number) }),
     );
+  });
+
+  it('takes a push token off every other account when a phone registers it', async () => {
+    userRepo.findOne.mockResolvedValueOnce({ id: 'user_b', pushToken: null });
+
+    await service.registerPushToken('user_b', 'ExponentPushToken[phone1]');
+
+    expect(userRepo.update).toHaveBeenCalledWith(
+      { pushToken: 'ExponentPushToken[phone1]', id: Not('user_b') },
+      { pushToken: null },
+    );
+    expect(userRepo.save).toHaveBeenCalledWith(expect.objectContaining({ pushToken: 'ExponentPushToken[phone1]' }));
+  });
+
+  it('clearing a token does not touch other accounts', async () => {
+    userRepo.findOne.mockResolvedValueOnce({ id: 'user_b', pushToken: 'ExponentPushToken[phone1]' });
+
+    await service.registerPushToken('user_b', null);
+
+    expect(userRepo.update).not.toHaveBeenCalled();
+    expect(userRepo.save).toHaveBeenCalledWith(expect.objectContaining({ pushToken: null }));
+  });
+
+  it('sends a broadcast once per phone even when two accounts hold the same token', async () => {
+    dataSource.query.mockImplementation((query: string) => {
+      if (query.includes("SET status = 'processing'")) {
+        // Like the real driver: UPDATE ... RETURNING answers [rows, rowCount]
+        return Promise.resolve([[{ id: 'bcast_dup', title: 'Hi', body: 'There', payload: {}, last_processed_user_id: null }], 1]);
+      }
+      if (query.includes('SELECT id, push_token')) {
+        return Promise.resolve([
+          { id: 'user_a', push_token: 'ExponentPushToken[shared]' },
+          { id: 'user_b', push_token: 'ExponentPushToken[shared]' },
+          { id: 'user_c', push_token: 'ExponentPushToken[other]' },
+        ]);
+      }
+      return Promise.resolve([]);
+    });
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ data: [{ status: 'ok', id: 't1' }, { status: 'ok', id: 't2' }] }),
+    });
+    const realFetch = global.fetch;
+    (global as any).fetch = fetchMock;
+    try {
+      await service.dispatchBroadcast('bcast_dup');
+    } finally {
+      (global as any).fetch = realFetch;
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body).map((m: any) => m.to);
+    expect(sent).toEqual(['ExponentPushToken[shared]', 'ExponentPushToken[other]']);
+  });
+
+  it('sends the broadcast title, text and data to Expo (UPDATE ... RETURNING gives [rows, rowCount])', async () => {
+    dataSource.query.mockImplementation((query: string) => {
+      if (query.includes("SET status = 'processing'")) {
+        return Promise.resolve([
+          [{ id: 'bcast_t', title: 'Big update', body: 'New insights are here', payload: { screen: 'Home' }, last_processed_user_id: null }],
+          1,
+        ]);
+      }
+      if (query.includes('SELECT id, push_token')) {
+        return Promise.resolve([{ id: 'user_a', push_token: 'ExponentPushToken[a]' }]);
+      }
+      return Promise.resolve([]);
+    });
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ data: [{ status: 'ok', id: 't1' }] }),
+    });
+    const realFetch = global.fetch;
+    (global as any).fetch = fetchMock;
+    try {
+      await service.dispatchBroadcast('bcast_t');
+    } finally {
+      (global as any).fetch = realFetch;
+    }
+
+    const [msg] = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(msg).toEqual(
+      expect.objectContaining({ title: 'Big update', body: 'New insights are here', data: { screen: 'Home' } }),
+    );
+  });
+
+  it('does not send when another run already holds the broadcast', async () => {
+    dataSource.query.mockImplementation((query: string) =>
+      Promise.resolve(query.includes("SET status = 'processing'") ? [[], 0] : []),
+    );
+    const fetchMock = jest.fn();
+    const realFetch = global.fetch;
+    (global as any).fetch = fetchMock;
+    try {
+      await service.dispatchBroadcast('bcast_busy');
+    } finally {
+      (global as any).fetch = realFetch;
+    }
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dataSource.query).not.toHaveBeenCalledWith(expect.stringContaining('SELECT id, push_token'), expect.anything());
   });
 });

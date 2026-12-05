@@ -9,14 +9,17 @@
 
 import { NativeModules, Platform } from 'react-native';
 import { mmkvStorage } from '../db/mmkv';
+import { apiFetch } from './apiClient';
 
 const CONSENT_KEY = 'payment_notif_consent_v1';
 
 /**
- * Whether the feature's entry points are shown. Kept to dev builds until the privacy-policy
- * update and the Play Data safety form (Phase 4) are done.
+ * Whether the feature's entry point (Settings → Payment apps) is shown. Always in debug builds; in other builds only when the build sets
+ * EXPO_PUBLIC_PAYMENT_NOTIFICATIONS=1 (eas.json, or .env for a local build). Turn it on for the
+ * Play Store only once the Play Data safety form lists notification access.
+ * The Android listener itself stays off until the person taps "Agree and continue".
  */
-export const PAYMENT_NOTIF_FEATURE_VISIBLE = __DEV__;
+export const PAYMENT_NOTIF_FEATURE_VISIBLE = __DEV__ || process.env.EXPO_PUBLIC_PAYMENT_NOTIFICATIONS === '1';
 
 /**
  * Send detected payments to the account. Needs the backend with /sync/direct-notification
@@ -42,6 +45,11 @@ export interface PaymentNotifSource {
   pkg: string;
   appName: string;
   kind: 'upi' | 'bank';
+  /**
+   * built_in: in the app, on unless switched off. approved: added on the server later.
+   * found: a UPI app found on this phone. approved and found apps stay off until turned on.
+   */
+  origin?: 'built_in' | 'approved' | 'found';
   installed: boolean;
   enabled: boolean;
 }
@@ -140,6 +148,23 @@ export const paymentNotificationService = {
     } catch (e) {
       console.warn('[PaymentNotif] getSources failed:', e);
       return [];
+    }
+  },
+
+  /**
+   * Downloads the server's list of payment apps (new ones are added there, not in a release)
+   * and gives it to the phone. Keeps the last copy if offline. Never throws.
+   */
+  async syncApprovedSources(): Promise<void> {
+    if (!Native?.setApprovedSources) return;
+    try {
+      const res = await apiFetch('/sync/notification-sources');
+      if (!res.ok) return;
+      const body = await res.json();
+      if (!body || !Array.isArray(body.apps)) return;
+      await Native.setApprovedSources(JSON.stringify({ apps: body.apps, never: Array.isArray(body.never) ? body.never : [] }));
+    } catch (e) {
+      console.warn('[PaymentNotif] syncApprovedSources failed:', e);
     }
   },
 

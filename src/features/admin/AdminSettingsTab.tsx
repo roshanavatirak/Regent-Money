@@ -3,7 +3,7 @@ import { useNavigation } from '@react-navigation/native';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
-import { useAuthStore, useSecurityStore, useThemeStore, showGlobalConfirm } from '../../store';
+import { useAuthStore, useSecurityStore, useThemeStore, showGlobalConfirm, useMaintenanceStore } from '../../store';
 import { authService } from '../../services/authService';
 import { biometricService } from '../../services/biometricService';
 import { getBackendUrl } from '../../config/api';
@@ -41,6 +41,8 @@ export const AdminSettingsTab: React.FC = () => {
   const openEmailPage = () => navigation.navigate('AdminEmailConfig');
   const openHomeCards = () => navigation.navigate('AdminHomeCards');
   const openAiServices = () => navigation.navigate('AdminAiServices');
+  const openAppStatus = () => navigation.navigate('AdminMaintenance');
+  const maintenanceOn = useMaintenanceStore((st) => !!st.info?.on);
   const user = useAuthStore((s) => s.user);
   const { biometricsEnabled, setBiometricsEnabled, autoLockTimeout, setAutoLockTimeout } = useSecurityStore();
 
@@ -230,6 +232,21 @@ export const AdminSettingsTab: React.FC = () => {
             <View style={{ flex: 1 }}>
               <Text style={titleText}>Home cards</Text>
               <Text style={subText}>Cards in the user Home carousel</Text>
+            </View>
+            <Feather name="chevron-right" size={18} color={p.muted} />
+          </TouchableOpacity>
+        </View>
+
+        {/* App status */}
+        <SectionLabel>App</SectionLabel>
+        <View style={[styles.group, { backgroundColor: p.card, borderColor: p.line }]}>
+          <TouchableOpacity style={styles.row} onPress={openAppStatus} activeOpacity={0.7}>
+            <IconTile tint={maintenanceOn ? p.tint.coral : p.tint.blue}>
+              <Feather name="tool" size={18} color={maintenanceOn ? p.tint.coral.fg : p.tint.blue.fg} />
+            </IconTile>
+            <View style={{ flex: 1 }}>
+              <Text style={titleText}>App status</Text>
+              <Text style={subText}>{maintenanceOn ? 'Maintenance is on' : 'Maintenance mode for everyone'}</Text>
             </View>
             <Feather name="chevron-right" size={18} color={p.muted} />
           </TouchableOpacity>

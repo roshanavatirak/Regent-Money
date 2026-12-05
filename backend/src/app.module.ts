@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ThrottlerBehindProxyGuard } from './auth/throttler-behind-proxy.guard';
@@ -27,6 +27,8 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { AiModule } from './ai/ai.module';
 import { RedisModule } from './redis/redis.module';
 import { AdminModule } from './admin/admin.module';
+import { MaintenanceModule } from './maintenance/maintenance.module';
+import { MaintenanceMiddleware } from './maintenance/maintenance.middleware';
 import { AdminAuditLog } from './admin/entities/admin-audit-log.entity';
 import { FeedbackModule } from './feedback/feedback.module';
 import { Feedback } from './feedback/entities/feedback.entity';
@@ -44,6 +46,7 @@ import { MailModule } from './mail/mail.module';
 import { HomeCardsModule } from './home-cards/home-cards.module';
 import { OnboardingTourModule } from './onboarding-tour/tour.module';
 import { AttributionModule } from './attribution/attribution.module';
+import { PrivacyModule } from './privacy/privacy.module';
 import * as dns from 'dns';
 import { BACKEND_ENV_FILE, validateEnv } from './config/env.validation';
 
@@ -170,6 +173,8 @@ const resolveHostToIPv4 = async (host: string): Promise<string> => {
     HomeCardsModule,
     OnboardingTourModule,
     AttributionModule,
+    PrivacyModule,
+    MaintenanceModule,
     // ConfigModule.forRoot above has already loaded .env, so SCHEDULED_JOBS is readable here.
     // Without ScheduleModule, @Cron methods are never started (see scheduled-jobs.ts).
     ...(scheduledJobsEnabled() ? [ScheduleModule.forRoot()] : []),
@@ -189,4 +194,9 @@ const resolveHostToIPv4 = async (host: string): Promise<string> => {
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    // Before every route: answers 503 while maintenance is on (maintenance.middleware.ts)
+    consumer.apply(MaintenanceMiddleware).forRoutes('{*splat}');
+  }
+}

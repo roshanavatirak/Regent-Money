@@ -1,6 +1,6 @@
 /**
  * Regent Money: 5 second launch intro
- * from RAO Dev Studios
+ * from RAO DEV STUDIOS
  *
  * Needs:  react-native-svg   (npx expo install react-native-svg)
  *
@@ -17,7 +17,7 @@
  *   680–1560   three bank-SMS transactions fly in; it catches each one
  *   1640–2400  it crouches and backflips onto the "n" while the logo rises
  *   2400–2900  the landing dips the letters, the green leaf and notch click in
- *   2980–3960  it waves hello and "from RAO Dev Studios" fades up
+ *   2980–3960  it waves hello and "from RAO DEV STUDIOS" fades up
  *   4550–5000  everything lifts away, then onFinish() is called
  */
 
@@ -637,7 +637,7 @@ export default function RegentIntro({ onFinish }: RegentIntroProps) {
       style={styles.root}
       accessible
       accessibilityRole="image"
-      accessibilityLabel="Regent Money, from RAO Dev Studios"
+      accessibilityLabel="Regent Money, from RAO DEV STUDIOS"
     >
       <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
 
@@ -834,7 +834,7 @@ export default function RegentIntro({ onFinish }: RegentIntroProps) {
           ]}
         >
           <Text style={styles.from}>from</Text>
-          <Text style={styles.studio}>RAO Dev Studios</Text>
+          <Text style={styles.studio}>RAO DEV STUDIOS</Text>
         </Animated.View>
       </Animated.View>
     </View>

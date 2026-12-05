@@ -153,7 +153,7 @@ export const AddTransactionHub: React.FC<Props> = ({ visible, onClose, onTypeIt,
         </Animated.View>
       </Modal>
 
-      <Modal visible={!!pdf} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setPdf(null)}>
+      <Modal visible={!!pdf} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setPdf(null)}>
         <View style={s.backdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setPdf(null)} accessibilityLabel="Close" />
           <KeyboardAvoidingView behavior="padding" style={{ width: '100%' }}>

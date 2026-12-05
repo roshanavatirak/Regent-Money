@@ -10,11 +10,10 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Modal,
   TextInput,
   ActivityIndicator,
-  Pressable,
 } from 'react-native';
+import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -389,9 +388,7 @@ const PauseSheet: React.FC<{
   const label = [{ fontSize: 13, color: p.text, marginTop: 18, marginBottom: 8 }, ff(font.bodyBold, '700')];
 
   return (
-    <Modal visible transparent animationType="slide" statusBarTranslucent onRequestClose={onCancel}>
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} accessibilityLabel="Cancel" />
+    <KeyboardSheetModal visible onClose={onCancel} closeLabel="Cancel">
         <View style={[styles.sheet, { backgroundColor: p.card, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
           <View style={[styles.grabber, { backgroundColor: p.line }]} />
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 16 }}>
@@ -501,8 +498,7 @@ const PauseSheet: React.FC<{
             <Text style={[{ fontSize: 15, color: p.text }, ff(font.bodySemi, '600')]}>Cancel</Text>
           </TouchableOpacity>
         </View>
-      </View>
-    </Modal>
+    </KeyboardSheetModal>
   );
 };
 
@@ -519,7 +515,6 @@ const styles = StyleSheet.create({
   sees: { marginTop: 10, marginLeft: 52, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8 },
   group: { borderRadius: 24, borderWidth: 1, paddingHorizontal: 16 },
   change: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
-  backdrop: { flex: 1, backgroundColor: 'rgba(7, 17, 13, 0.55)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 20, paddingTop: 10, width: '100%', maxWidth: 640, alignSelf: 'center' },
   grabber: { width: 40, height: 5, borderRadius: 3, alignSelf: 'center' },
   option: { height: 34, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },

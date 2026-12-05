@@ -12,6 +12,7 @@ import { ConfirmDuplicateDto } from './dto/confirm-duplicate.dto';
 import { OutboxBatchDto } from './dto/outbox-batch.dto';
 import { DirectSmsDto } from './dto/direct-sms.dto';
 import { DirectNotificationDto } from './dto/direct-notification.dto';
+import { notificationSourcesManifest } from './notification-sources';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { GlobalScanService, GlobalScanKind, MAX_GLOBAL_FILES } from './global-scan/global-scan.service';
 import { GlobalSyncDto } from './dto/global-scan.dto';
@@ -256,6 +257,12 @@ export class SyncController {
 
   // The Android notification listener posts here (same background token) when a payment app
   // announces a payment; only the extracted fields arrive, never the notification text
+  /** Apps whose payment notifications the phone may read (see notification-sources.ts). */
+  @Get('notification-sources')
+  getNotificationSources() {
+    return notificationSourcesManifest();
+  }
+
   @Post('direct-notification')
   @AllowIngestToken()
   @HttpCode(HttpStatus.OK)

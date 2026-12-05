@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -7,10 +7,9 @@ import {
   Pressable,
   TextInput,
   ActivityIndicator,
-  Platform,
-  KeyboardAvoidingView,
   ScrollView,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
@@ -101,20 +100,6 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({ visible,
       fg: isDark ? '#FFB29E' : '#A63A12',
     },
   ];
-
-  const isCooldownActive = useMemo(() => {
-    if (!user?.deletionCooldownUntil) return false;
-    return Date.now() < user.deletionCooldownUntil;
-  }, [user?.deletionCooldownUntil]);
-
-  const cooldownDateStr = useMemo(() => {
-    if (!user?.deletionCooldownUntil) return '';
-    return new Date(user.deletionCooldownUntil).toLocaleDateString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-  }, [user?.deletionCooldownUntil]);
 
   const isEmailUser = user?.authProvider === 'email';
 
@@ -301,25 +286,6 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({ visible,
 
   /* ---------------- Screens ---------------- */
 
-  const renderCooldown = () => (
-    <View>
-      <View
-        style={[
-          styles.heroIcon,
-          { backgroundColor: isDark ? 'rgba(255,194,77,0.16)' : '#FFF1D6' },
-        ]}
-      >
-        <Feather name="clock" size={26} color={isDark ? '#FFC24D' : '#9A5B00'} />
-      </View>
-      <Title center>Not available yet</Title>
-      <Subtitle center>
-        You restored this account recently. You can delete it from{' '}
-        <Text style={[{ color: p.ink }, ff(font.bold, '700')]}>{cooldownDateStr}</Text>.
-      </Subtitle>
-      <Button label="Got it" variant="primary" onPress={handleClose} />
-    </View>
-  );
-
   const renderOverview = () => (
     <View>
       <View style={styles.topRow}>
@@ -504,7 +470,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({ visible,
       onRequestClose={handleClose}
     >
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
         style={styles.backdrop}
       >
         <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} accessibilityLabel="Close" />
@@ -520,13 +486,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({ visible,
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
-            {isCooldownActive
-              ? renderCooldown()
-              : step === 1
-                ? renderOverview()
-                : step === 2
-                  ? renderReason()
-                  : renderConfirm()}
+            {step === 1 ? renderOverview() : step === 2 ? renderReason() : renderConfirm()}
           </ScrollView>
         </View>
       </KeyboardAvoidingView>

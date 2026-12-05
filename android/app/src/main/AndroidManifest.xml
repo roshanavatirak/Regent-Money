@@ -47,6 +47,12 @@
     <package android:name="com.csam.icici.bank.imobile"/>
     <package android:name="com.snapwork.hdfc"/>
     <package android:name="com.axis.mobile"/>
+    <!-- Finds every UPI app on the phone (they all open upi:// links), so new ones can be offered
+         without an app release. They stay off until the person turns them on. -->
+    <intent>
+      <action android:name="android.intent.action.VIEW"/>
+      <data android:scheme="upi"/>
+    </intent>
     <intent>
       <action android:name="android.speech.RecognitionService"/>
     </intent>

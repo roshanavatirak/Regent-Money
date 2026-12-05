@@ -3,6 +3,7 @@
  *
  *   1 · Sorted   a bank SMS is scanned and turns into a tagged transaction (loops 3 examples)
  *   2 · Private  data chips drift into a phone and the lock clicks shut each time
+ *                (copy must stay true to the Privacy policy: data also syncs to the server)
  *   3 · Goals    a plane flies 68% of the way to the pin while the goal ring fills to 68%
  *
  * Behaviour is unchanged from the previous version: horizontal paging, tappable dots,
@@ -85,9 +86,9 @@ const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'mon
 type SlideCopy = { id: string; title: string; body: string };
 
 const SLIDES: SlideCopy[] = [
-  { id: 'sorted', title: 'Every rupee,\nsorted for you.', body: 'We read your bank SMS and file each spend on its own.' },
-  { id: 'private', title: 'Private by design.', body: 'Your money data stays on this phone. Never sold.' },
-  { id: 'goals', title: 'Set a goal.\nWatch it grow.', body: 'Know what to save each month to get there.' },
+  { id: 'sorted', title: 'Every rupee,\nsorted for you.', body: 'Your bank SMS turn into a clean record of every spend.' },
+  { id: 'private', title: 'Private\nby default.', body: 'We read bank SMS on your phone. We never sell your data.' },
+  { id: 'goals', title: 'Set a goal.\nWatch it grow.', body: "Pick a goal. We'll tell you what to save each month." },
 ];
 const LAST = SLIDES.length - 1;
 
@@ -131,10 +132,14 @@ function Glow({ id, cx, cy, r }: { id: string; cx: number; cy: number; r: number
   );
 }
 
-function Pill({ children, dark }: { children: React.ReactNode; dark?: boolean }) {
+/** Quiet line under each scene: a small lime badge with an icon, then plain text. */
+function SceneNote({ icon, text }: { icon: React.ComponentProps<typeof Feather>['name']; text: string }) {
   return (
-    <View style={[styles.pill, dark ? styles.pillDark : styles.pillLight]}>
-      {children}
+    <View style={styles.note}>
+      <View style={styles.noteBadge}>
+        <Feather name={icon} size={10} color={C.forest} />
+      </View>
+      <Text style={styles.noteText}>{text}</Text>
     </View>
   );
 }
@@ -260,10 +265,7 @@ function SceneSorted({ t }: SceneProps) {
         <SortedItem key={k} t={t} k={k} />
       ))}
       <View style={styles.pillRow}>
-        <Pill>
-          <View style={styles.greenDot} />
-          <Text style={styles.pillText}>Auto-sorted, no typing</Text>
-        </Pill>
+        <SceneNote icon="check" text="Auto-sorted, no typing" />
       </View>
     </View>
   );
@@ -366,10 +368,7 @@ function ScenePrivate({ t }: SceneProps) {
       ))}
 
       <View style={styles.pillRow}>
-        <Pill dark>
-          <Feather name="shield" size={12} color={C.lime} />
-          <Text style={[styles.pillText, { color: C.lime }]}>Encrypted, on this device</Text>
-        </Pill>
+        <SceneNote icon="lock" text="Your data is encrypted" />
       </View>
     </View>
   );
@@ -528,12 +527,9 @@ function SceneGoals({ t }: SceneProps) {
         </View>
       </View>
 
-      <View style={[styles.pillRow, { top: 362 }]}>
+      <View style={styles.pillRow}>
         <Animated.View style={onTrack}>
-          <Pill>
-            <Feather name="check" size={12} color={C.green} />
-            <Text style={styles.pillText}>On track for March · ₹8,000/month</Text>
-          </Pill>
+          <SceneNote icon="check" text="On track for March · ₹8,000/month" />
         </Animated.View>
       </View>
     </View>
@@ -872,12 +868,10 @@ const styles = StyleSheet.create({
   buttonLabel: { fontSize: 16, fontWeight: '700', color: C.lime },
 
   /* shared scene bits */
-  pillRow: { position: 'absolute', left: 0, right: 0, top: 352, alignItems: 'center' },
-  pill: { height: 30, paddingHorizontal: 14, borderRadius: 15, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  pillLight: { backgroundColor: C.white, borderWidth: 1, borderColor: C.line },
-  pillDark: { backgroundColor: C.forest },
-  pillText: { fontSize: 12.5, fontWeight: '600', color: C.forest },
-  greenDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: C.green },
+  pillRow: { position: 'absolute', left: 0, right: 0, top: 362, alignItems: 'center' },
+  note: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  noteBadge: { width: 18, height: 18, borderRadius: 9, backgroundColor: C.lime, alignItems: 'center', justifyContent: 'center' },
+  noteText: { fontSize: 13, fontWeight: '500', color: C.body },
 
   /* scene 1 */
   sms: {

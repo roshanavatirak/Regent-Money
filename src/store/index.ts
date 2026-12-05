@@ -589,9 +589,15 @@ export interface UserProfile {
   } | null;
   termsAccepted?: boolean;
   termsAcceptedAt?: number | null;
+  /** Versions of the Terms and Privacy policy last agreed to (null: before versions were recorded). */
+  termsVersion?: string | null;
+  privacyVersion?: string | null;
+  /** When the person confirmed they are 18 or older. */
+  ageConfirmedAt?: number | null;
   role?: 'user' | 'admin' | 'superadmin';
   isBanned?: boolean;
   isScheduledForDeletion?: boolean;
+  /** No longer used: deleting an account is never locked. Kept for cached profiles. */
   deletionCooldownUntil?: number | null;
   deletionDeadline?: number | null;
 }
@@ -1257,3 +1263,32 @@ export const useSyncStatusStore = create<SyncStatusState>((set) => ({
   },
 }));
 
+
+// Maintenance mode (docs/plans/maintenance-mode.md): set from the server's 503 answer or
+// /app/status. justBack: it just ended, so the screen shows "We're back." for a moment, with
+// `last` (the message and time it had). adminPass: a signed-out admin held the wordmark to reach
+// the sign-in screens; cleared when maintenance ends.
+type MaintenanceInfoT = import('../utils/maintenance').MaintenanceInfo;
+export interface MaintenanceStoreState {
+  info: MaintenanceInfoT | null;
+  last: MaintenanceInfoT | null;
+  justBack: boolean;
+  adminPass: boolean;
+  setInfo: (info: MaintenanceInfoT | null) => void;
+  clearBack: () => void;
+  openAdminPass: () => void;
+}
+
+export const useMaintenanceStore = create<MaintenanceStoreState>((set, get) => ({
+  info: null,
+  last: null,
+  justBack: false,
+  adminPass: false,
+  setInfo: (info) => {
+    if (info?.on) return set({ info, last: info, justBack: false });
+    if (get().info?.on) return set({ info: null, justBack: true, adminPass: false });
+    set({ info: null, adminPass: false });
+  },
+  clearBack: () => set({ justBack: false }),
+  openAdminPass: () => set({ adminPass: true }),
+}));

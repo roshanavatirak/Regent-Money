@@ -107,7 +107,7 @@ export const SplitBillSheet: React.FC<Props> = ({ visible, amount, categoryLabel
   const mint = isDark ? 'rgba(184,243,107,0.12)' : '#E3F2E8';
 
   return (
-    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
       <View style={s.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
         <KeyboardAvoidingView behavior="padding" style={{ width: '100%' }}>

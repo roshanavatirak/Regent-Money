@@ -4,6 +4,7 @@ import { Repository, DataSource } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import * as crypto from 'crypto';
+import { extractQueryRows } from '../common/query-rows';
 import { EmailBroadcast } from './entities/email-broadcast.entity';
 import { EmailRecipient } from './entities/email-recipient.entity';
 import { EmailUnsubscribe } from './entities/email-unsubscribe.entity';
@@ -32,22 +33,7 @@ const FOOTER_REASON: Record<string, string> = {
   service_notice: "This is a service notice about your account, so it's sent to every Regent Money user.",
 };
 
-/**
- * Safely extracts rows from TypeORM raw query results across PostgreSQL drivers.
- * In TypeORM, DML queries (UPDATE/INSERT/DELETE ... RETURNING) return [rows, rowCount].
- */
-export function extractQueryRows<T = any>(result: any): T[] {
-  if (!result) return [];
-  if (Array.isArray(result)) {
-    if (Array.isArray(result[0])) {
-      return result[0];
-    }
-    if (result.length > 0 && typeof result[0] === 'object' && result[0] !== null) {
-      return result.filter((item) => typeof item === 'object' && item !== null && !Array.isArray(item));
-    }
-  }
-  return [];
-}
+export { extractQueryRows };
 
 @Injectable()
 export class EmailBroadcastService implements OnModuleInit {

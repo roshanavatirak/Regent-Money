@@ -160,25 +160,23 @@ class NotificationAccessModule(private val reactContext: ReactApplicationContext
         return false
     }
 
-    /** Supported apps, whether each is installed, and whether the user left it on. JSON string. */
+    /**
+     * Apps for the settings screen: built-in, approved by the server, and UPI apps found on this
+     * phone, with whether each is installed and switched on. JSON string.
+     */
     @ReactMethod
     fun getSources(promise: Promise) {
         try {
-            val pm = reactContext.packageManager
             val out = JSONArray()
-            for ((pkg, source) in NotificationSources.all()) {
-                val installed = try {
-                    pm.getPackageInfo(pkg, 0); true
-                } catch (_: PackageManager.NameNotFoundException) {
-                    false
-                }
+            for (item in NotificationSources.listed(reactContext)) {
                 out.put(
                     JSONObject()
-                        .put("pkg", pkg)
-                        .put("appName", source.appName)
-                        .put("kind", source.kind.name.lowercase())
-                        .put("installed", installed)
-                        .put("enabled", !NotificationSources.isDisabledByUser(reactContext, pkg)),
+                        .put("pkg", item.pkg)
+                        .put("appName", item.source.appName)
+                        .put("kind", item.source.kind.name.lowercase())
+                        .put("origin", item.origin.name.lowercase())
+                        .put("installed", item.installed)
+                        .put("enabled", item.enabled),
                 )
             }
             promise.resolve(out.toString())
@@ -189,12 +187,17 @@ class NotificationAccessModule(private val reactContext: ReactApplicationContext
 
     @ReactMethod
     fun setSourceEnabled(pkg: String, enabled: Boolean, promise: Promise) {
-        if (NotificationSources.all()[pkg] == null) {
+        if (!NotificationSources.setEnabledByUser(reactContext, pkg, enabled)) {
             promise.reject("E_UNKNOWN_SOURCE", "Not a supported app")
             return
         }
-        NotificationSources.setDisabledByUser(reactContext, pkg, !enabled)
         promise.resolve(enabled)
+    }
+
+    /** Saves the server's list of approved apps (GET /sync/notification-sources). */
+    @ReactMethod
+    fun setApprovedSources(json: String, promise: Promise) {
+        promise.resolve(NotificationSources.setApproved(reactContext, json))
     }
 
     /** Shadow-mode results: per-app counters and the most recent detected payments. JSON string. */

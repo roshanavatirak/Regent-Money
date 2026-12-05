@@ -1423,7 +1423,7 @@ const MilestoneSheet: React.FC<{
   const needed = valid && months !== null ? Math.ceil((targetMinor - Math.max(0, liveMinor)) / months) : null;
 
   return (
-    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <View style={mStyles.backdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />

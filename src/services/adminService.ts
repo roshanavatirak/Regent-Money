@@ -16,6 +16,15 @@ export interface AdminUserItem {
   avatarUrl?: string | null;
 }
 
+export interface AdminMaintenanceState {
+  on: boolean;
+  message: string;
+  until: string | null;
+  admin: { on: boolean; message: string | null; until: string | null; changedAt: number | null; changedBy: string | null };
+  /** MAINTENANCE_MODE is set on the server. */
+  envOn: boolean;
+}
+
 export interface AdminStats {
   totalUsers: number;
   activeUsers: number;
@@ -491,6 +500,25 @@ export const adminService = {
   },
 
   /** AI features: master switches, live busy state and provider health. */
+  /** Maintenance mode (docs/plans/maintenance-mode.md). */
+  async getMaintenance(): Promise<AdminMaintenanceState> {
+    const res = await apiFetch('/admin/maintenance');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.message || `Couldn't load app status (${res.status})`);
+    return json;
+  },
+
+  async setMaintenance(body: { on: boolean; message?: string; until?: string; notify?: boolean }): Promise<AdminMaintenanceState & { notified?: boolean }> {
+    const res = await apiFetch('/admin/maintenance', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.message || `Couldn't save (${res.status})`);
+    return json;
+  },
+
   async getAiServices(): Promise<AdminAiServicesState> {
     const res = await apiFetch('/admin/ai-services');
     const json = await res.json().catch(() => ({}));

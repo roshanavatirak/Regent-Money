@@ -11,6 +11,7 @@ import { getDailyHumorMessage, HumorousMessage } from './humorous-messages';
 import { PUSH_CHANNEL_ID } from './push-channel';
 import { maskPushToken, scheduleReceiptCheck } from './expo-push';
 import * as crypto from 'crypto';
+import { extractQueryRows } from '../common/query-rows';
 
 @Injectable()
 export class NotificationsService implements OnModuleInit {
@@ -181,6 +182,13 @@ export class NotificationsService implements OnModuleInit {
     const user = await this.userRepository.findOne({ where: { id: userId, isDeleted: false } });
     if (!user) {
       throw new BadRequestException('User not found.');
+    }
+
+    // One phone has one Expo token whoever is signed in. Take it off any other account first, so a
+    // phone that switched accounts gets pushes only for the account signed in now (not twice, and
+    // never another account's personal alerts).
+    if (token) {
+      await this.userRepository.update({ pushToken: token, id: Not(userId) }, { pushToken: null });
     }
 
     user.pushToken = token || null;
@@ -593,15 +601,19 @@ export class NotificationsService implements OnModuleInit {
       [broadcastId],
     );
 
-    if (!claim || claim.length === 0) {
+    // UPDATE ... RETURNING gives [rows, rowCount], not the rows: read the row itself, or the push
+    // goes out with no title or text and the "already running" check never fires.
+    const broadcast = extractQueryRows<any>(claim)[0];
+    if (!broadcast) {
       this.logger.warn(`[Broadcast] Broadcast ${broadcastId} already running or completed.`);
       return;
     }
-
-    const broadcast = claim[0];
     let cursor: string | null = broadcast.last_processed_user_id || null;
     const batchSize = 100;
     let keepRunning = true;
+    // A phone's token can still sit on two accounts (stored before sign-in took it off the old one):
+    // send each phone the broadcast once.
+    const sentTokens = new Set<string>();
 
     const expoAccessToken = process.env.EXPO_ACCESS_TOKEN;
     const expoHeaders: Record<string, string> = {
@@ -632,10 +644,12 @@ export class NotificationsService implements OnModuleInit {
       }
 
       const validUsers = users.filter((u) => {
-        return (
+        const valid =
           typeof u.push_token === 'string' &&
-          (u.push_token.startsWith('ExponentPushToken[') || u.push_token.startsWith('ExpoPushToken['))
-        );
+          (u.push_token.startsWith('ExponentPushToken[') || u.push_token.startsWith('ExpoPushToken['));
+        if (!valid || sentTokens.has(u.push_token)) return false;
+        sentTokens.add(u.push_token);
+        return true;
       });
 
       let deliveredInBatch = 0;

@@ -15,7 +15,7 @@ module.exports = defineConfig([
               name: 'react-native',
               importNames: ['KeyboardAvoidingView'],
               message:
-                "Use <KeyboardScreen> or KeyboardAvoidingView from 'react-native-keyboard-controller'.",
+                "Screens: <KeyboardScreen>. Pop-ups with a text field: <KeyboardSheetModal>. Otherwise KeyboardAvoidingView from 'react-native-keyboard-controller' with behavior=\"padding\". See scripts/check-keyboard-safety.mjs.",
             },
           ],
         },

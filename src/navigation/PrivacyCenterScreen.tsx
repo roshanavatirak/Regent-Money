@@ -82,9 +82,10 @@ const HOW_IT_WORKS: { icon: keyof typeof Feather.glyphMap; tone: Tone; title: st
   },
 ];
 
-// The payment-notification statement only where the feature can be turned on
-const howItWorks = () =>
-  HOW_IT_WORKS.filter((item) => item.icon !== 'bell' || (Platform.OS === 'android' && PAYMENT_NOTIF_FEATURE_VISIBLE));
+// Payment-app notifications are managed only in Settings → Payment apps (kept low-key until the
+// feature has proved itself on real phones). Privacy explains it only to people who turned it on.
+const howItWorks = (paymentAppsEnabled: boolean) =>
+  HOW_IT_WORKS.filter((item) => item.icon !== 'bell' || paymentAppsEnabled);
 
 export const PrivacyCenterScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -119,19 +120,19 @@ export const PrivacyCenterScreen: React.FC = () => {
     smsPermissionService.isPermissionGranted().then(setSmsOn).catch(() => setSmsOn(false));
   }, []);
 
-  // Payment-app detection: on only when the user opted in and Android access is granted
-  const showPaymentApps = Platform.OS === 'android' && PAYMENT_NOTIF_FEATURE_VISIBLE;
-  const [paymentAppsOn, setPaymentAppsOn] = React.useState<boolean | null>(null);
+  // Has this person switched on payment-app detection (in Settings → Payment apps)?
+  const featureOnPhone = Platform.OS === 'android' && PAYMENT_NOTIF_FEATURE_VISIBLE;
+  const [paymentAppsEnabled, setPaymentAppsEnabled] = React.useState(false);
   React.useEffect(() => {
-    if (!showPaymentApps) return;
+    if (!featureOnPhone) return;
     const check = () =>
       paymentNotificationService
         .getStatus()
-        .then((st) => setPaymentAppsOn(st.active))
-        .catch(() => setPaymentAppsOn(false));
+        .then((st) => setPaymentAppsEnabled(st.enabled))
+        .catch(() => setPaymentAppsEnabled(false));
     check();
     return navigation.addListener('focus', check);
-  }, [navigation, showPaymentApps]);
+  }, [navigation, featureOnPhone]);
 
   // Off: ask with the system dialog, in the app. On: Android lets an app turn a permission
   // off only from the phone's settings, so that is the one case that goes there.
@@ -211,7 +212,7 @@ export const PrivacyCenterScreen: React.FC = () => {
         <Animated.View entering={FadeInDown.delay(80).duration(380)}>
           <Text style={[s.section, { color: muted }]}>How it works</Text>
           <View style={[s.card, { backgroundColor: surface, borderColor: line }]}>
-            {howItWorks().map((item, i, list) => (
+            {howItWorks(paymentAppsEnabled).map((item, i, list) => (
               <Row key={item.title} icon={item.icon} t={item.tone} title={item.title} detail={item.detail} last={i === list.length - 1} />
             ))}
           </View>
@@ -241,28 +242,27 @@ export const PrivacyCenterScreen: React.FC = () => {
                 }
                 trailing={smsOn === null ? undefined : smsOn ? 'On' : 'Off'}
                 onPress={onSmsRow}
-                last={!showPaymentApps}
-              />
-            ) : null}
-            {showPaymentApps ? (
-              <Row
-                icon="bell"
-                t="green"
-                title="Payment app notifications"
-                detail={
-                  paymentAppsOn
-                    ? 'On. Turn it off, choose apps, or clear what was found on this phone.'
-                    : 'Off. Tap to see what it reads before turning it on.'
-                }
-                trailing={paymentAppsOn === null ? undefined : paymentAppsOn ? 'On' : 'Off'}
-                onPress={() => navigation.navigate('PaymentNotifications')}
                 last
               />
             ) : null}
           </View>
         </Animated.View>
 
-        <Animated.View entering={FadeInDown.delay(240).duration(380)}>
+        <Animated.View entering={FadeInDown.delay(200).duration(380)}>
+          <Text style={[s.section, { color: muted }]}>Your rights</Text>
+          <View style={[s.card, { backgroundColor: surface, borderColor: line }]}>
+            <Row
+              icon="user-check"
+              t="green"
+              title="Your data rights"
+              detail="See what we hold, correct or erase it, name a nominee, or raise a complaint."
+              onPress={() => navigation.navigate('DataRights')}
+              last
+            />
+          </View>
+        </Animated.View>
+
+        <Animated.View entering={FadeInDown.delay(260).duration(380)}>
           <Text style={[s.section, { color: muted }]}>Legal</Text>
           <View style={[s.card, { backgroundColor: surface, borderColor: line }]}>
             <Row

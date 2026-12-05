@@ -13,6 +13,7 @@ import {
   Image,
   LayoutAnimation,
 } from 'react-native';
+import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useAuthStore, showGlobalAlert } from '../../store';
@@ -622,12 +623,13 @@ export const AdminUsersTab: React.FC = () => {
       </Modal>
 
       {/* Suspend sheet */}
-      <Modal visible={banModalVisible} transparent animationType="slide" onRequestClose={() => setBanModalVisible(false)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => !banSubmitting && setBanModalVisible(false)}>
-          <Pressable
-            style={[styles.sheet, { backgroundColor: p.card, paddingBottom: insets.bottom + 20 }]}
-            onPress={(e) => e.stopPropagation()}
-          >
+      <KeyboardSheetModal
+        visible={banModalVisible}
+        onClose={() => !banSubmitting && setBanModalVisible(false)}
+        dismissable={!banSubmitting}
+        backdropColor="rgba(11, 31, 23, 0.45)"
+      >
+        <View style={[styles.sheet, { backgroundColor: p.card, paddingBottom: insets.bottom + 20 }]}>
             <View style={[styles.grabber, { backgroundColor: p.line }]} />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <IconTile tint={p.tint.amber} size={48} radius={16}>
@@ -668,17 +670,17 @@ export const AdminUsersTab: React.FC = () => {
                 )}
               </TouchableOpacity>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+        </View>
+      </KeyboardSheetModal>
 
       {/* Purge sheet */}
-      <Modal visible={deleteModalVisible} transparent animationType="slide" onRequestClose={() => setDeleteModalVisible(false)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => !deleteSubmitting && setDeleteModalVisible(false)}>
-          <Pressable
-            style={[styles.sheet, { backgroundColor: p.card, paddingBottom: insets.bottom + 20 }]}
-            onPress={(e) => e.stopPropagation()}
-          >
+      <KeyboardSheetModal
+        visible={deleteModalVisible}
+        onClose={() => !deleteSubmitting && setDeleteModalVisible(false)}
+        dismissable={!deleteSubmitting}
+        backdropColor="rgba(11, 31, 23, 0.45)"
+      >
+        <View style={[styles.sheet, { backgroundColor: p.card, paddingBottom: insets.bottom + 20 }]}>
             <View style={[styles.grabber, { backgroundColor: p.line }]} />
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <IconTile tint={p.tint.coral} size={48} radius={16}>
@@ -740,9 +742,8 @@ export const AdminUsersTab: React.FC = () => {
                 )}
               </TouchableOpacity>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+        </View>
+      </KeyboardSheetModal>
     </View>
   );
 };

@@ -11,7 +11,7 @@ describe('contact addresses', () => {
       contact: 'contact@raodevstudios.in',
       privacy: 'privacy@raodevstudios.in',
       grievance: 'privacy@raodevstudios.in',
-      grievanceOfficer: 'Roshan Avatirak, RAO Dev Studios',
+      grievanceOfficer: 'Roshan Avatirak, RAO DEV STUDIOS',
     });
   });
 

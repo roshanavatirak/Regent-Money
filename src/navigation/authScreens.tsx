@@ -5,7 +5,6 @@ import React, { ComponentProps, ReactNode, useEffect, useState, useRef } from 'r
 import {
   ActivityIndicator,
   Image,
-  KeyboardAvoidingView,
   Linking,
   Modal,
   BackHandler,
@@ -20,10 +19,16 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { KeyboardScreen } from '../components/KeyboardScreen';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
-import { authService, LastGoogleUser } from '../services/authService';
+import { authService, LastGoogleUser, type PendingGoogleSignup } from '../services/authService';
+import { useNavigation } from '@react-navigation/native';
+import { legalUi } from '../constants/legal/ui';
+import { useLegalLanguageStore } from '../store/legalLanguageStore';
+import { LegalLanguagePicker } from '../components/LegalLanguagePicker';
+import { DobField, isAdultDob } from '../components/DobField';
 import { getGoogleWebClientId } from '../config/auth';
 import Animated, {
   Easing,
@@ -326,8 +331,8 @@ function Sheet({
 }) {
   const insets = useSafeAreaInsets();
   return (
-    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.sheetWrap}>
+    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+      <KeyboardAvoidingView behavior="padding" style={styles.sheetWrap}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
         <Animated.View
           entering={SlideInDown.springify().damping(20)}
@@ -480,6 +485,7 @@ interface GoogleAuthButtonProps {
 }
 
 const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ loading, setLoading, alwaysPickAccount = false }) => {
+  const navigation = useNavigation<any>();
   const [lastGoogleUser, setLastGoogleUser] = useState<LastGoogleUser | null>(() =>
     authService.getLastGoogleUser(),
   );
@@ -499,7 +505,9 @@ const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ loading, setLoading
     }
     setLoading(true);
     try {
-      await authService.signInWithGoogleNative(forceSwitch);
+      const result = await authService.signInWithGoogleNative(forceSwitch);
+      // New to Regent: finish sign-up (mobile, date of birth, Privacy and Terms) before any account exists
+      if (result && 'needsSignup' in result) navigation.navigate('GoogleSignup', { pending: result });
       setLastGoogleUser(authService.getLastGoogleUser());
     } catch (e: any) {
       if (
@@ -526,55 +534,65 @@ const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ loading, setLoading
     const firstName = displayName.split(' ')[0];
     const initial = (lastGoogleUser.name || lastGoogleUser.email).charAt(0).toUpperCase();
 
+    // Tap the card: the last used account, no list. Tap the arrow: Google's account list, where
+    // tapping an account signs in straight away (a new person goes on to the Google sign-up steps).
     return (
-      <View>
+      <View style={styles.lastUser}>
         <PressScale
           onPress={() => signIn(false)}
           disabled={loading}
-          style={styles.lastUser}
+          style={styles.lastUserMain}
           accessibilityLabel={`Continue with Google as ${firstName}`}
         >
-          {lastGoogleUser.photo ? (
-            <Image source={{ uri: lastGoogleUser.photo }} style={styles.avatar} />
-          ) : (
-            <View style={[styles.avatar, styles.avatarFallback]}>
-              <Text style={styles.avatarInitial}>{initial}</Text>
+          <View>
+            {lastGoogleUser.photo ? (
+              <Image source={{ uri: lastGoogleUser.photo }} style={styles.avatar} />
+            ) : (
+              <View style={[styles.avatar, styles.avatarFallback]}>
+                <Text style={styles.avatarInitial}>{initial}</Text>
+              </View>
+            )}
+            <View style={styles.avatarGBadge}>
+              <Ionicons name="logo-google" size={10} color={C.ink} />
             </View>
-          )}
+          </View>
           <View style={styles.lastUserMeta}>
             <View style={styles.lastUserRow}>
               <Text style={styles.lastUserName} numberOfLines={1}>
-                Continue as {firstName}
+                {loading ? `Signing in as ${firstName}…` : `Continue as ${firstName}`}
               </Text>
-              <View style={styles.lastUsedPill}>
-                <Text style={styles.lastUsedText} numberOfLines={1}>
-                  Last used
-                </Text>
-              </View>
+              {!loading && (
+                <View style={styles.lastUsedPill}>
+                  <Text style={styles.lastUsedText} numberOfLines={1}>
+                    Last used
+                  </Text>
+                </View>
+              )}
             </View>
             <Text style={styles.lastUserEmail} numberOfLines={1}>
               {lastGoogleUser.email}
             </Text>
           </View>
-          <View style={styles.googleBadge}>
-            {loading ? (
-              <ActivityIndicator size="small" color={C.green} />
-            ) : (
-              <Ionicons name="logo-google" size={16} color={C.ink} />
-            )}
-          </View>
         </PressScale>
 
-        <Pressable
-          onPress={() => signIn(true)}
-          disabled={loading}
-          hitSlop={6}
-          style={styles.switchAccount}
-          accessibilityRole="button"
-        >
-          <Feather name="repeat" size={13} color={C.greenDeep} />
-          <Text style={styles.switchAccountText}>Use another Google account</Text>
-        </Pressable>
+        {loading ? (
+          <View style={styles.accountArrowSlot}>
+            <ActivityIndicator size="small" color={C.green} />
+          </View>
+        ) : (
+          <>
+            <View style={styles.lastUserDivider} />
+            <Pressable
+              onPress={() => signIn(true)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.accountArrow, pressed && { opacity: 0.7 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Choose another Google account"
+            >
+              <Feather name="chevron-down" size={20} color={C.greenDeep} />
+            </Pressable>
+          </>
+        )}
       </View>
     );
   }
@@ -1913,13 +1931,14 @@ function StepField({ label, inputRef, prefix, right, onFocus, onBlur, style, ...
   );
 }
 
-const SIGNUP_STEPS = 5; // name, email, mobile, password, terms
+const SIGNUP_STEPS = 6; // name, email, mobile, password, date of birth, terms
+const DOB_STEP = 4;
 const VERIFY_STEP = SIGNUP_STEPS; // shown after the account is created
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Sign up, one question per screen: name (or Google), email, mobile, password + confirm,
- * then privacy and terms, where "I agree" creates the account. The last screen says the
+ * date of birth (18+, from the calendar), then privacy and terms, where "I agree" creates the account. The last screen says the
  * verification email was sent.
  */
 export const SignupScreen = ({ navigation }: { navigation: any }) => {
@@ -1947,6 +1966,11 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
   const human = useHumanCheck();
   const turnstileToken = human.token;
   const setTurnstileToken = human.setToken;
+  /** Date of birth, DD/MM/YYYY: 18 or older (DPDP Act s.9: no accounts for children). */
+  const [dob, setDob] = useState('');
+  /** Language of the consent step and the Terms / Privacy sheets it opens. */
+  const legalLanguage = useLegalLanguageStore(st => st.language);
+  const lu = legalUi(legalLanguage).signup;
   const [registeredEmail, setRegisteredEmail] = useState('');
 
   const trimmedName = name.trim();
@@ -1982,6 +2006,9 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
         if (password.length < 6) return 'Use at least 6 characters for your password.';
         if (confirm !== password) return 'Passwords don’t match.';
         return null;
+      case DOB_STEP:
+        if (!dob) return 'Pick your date of birth.';
+        return isAdultDob(dob) ? null : 'Regent Money is for people aged 18 and over.';
       default:
         return null;
     }
@@ -2072,7 +2099,7 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
     setError('');
     setLoading(true);
     try {
-      const result = await authService.signUp(trimmedName, email.trim(), phone, password, turnstileToken);
+      const result = await authService.signUp(trimmedName, email.trim(), phone, password, turnstileToken, true, dob);
       if (!result.sessionConfirmed) {
         setRegisteredEmail(email.trim());
         goTo(VERIFY_STEP);
@@ -2090,6 +2117,7 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
       if (/email/i.test(message)) goTo(1);
       else if (/phone|mobile/i.test(message)) goTo(2);
       else if (/password/i.test(message)) goTo(3);
+      else if (/birth|18/i.test(message)) goTo(DOB_STEP);
       fail(message);
     } finally {
       setLoading(false);
@@ -2104,7 +2132,8 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
     },
     { title: 'Add your mobile number', sub: 'It helps us match bank SMS to your account.' },
     { title: 'Create a strong password', sub: 'Use 6 or more characters. Mixing letters and numbers makes it stronger.' },
-    { title: 'Privacy and Terms', sub: 'To create your account, review how Regent Money handles your data.' },
+    { title: 'When were you born?', sub: 'Pick your date of birth from the calendar.' },
+    { title: lu.title, sub: lu.sub },
   ][Math.min(step, SIGNUP_STEPS - 1)];
 
   const passwordsMatch = confirm.length > 0 && confirm === password;
@@ -2131,7 +2160,14 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
             <VerifyEmailStep email={registeredEmail} onGoToLogin={handleProceedToLogin} />
           ) : (
             <>
-              <Text style={[styles.suStepTitle, display]} accessibilityRole="header">
+              <Text
+                style={[
+                  styles.suStepTitle,
+                  // Bricolage has no Devanagari: the translated consent step uses the system font
+                  step === SIGNUP_STEPS - 1 && legalLanguage !== 'en' ? { fontWeight: '800' as const } : display,
+                ]}
+                accessibilityRole="header"
+              >
                 {heading.title}
               </Text>
               <Text style={styles.suStepSub}>{heading.sub}</Text>
@@ -2258,8 +2294,22 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
                 </>
               )}
 
-              {step === 4 && (
+              {step === DOB_STEP && (
+                <DobField
+                  light
+                  value={dob}
+                  onChange={v => {
+                    setDob(v);
+                    setError('');
+                  }}
+                />
+              )}
+
+              {step === SIGNUP_STEPS - 1 && (
                 <>
+                  <View style={styles.suLang}>
+                    <LegalLanguagePicker />
+                  </View>
                   <View style={styles.suUser}>
                     <View style={styles.suUserAvatar}>
                       <Text style={styles.suUserInitials}>{initials}</Text>
@@ -2273,23 +2323,22 @@ export const SignupScreen = ({ navigation }: { navigation: any }) => {
                       </Text>
                     </View>
                   </View>
-                  <Text style={styles.suTermHead}>Data we read</Text>
+                  {/* Keep these three short notes true to the Privacy policy. Text: src/constants/legal/ui.ts */}
+                  <Text style={styles.suTermHead}>{lu.dataHead}</Text>
+                  <Text style={styles.suTermBody}>{lu.dataBody}</Text>
+                  <Text style={styles.suTermHead}>{lu.useHead}</Text>
+                  <Text style={styles.suTermBody}>{lu.useBody}</Text>
+                  <Text style={styles.suTermHead}>{lu.controlHead}</Text>
                   <Text style={styles.suTermBody}>
-                    Bank SMS and email receipts you choose to connect, to track your spending automatically.
-                  </Text>
-                  <Text style={styles.suTermHead}>How we use it</Text>
-                  <Text style={styles.suTermBody}>Only to build your insights. We never sell your data.</Text>
-                  <Text style={styles.suTermHead}>You’re in control</Text>
-                  <Text style={styles.suTermBody}>
-                    Export or delete your data any time from Settings. Read the full{' '}
+                    {lu.controlBodyPrefix}
                     <Text style={styles.noticeLink} onPress={openTerms}>
-                      Terms of Use
-                    </Text>{' '}
-                    and{' '}
-                    <Text style={styles.noticeLink} onPress={openPrivacy}>
-                      Privacy Policy
+                      {lu.termsLink}
                     </Text>
-                    .
+                    {lu.and}
+                    <Text style={styles.noticeLink} onPress={openPrivacy}>
+                      {lu.privacyLink}
+                    </Text>
+                    {lu.controlBodySuffix}
                   </Text>
                   <View style={styles.suTurnstile}>
                     <CloudflareTurnstile
@@ -2382,6 +2431,329 @@ const signupStyles = {
 /* Styles                                                             */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Google sign-up: mobile, date of birth, then Privacy and Terms        */
+/* ------------------------------------------------------------------ */
+
+const G_MOBILE = 0;
+const G_DOB = 1;
+const G_TERMS = 2;
+
+/**
+ * A new person signed in with Google. Google gave their name and a verified email, so they only
+ * add a mobile number and date of birth, then agree. "I agree" creates the account; going back
+ * or closing the app before that saves nothing.
+ */
+export const GoogleSignupScreen = ({ navigation, route }: { navigation: any; route: any }) => {
+  const insets = useSafeAreaInsets();
+  const display = useDisplayFont();
+  const phoneRef = useRef<TextInput>(null);
+  const phoneHintAsked = useRef(false);
+  const [pending, setPending] = useState<PendingGoogleSignup>(route?.params?.pending);
+
+  const [step, setStep] = useState(G_MOBILE);
+  const [dir, setDir] = useState<1 | -1>(1);
+  const [phone, setPhone] = useState('');
+  const [dob, setDob] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState('');
+  const [errorTick, setErrorTick] = useState(0);
+  const legalLanguage = useLegalLanguageStore(st => st.language);
+  const lu = legalUi(legalLanguage).signup;
+
+  const name = (pending?.name || '').trim() || (pending?.email || '').split('@')[0];
+  const firstName = name.split(/\s+/)[0] || '';
+  const initials =
+    name
+      .split(/\s+/)
+      .slice(0, 2)
+      .map(p => p.charAt(0).toUpperCase())
+      .join('') || '?';
+
+  const fail = (message: string) => {
+    setError(message);
+    setErrorTick(t => t + 1);
+  };
+  const goTo = (next: number) => {
+    setDir(next > step ? 1 : -1);
+    setError('');
+    setStep(next);
+  };
+
+  const leave = () => {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate('AuthLanding');
+  };
+  const handleBack = () => {
+    if (loading) return;
+    if (step > G_MOBILE) goTo(step - 1);
+    else leave();
+  };
+
+  const validate = (s: number): string | null => {
+    if (s === G_MOBILE) return phone.length === 10 ? null : 'Enter your 10-digit mobile number.';
+    if (s === G_DOB) {
+      if (!dob) return 'Pick your date of birth.';
+      return isAdultDob(dob) ? null : 'Regent Money is for people aged 18 and over.';
+    }
+    return null;
+  };
+
+  const handleNext = async () => {
+    if (checking) return;
+    const msg = validate(step);
+    if (msg) {
+      fail(msg);
+      return;
+    }
+    if (step === G_MOBILE) {
+      setChecking(true);
+      const taken = await authService.checkSignupField('phone', phone);
+      setChecking(false);
+      if (taken) {
+        fail(taken);
+        return;
+      }
+    }
+    goTo(step + 1);
+  };
+
+  /** "I agree": creates the account and signs in. The app then moves on by itself. */
+  const handleAgree = async () => {
+    for (const s of [G_MOBILE, G_DOB]) {
+      const msg = validate(s);
+      if (msg) {
+        goTo(s);
+        fail(msg);
+        return;
+      }
+    }
+    setError('');
+    setLoading(true);
+    try {
+      await authService.completeGoogleSignup(pending, phone, dob);
+    } catch (e: any) {
+      const message: string = e?.message || 'Something went wrong. Please try again.';
+      if (e?.status === 401) {
+        showGlobalAlert('Continue with Google again', message);
+        leave();
+        return;
+      }
+      if (/phone|mobile/i.test(message)) goTo(G_MOBILE);
+      else if (/birth|18/i.test(message)) goTo(G_DOB);
+      fail(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // "Not you?": pick another Google account. A known account signs straight in; a new one
+  // starts this sign-up again with its own details.
+  const pickAnotherAccount = async () => {
+    if (loading) return;
+    setLoading(true);
+    try {
+      const result = await authService.signInWithGoogleNative(true);
+      if (result && 'needsSignup' in result) {
+        setPending(result);
+        setPhone('');
+        setDob('');
+        goTo(G_MOBILE);
+      }
+    } catch (e: any) {
+      if (!(e?.code === 'SIGN_IN_CANCELLED' || e?.message?.includes('cancelled'))) fail(e?.message || 'Google sign-in failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Mobile step: offer Google's "Choose a phone number" sheet once (Android), else the keyboard
+  useEffect(() => {
+    if (step !== G_MOBILE) return;
+    if (phone || phoneHintAsked.current) {
+      phoneRef.current?.focus();
+      return;
+    }
+    phoneHintAsked.current = true;
+    let stillHere = true;
+    requestPhoneHint().then(picked => {
+      if (picked) setPhone(picked);
+      else if (stillHere) phoneRef.current?.focus();
+    });
+    return () => {
+      stillHere = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  // Android back steps back through the screens instead of leaving
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleBack();
+      return true;
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, loading]);
+
+  if (!pending?.signupToken) {
+    return null;
+  }
+
+  const heading = [
+    {
+      title: firstName ? `Hi ${firstName}, add your mobile number` : 'Add your mobile number',
+      sub: 'It helps us match bank SMS to your account. Your name and email came from Google.',
+    },
+    { title: firstName ? `When were you born, ${firstName}?` : 'When were you born?', sub: 'Pick your date of birth from the calendar.' },
+    { title: lu.title, sub: lu.sub },
+  ][step];
+
+  const accountChip = (
+    <View style={[styles.suUser, step === G_MOBILE && styles.suUserWithArrow]}>
+      <View>
+        {pending.photo ? (
+          <Image source={{ uri: pending.photo }} style={styles.suUserAvatar} />
+        ) : (
+          <View style={styles.suUserAvatar}>
+            <Text style={styles.suUserInitials}>{initials}</Text>
+          </View>
+        )}
+        <View style={styles.gBadge}>
+          <Ionicons name="logo-google" size={9} color={C.ink} />
+        </View>
+      </View>
+      <View style={styles.suUserMeta}>
+        <Text style={styles.suUserName} numberOfLines={1}>
+          {name}
+        </Text>
+        <Text style={styles.suUserEmail} numberOfLines={1}>
+          {pending.email}
+        </Text>
+      </View>
+      {step === G_MOBILE && (
+        <Pressable
+          onPress={pickAnotherAccount}
+          disabled={loading}
+          hitSlop={6}
+          style={({ pressed }) => [styles.gChipArrow, pressed && { opacity: 0.7 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Choose another Google account"
+        >
+          <Feather name="chevron-down" size={18} color={C.forest} />
+        </Pressable>
+      )}
+    </View>
+  );
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar style="dark" />
+      <Backdrop />
+      <KeyboardScreen
+        contentContainerStyle={[styles.form, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 }]}
+        showsVerticalScrollIndicator={false}
+        keyboardDismissMode="on-drag"
+      >
+        <Animated.View entering={FadeIn.duration(400)} style={styles.formTop}>
+          <BrandWordmark size={15} />
+        </Animated.View>
+
+        <Animated.View key={step} entering={(dir > 0 ? FadeInRight : FadeInLeft).duration(320)} style={styles.suStep}>
+          <Text
+            style={[styles.suStepTitle, step === G_TERMS && legalLanguage !== 'en' ? { fontWeight: '800' as const } : display]}
+            accessibilityRole="header"
+          >
+            {heading.title}
+          </Text>
+          <Text style={styles.suStepSub}>{heading.sub}</Text>
+
+          {error ? <ErrorBanner key={errorTick} message={error} /> : null}
+
+          {step === G_MOBILE && (
+            <>
+              {accountChip}
+              <View style={styles.sfGap} />
+              <StepField
+                label="Mobile number"
+                inputRef={phoneRef}
+                prefix="+91"
+                keyboardType="number-pad"
+                textContentType="telephoneNumber"
+                autoComplete="tel"
+                maxLength={10}
+                returnKeyType="next"
+                value={phone}
+                onChangeText={t => setPhone(t.replace(/\D/g, ''))}
+                onSubmitEditing={handleNext}
+              />
+              <View style={styles.suHelp}>
+                <Feather name="lock" size={14} color={C.body} />
+                <Text style={styles.suHelpText}>We never share your number.</Text>
+              </View>
+            </>
+          )}
+
+          {step === G_DOB && (
+            <>
+              {accountChip}
+              <View style={styles.sfGap} />
+              <DobField
+                light
+                value={dob}
+                onChange={v => {
+                  setDob(v);
+                  setError('');
+                }}
+              />
+            </>
+          )}
+
+          {step === G_TERMS && (
+            <>
+              <View style={styles.suLang}>
+                <LegalLanguagePicker />
+              </View>
+              {accountChip}
+              {/* Same three notes as email sign-up. Text: src/constants/legal/ui.ts */}
+              <Text style={styles.suTermHead}>{lu.dataHead}</Text>
+              <Text style={styles.suTermBody}>{lu.dataBody}</Text>
+              <Text style={styles.suTermHead}>{lu.useHead}</Text>
+              <Text style={styles.suTermBody}>{lu.useBody}</Text>
+              <Text style={styles.suTermHead}>{lu.controlHead}</Text>
+              <Text style={styles.suTermBody}>
+                {lu.controlBodyPrefix}
+                <Text style={styles.noticeLink} onPress={openTerms}>
+                  {lu.termsLink}
+                </Text>
+                {lu.and}
+                <Text style={styles.noticeLink} onPress={openPrivacy}>
+                  {lu.privacyLink}
+                </Text>
+                {lu.controlBodySuffix}
+              </Text>
+              <Text style={styles.gNothingSaved}>If you go back or close the app now, nothing is saved.</Text>
+            </>
+          )}
+
+          <View style={styles.formSpacer} />
+          <View style={styles.suFoot}>
+            <Pressable onPress={handleBack} hitSlop={8} accessibilityRole="button" disabled={loading}>
+              <Text style={styles.suGhost}>{step === G_MOBILE ? 'Cancel' : 'Back'}</Text>
+            </Pressable>
+            {step === G_TERMS ? (
+              <Button label="I agree" onPress={handleAgree} loading={loading} style={styles.suNext} />
+            ) : (
+              <Button label="Next" onPress={handleNext} loading={checking} disabled={loading} style={styles.suNext} />
+            )}
+          </View>
+        </Animated.View>
+      </KeyboardScreen>
+    </View>
+  );
+};
+
 const shadow = (color: string, opacity: number, radius: number, y: number, elevation: number) => ({
   shadowColor: color,
   shadowOpacity: opacity,
@@ -2469,7 +2841,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     paddingVertical: 12,
     paddingLeft: 12,
-    paddingRight: 14,
+    paddingRight: 10,
     ...shadow(C.ink, 0.06, 12, 4, 3),
   },
   avatar: { width: 42, height: 42, borderRadius: 21 },
@@ -2481,18 +2853,32 @@ const styles = StyleSheet.create({
   lastUsedPill: { marginLeft: 8, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8, backgroundColor: C.mist },
   lastUsedText: { fontSize: 11, fontWeight: '700', color: C.greenDeep },
   lastUserEmail: { marginTop: 2, fontSize: 12, color: C.muted },
-  googleBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+  lastUserMain: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  avatarGBadge: {
+    position: 'absolute',
+    right: -3,
+    bottom: -3,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lastUserDivider: { width: 1, height: 32, marginHorizontal: 10, backgroundColor: C.line },
+  accountArrow: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: C.bg,
     borderWidth: 1,
     borderColor: C.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  switchAccount: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10 },
-  switchAccountText: { fontSize: 13, fontWeight: '600', color: C.greenDeep },
+  accountArrowSlot: { width: 44, height: 44, marginLeft: 11, alignItems: 'center', justifyContent: 'center' },
 
   /* forms */
   form: { paddingHorizontal: 24, flexGrow: 1 },
@@ -2687,6 +3073,7 @@ const styles = StyleSheet.create({
     borderColor: C.line,
     marginBottom: 6,
   },
+  suUserWithArrow: { paddingVertical: 6, paddingRight: 6 },
   suUserAvatar: {
     width: 36,
     height: 36,
@@ -2701,7 +3088,33 @@ const styles = StyleSheet.create({
   suUserEmail: { fontSize: 12.5, color: C.body },
   suTermHead: { marginTop: 14, fontSize: 15, fontWeight: '700', color: C.ink },
   suTermBody: { marginTop: 4, fontSize: 14, lineHeight: 20, color: C.body },
+  suLang: { flexDirection: 'row', marginBottom: 14 },
   suTurnstile: { marginTop: 18 },
+  gBadge: {
+    position: 'absolute',
+    right: -3,
+    bottom: -3,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gChipArrow: {
+    width: 36,
+    height: 36,
+    marginLeft: 4,
+    borderRadius: 18,
+    backgroundColor: C.bg,
+    borderWidth: 1,
+    borderColor: C.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gNothingSaved: { marginTop: 14, fontSize: 12.5, lineHeight: 18, color: C.muted },
 
   /* verification email sent (last sign-up step) */
   vsWrap: { flexGrow: 1 },

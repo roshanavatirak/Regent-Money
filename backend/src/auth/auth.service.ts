@@ -22,6 +22,8 @@ import { User } from '../users/entities/user.entity';
 import { MailService } from '../mail/mail.service';
 import { WelcomeEmailService } from '../mail/welcome-email.service';
 import { RedisService } from '../redis/redis.service';
+import { ConsentService, ConsentInput } from '../privacy/consent.service';
+import { ageFromDob, MINIMUM_AGE } from '../privacy/legal-versions';
 
 /** What a tapped verification link did; the controller turns it into a page. */
 export type VerifyEmailOutcome =
@@ -42,6 +44,7 @@ export class AuthService implements OnModuleInit {
     private readonly redisService: RedisService,
     private readonly tokenService: TokenService,
     private readonly welcomeEmails: WelcomeEmailService,
+    private readonly consent: ConsentService,
   ) { }
 
   async onModuleInit() {
@@ -244,7 +247,11 @@ export class AuthService implements OnModuleInit {
     return taken ? { field: 'phone', message: 'This phone number is already registered.' } : null;
   }
 
-  async signUp(dto: { name: string; email: string; phone: string; password?: string }) {
+  async signUp(dto: { name: string; email: string; phone: string; password?: string; dob?: string } & ConsentInput) {
+    // Date of birth (18+) and the versions shown, checked before anything is created. Apps from
+    // v1.0.70 send a date of birth in place of the "I'm 18 or older" tick; older apps send the tick.
+    const dob = this.adultDob(dto?.dob);
+    const consent = this.consent.clean(dob ? { ...dto, ageConfirmed: true } : dto);
     const name = this.requireText(dto?.name, 'Name', 80);
     const email = this.requireText(dto?.email, 'Email', 254).toLowerCase();
     const phone = this.requireText(dto?.phone, 'Phone number', 20);
@@ -294,6 +301,7 @@ export class AuthService implements OnModuleInit {
       verificationToken,
       termsAccepted: true,
       termsAcceptedAt: now,
+      ...(dob ? { dob } : {}),
     });
 
     let savedUser: User;
@@ -306,6 +314,8 @@ export class AuthService implements OnModuleInit {
       }
       throw err;
     }
+
+    await this.consent.recordAccept(savedUser.id, consent, 'signup', now);
 
     // The signup email counts toward the resend limits (60 s gap, 5 a day).
     await this.userRepository
@@ -334,6 +344,7 @@ export class AuthService implements OnModuleInit {
       isBanned: savedUser.isBanned ?? false,
       termsAccepted: savedUser.termsAccepted ?? true,
       termsAcceptedAt: savedUser.termsAcceptedAt ?? now,
+      ...(await this.consent.fieldsFor(savedUser.id)),
     };
 
     return {
@@ -653,7 +664,7 @@ export class AuthService implements OnModuleInit {
 
     // 3.5 Check if user is deleted or scheduled for deletion
     let accountRestored = false;
-    let cooldownUntil: number | null = null;
+    const cooldownUntil: number | null = null; // kept in the response for older apps
 
     if (user.isScheduledForDeletion) {
       const now = Date.now();
@@ -664,13 +675,14 @@ export class AuthService implements OnModuleInit {
         user.deletionRequestedAt = null;
         user.deletionDeadline = null;
         user.restoredAt = now;
-        user.deletionCooldownUntil = now + 7 * 24 * 60 * 60 * 1000; // 7 days cooldown
+        // No lock on deleting again: withdrawing consent must stay as easy as giving it (DPDP s.6(4))
+        user.deletionCooldownUntil = null;
         user.updatedAt = now;
         await this.userRepository.save(user);
+        await this.consent.recordAccept(user.id, this.consent.clean(null), 'deletion_cancelled', now);
 
         accountRestored = true;
-        cooldownUntil = user.deletionCooldownUntil;
-        console.log(`[AuthService] Account restored successfully for user ${user.id} (${user.email}). 7-day cooldown active.`);
+        console.log(`[AuthService] Account restored successfully for user ${user.id} (${user.email}).`);
       } else {
         throw new UnauthorizedException('This account has been permanently deleted.');
       }
@@ -728,7 +740,8 @@ export class AuthService implements OnModuleInit {
       termsAccepted: user.termsAccepted ?? false,
       termsAcceptedAt: user.termsAcceptedAt ?? null,
       isScheduledForDeletion: user.isScheduledForDeletion ?? false,
-      deletionCooldownUntil: user.deletionCooldownUntil ?? null,
+      deletionCooldownUntil: null, // deletion is never locked (older apps read this)
+      ...(await this.consent.fieldsFor(user.id)),
     };
 
     return {
@@ -836,7 +849,32 @@ export class AuthService implements OnModuleInit {
     return this.googleClient;
   }
 
-  async googleAuthWithToken(idToken: string) {
+  /**
+   * Date of birth as the app sends it (DD/MM/YYYY), for someone 18 or older. Undefined when none
+   * was sent (older apps); throws when it can't be read or is under 18.
+   */
+  private adultDob(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === '') return undefined;
+    const dob = typeof value === 'string' ? value.trim().slice(0, 20) : '';
+    const age = dob ? ageFromDob(dob) : null;
+    if (age === null) throw new BadRequestException('Enter your date of birth as DD/MM/YYYY.');
+    if (age < MINIMUM_AGE) throw new BadRequestException('Regent Money is for people aged 18 and over.');
+    if (age > 120) throw new BadRequestException('Check your date of birth.');
+    return dob;
+  }
+
+  /** Signs the short-lived "finish Google sign-up" token. Its own secret, so it can never pass as a session token. */
+  private googleSignupSecret(): string {
+    const base = this.configService?.get<string>('JWT_SECRET') || process.env.JWT_SECRET || 'default-jwt-secret-key-1234';
+    return `${base}:google-signup`;
+  }
+
+  /**
+   * A new person signed in with Google. Apps that send deferSignup (v1.0.70+) get a 30-minute
+   * token instead of an account: the account is made only when they finish sign-up (mobile,
+   * date of birth, consent) through completeGoogleSignup. Nothing is stored before that.
+   */
+  async googleAuthWithToken(idToken: string, opts: { deferSignup?: boolean } = {}) {
     if (!idToken) {
       throw new UnauthorizedException('Google ID token is required');
     }
@@ -883,7 +921,7 @@ export class AuthService implements OnModuleInit {
     });
 
     let accountRestored = false;
-    let cooldownUntil: number | null = null;
+    const cooldownUntil: number | null = null; // kept in the response for older apps
 
     if (user) {
       if (user.isScheduledForDeletion) {
@@ -893,10 +931,9 @@ export class AuthService implements OnModuleInit {
           user.deletionRequestedAt = null;
           user.deletionDeadline = null;
           user.restoredAt = now;
-          user.deletionCooldownUntil = now + 7 * 24 * 60 * 60 * 1000;
+          user.deletionCooldownUntil = null;
           accountRestored = true;
-          cooldownUntil = user.deletionCooldownUntil;
-          console.log(`[AuthService] Google user account restored: ${user.id} (${user.email}). 7-day cooldown active.`);
+          console.log(`[AuthService] Google user account restored: ${user.id} (${user.email}).`);
         } else {
           throw new UnauthorizedException('This account has been permanently deleted.');
         }
@@ -926,8 +963,14 @@ export class AuthService implements OnModuleInit {
       if (!user.avatarUrl && avatarUrl) user.avatarUrl = avatarUrl;
       user.updatedAt = now;
       user = (await this.userRepository.save(user)) as User;
+    } else if (opts.deferSignup) {
+      const signupToken = this.jwtService.sign(
+        { purpose: 'google_signup', email, name, avatarUrl },
+        { secret: this.googleSignupSecret(), expiresIn: '30m' },
+      );
+      return { needsSignup: true as const, signupToken, email, name, avatarUrl };
     } else {
-      // 🆕 Brand new user: Create fresh account
+      // 🆕 Brand new user (older apps): create the account now, Terms accepted later in the app
       const userId = crypto.randomUUID();
       user = this.userRepository.create({
         id: userId,
@@ -954,7 +997,76 @@ export class AuthService implements OnModuleInit {
     // New Google signup: send the thank-you email right away (Redis queue worker).
     if (joinedNow) await this.welcomeEmails.schedule(user, 'google');
 
-    // 3. Issue the standard Regent Money JWT token
+    return this.googleSession(user, accountRestored, cooldownUntil);
+  }
+
+  /**
+   * Finish a Google sign-up: the token from googleAuthWithToken plus the mobile number, date of
+   * birth (18+) and consent. Creates the account with the Terms already accepted.
+   */
+  async completeGoogleSignup(dto: { signupToken?: string; phone?: string; dob?: string; name?: string } & ConsentInput) {
+    let claims: { purpose?: string; email?: string; name?: string; avatarUrl?: string };
+    try {
+      claims = this.jwtService.verify(String(dto?.signupToken || ''), { secret: this.googleSignupSecret() });
+    } catch {
+      throw new UnauthorizedException('Your Google sign-up took too long. Continue with Google again.');
+    }
+    if (claims?.purpose !== 'google_signup' || !claims.email) {
+      throw new UnauthorizedException('Continue with Google again.');
+    }
+    const email = String(claims.email).trim().toLowerCase();
+    const phone = this.requireText(dto?.phone, 'Phone number', 20);
+    const dob = this.adultDob(dto?.dob);
+    if (!dob) throw new BadRequestException('Enter your date of birth.');
+    const consent = this.consent.clean({ ...dto, ageConfirmed: true });
+    const typedName = typeof dto?.name === 'string' ? dto.name.trim().slice(0, 80) : '';
+    const name = typedName || String(claims.name || '').slice(0, 80) || 'Google User';
+
+    const existing = await this.userRepository.findOne({
+      where: [
+        { email, isDeleted: false },
+        { phone, isDeleted: false },
+      ],
+    });
+    if (existing) {
+      if (existing.email === email) throw new ConflictException('This email already has an account. Continue with Google to sign in.');
+      throw new ConflictException('This phone number is already registered.');
+    }
+
+    const now = Date.now();
+    const userId = crypto.randomUUID();
+    let user = this.userRepository.create({
+      id: userId,
+      userId,
+      email,
+      phone,
+      name,
+      dob,
+      authProvider: 'google',
+      avatarUrl: String(claims.avatarUrl || ''),
+      createdAt: now,
+      updatedAt: now,
+      isDeleted: false,
+      isVerified: true,
+      verificationToken: null,
+      termsAccepted: true,
+      termsAcceptedAt: now,
+    });
+    try {
+      user = (await this.userRepository.save(user)) as User;
+    } catch (err: any) {
+      if (err?.code === '23505' || err?.driverError?.code === '23505') {
+        throw new ConflictException('This email already has an account. Continue with Google to sign in.');
+      }
+      throw err;
+    }
+    await this.consent.recordAccept(user.id, consent, 'google_signup', now);
+    await this.welcomeEmails.schedule(user, 'google');
+    return this.googleSession(user, false, null);
+  }
+
+  private async googleSession(user: User, accountRestored: boolean, cooldownUntil: number | null) {
+    // Issue the standard Regent Money JWT token
     const tokenPayload = { sub: user.id, email: user.email, role: user.role || 'user' };
     const accessToken = this.jwtService.sign(tokenPayload);
 
@@ -972,7 +1084,8 @@ export class AuthService implements OnModuleInit {
       termsAccepted: user.termsAccepted ?? false,
       termsAcceptedAt: user.termsAcceptedAt ?? null,
       isScheduledForDeletion: user.isScheduledForDeletion ?? false,
-      deletionCooldownUntil: user.deletionCooldownUntil ?? null,
+      deletionCooldownUntil: null, // deletion is never locked (older apps read this)
+      ...(await this.consent.fieldsFor(user.id)),
     };
 
     return {
@@ -1103,8 +1216,9 @@ export class AuthService implements OnModuleInit {
       termsAccepted: user.termsAccepted ?? false,
       termsAcceptedAt: user.termsAcceptedAt ?? null,
       isScheduledForDeletion: user.isScheduledForDeletion ?? false,
-      deletionCooldownUntil: user.deletionCooldownUntil ?? null,
+      deletionCooldownUntil: null, // deletion is never locked (older apps read this)
       deletionDeadline: user.deletionDeadline ?? null,
+      ...(await this.consent.fieldsFor(user.id)),
     };
   }
 
@@ -1136,6 +1250,12 @@ export class AuthService implements OnModuleInit {
     if (name) user.name = name;
     if (dto.avatarUrl === '' || AuthService.isHostedImageUrl(dto.avatarUrl)) user.avatarUrl = dto.avatarUrl as string;
     const dob = text(dto.dob, 20);
+    if (dob) {
+      // Regent is for adults only (DPDP Act s.9: a child's data needs a parent's verifiable consent)
+      const age = ageFromDob(dob);
+      if (age === null) throw new BadRequestException('Enter your date of birth as DD/MM/YYYY.');
+      if (age < MINIMUM_AGE) throw new BadRequestException('Regent Money is for people aged 18 and over.');
+    }
     if (dob !== undefined) user.dob = dob;
     const gender = text(dto.gender, 20);
     if (gender !== undefined) user.gender = gender;
@@ -1229,7 +1349,10 @@ export class AuthService implements OnModuleInit {
     return { avatarUrl: fileData };
   }
 
-  async acceptTerms(userId: string) {
+  async acceptTerms(userId: string, input?: ConsentInput & { dob?: unknown }) {
+    // A date of birth (18+) sent with the agreement stands in for the "I'm 18 or older" tick
+    const dob = this.adultDob(input?.dob);
+    const consent = this.consent.clean(dob ? { ...input, ageConfirmed: true } : input);
     try {
       const user = await this.userRepository.findOne({
         where: { id: userId, isDeleted: false },
@@ -1241,7 +1364,9 @@ export class AuthService implements OnModuleInit {
       user.termsAccepted = true;
       user.termsAcceptedAt = now;
       user.updatedAt = now;
+      if (dob) user.dob = dob;
       await this.userRepository.save(user);
+      await this.consent.recordAccept(userId, consent, 'terms_screen', now);
       // Older-session status is cached for a minute; drop it so the account works at once.
       await this.redisService.del(`user:status:${userId}`).catch(() => false);
 
@@ -1249,6 +1374,7 @@ export class AuthService implements OnModuleInit {
         success: true,
         termsAccepted: true,
         termsAcceptedAt: now,
+        ...(await this.consent.fieldsFor(userId)),
       };
     } catch (err: any) {
       if (err?.message?.includes('terms_accepted')) {
@@ -1270,6 +1396,15 @@ export class AuthService implements OnModuleInit {
       }
       throw err;
     }
+  }
+
+  /**
+   * On sign-out, stop pushes to this phone for this account. Only clears the token when it is still
+   * the one this phone sent, so signing out on one phone never silences the user's other phone.
+   */
+  async clearPushTokenOnLogout(userId: string, pushToken?: string | null): Promise<void> {
+    if (!userId || typeof pushToken !== 'string' || !pushToken) return;
+    await this.userRepository.update({ id: userId, pushToken }, { pushToken: null });
   }
 
   /**
@@ -1301,14 +1436,6 @@ export class AuthService implements OnModuleInit {
 
     const now = Date.now();
 
-    // 1. Check if user is in an active cooldown period (7 days after restoration)
-    if (user.deletionCooldownUntil && now < user.deletionCooldownUntil) {
-      const remainingDays = Math.max(1, Math.ceil((user.deletionCooldownUntil - now) / (86400 * 1000)));
-      throw new ForbiddenException(
-        `Account deletion is locked during the 7-day cooldown period following recent account restoration. Please try again in ${remainingDays} day(s).`,
-      );
-    }
-
     // 2. If user has a password (registered via email/password), verify it
     if (user.passwordHash) {
       if (!dto.password) {
@@ -1332,6 +1459,8 @@ export class AuthService implements OnModuleInit {
     user.deletionFeedback = dto.customFeedback?.trim() || null;
     user.updatedAt = now;
     await this.userRepository.save(user);
+    // Asking to delete the account withdraws consent for all processing (DPDP Act s.6(4))
+    await this.consent.recordWithdraw(user.id, 'account_deletion', now);
 
     // 4. Save survey reason in core.account_deletion_reasons
     try {

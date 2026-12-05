@@ -78,7 +78,8 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "postinstall": "node scripts/fix-gradle-jcenter.js && node scripts/fix-cmake.js && patch-package",
-    "lint": "expo lint",
+    "lint": "expo lint && node scripts/check-keyboard-safety.mjs",
+    "check:keyboard": "node scripts/check-keyboard-safety.mjs",
     "update:production": "node scripts/eas-update.js production",
     "update:preview": "node scripts/eas-update.js preview",
     "test:unit": "node --experimental-strip-types --no-warnings --import ./scripts/test/register.mjs --test \"src/**/*.test.ts\""

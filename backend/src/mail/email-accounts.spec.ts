@@ -113,7 +113,7 @@ describe('EmailAccountsService fallback', () => {
     });
   });
 
-  it('falls back to the RAO Dev Studios links when the table is missing', async () => {
+  it('falls back to the RAO DEV STUDIOS links when the table is missing', async () => {
     const svc = build({});
     (svc as any).dataSource.query = jest.fn(async () => {
       throw new Error('relation does not exist');

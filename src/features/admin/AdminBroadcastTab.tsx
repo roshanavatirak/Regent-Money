@@ -10,10 +10,9 @@ import {
   ActivityIndicator,
   RefreshControl,
   Modal,
-  Platform,
-  KeyboardAvoidingView,
   Image,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import Animated, {
@@ -501,7 +500,7 @@ export const AdminBroadcastTab: React.FC = () => {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       style={[styles.container, { backgroundColor: p.bg }]}
     >
       {/* Header */}

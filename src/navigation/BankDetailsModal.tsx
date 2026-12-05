@@ -78,7 +78,7 @@ const Sheet: React.FC<{
 }> = ({ visible, onClose, children, bg, dark, instant }) => {
   const insets = useSafeAreaInsets();
   return (
-    <Modal visible={visible} transparent animationType={instant ? 'none' : 'slide'} statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType={instant ? 'none' : 'slide'} statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
       <View style={sheet.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
         <KeyboardAvoidingView behavior="padding" style={{ width: '100%' }}>

@@ -73,7 +73,7 @@ import { AiService } from '../ai/ai.service';
 import { parseSMS, detectBankFromSender, isBankSmsSender, ParsedTransaction, SmsKind } from './sms-parser.util';
 import { DirectSmsDto } from './dto/direct-sms.dto';
 import { DirectNotificationDto } from './dto/direct-notification.dto';
-import { NOTIFICATION_SOURCES } from './notification-sources';
+import { resolveNotificationSource } from './notification-sources';
 import { RedisService } from '../redis/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FieldCipherService } from '../crypto/field-cipher.service';
@@ -3560,9 +3560,9 @@ export class SyncService implements OnModuleInit {
    */
   async ingestDirectNotification(userId: string, data: DirectNotificationDto) {
     return this.withUserLock(userId, async () => {
-      const source = NOTIFICATION_SOURCES[data.source];
+      const source = resolveNotificationSource(data.source, data.appName);
       if (!source) {
-        this.logger.log(`Direct notification ignored: ${data.source} is not a supported app`);
+        this.logger.log(`Direct notification ignored: ${data.source} is never read`);
         return { success: false, reason: 'unsupported_source' };
       }
 

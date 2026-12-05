@@ -4,7 +4,8 @@
 // "Other" for anything not listed. Picks one and closes.
 
 import React, { useEffect, useState } from 'react';
-import { Modal, View, Text, Pressable, ScrollView, TextInput, StyleSheet, Platform } from 'react-native';
+import { View, Text, Pressable, ScrollView, TextInput, StyleSheet, Platform } from 'react-native';
+import { KeyboardSheetModal } from './KeyboardSheetModal';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../store';
@@ -50,8 +51,7 @@ export const OccupationPickerSheet: React.FC<{
   );
 
   return (
-    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
-      <Pressable style={s.backdrop} onPress={onClose} accessibilityLabel="Close" />
+    <KeyboardSheetModal visible={visible} onClose={onClose} backdropColor="rgba(0,0,0,0.4)">
       <View style={[s.sheet, { backgroundColor: colors.card, paddingBottom: Math.max(insets.bottom, 12) + 8 }]}>
         <View style={[s.grabber, { backgroundColor: line }]} />
         <View style={s.header}>
@@ -110,12 +110,11 @@ export const OccupationPickerSheet: React.FC<{
           ) : null}
         </ScrollView>
       </View>
-    </Modal>
+    </KeyboardSheetModal>
   );
 };
 
 const s = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
   sheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, paddingTop: 8 },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 6 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 10 },

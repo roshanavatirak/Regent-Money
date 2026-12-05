@@ -141,7 +141,7 @@ export const SalaryReceivedSheet: React.FC<Props> = ({ visible, what, usualAmoun
   ];
 
   return (
-    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={step === 'notInApp' && accounts.length > 0 ? () => setStep('add') : onClose}>
+    <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={step === 'notInApp' && accounts.length > 0 ? () => setStep('add') : onClose}>
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <View style={s.backdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />

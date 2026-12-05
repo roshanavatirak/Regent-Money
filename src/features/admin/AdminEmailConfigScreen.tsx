@@ -11,10 +11,10 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
-  KeyboardAvoidingView,
   Platform,
   Switch,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -111,7 +111,7 @@ export const AdminEmailConfigScreen: React.FC = () => {
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
       style={[styles.container, { backgroundColor: p.bg }]}
     >
       {/* Header */}

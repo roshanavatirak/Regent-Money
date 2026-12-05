@@ -677,7 +677,7 @@ export const PersonDetailScreen: React.FC<PersonDetailScreenProps> = ({ route, n
       </Modal>
 
       {/* More: rename, merge, delete */}
-      <Modal visible={menu !== null} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setMenu(null)}>
+      <Modal visible={menu !== null} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setMenu(null)}>
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <Pressable style={styles.backdrop} onPress={() => setMenu(null)} accessibilityLabel="Close" />
           <View style={[styles.sheet, { backgroundColor: surface, paddingBottom: Math.max(insets.bottom, 12) + 12 }]}>

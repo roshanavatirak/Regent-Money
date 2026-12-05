@@ -4,10 +4,13 @@
 
 import React from 'react';
 import { Text, StyleSheet, Pressable } from 'react-native';
-import { useTheme } from '../store';
+import { useTheme, useAuthStore } from '../store';
+import { navigationRef } from '../navigation/navigationRef';
 import { buildPrivacy } from '../constants/legalContent';
 import { useContactInfo } from '../services/contactInfo';
 import { LegalDocumentView } from './LegalDocumentView';
+import { useLegalLanguageStore } from '../store/legalLanguageStore';
+import { legalUi } from '../constants/legal/ui';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
@@ -20,13 +23,24 @@ interface PrivacyPolicyModalProps {
 export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({ visible, onDismiss }) => {
   const { isDark } = useTheme();
   const contactInfo = useContactInfo();
-  const doc = React.useMemo(() => buildPrivacy(contactInfo), [contactInfo]);
+  const language = useLegalLanguageStore((st) => st.language);
+  const doc = React.useMemo(() => buildPrivacy(contactInfo, language), [contactInfo, language]);
+  // "Raise a complaint in the app" opens Your data rights, which needs a signed-in account
+  const signedIn = useAuthStore((st) => Boolean(st.user?.termsAccepted));
+  const openDataRights = signedIn
+    ? () => {
+        onDismiss();
+        if (navigationRef.isReady()) navigationRef.navigate('DataRights');
+      }
+    : undefined;
   return (
     <LegalDocumentView
       visible={visible}
       doc={doc}
       variant="sheet"
       icon="shield"
+      eyebrow={legalUi(language).privacyEyebrow}
+      onOpenDataRights={openDataRights}
       onClose={onDismiss}
       footer={() => (
         <Pressable
@@ -34,7 +48,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({ visible,
           style={({ pressed }) => [s.btn, { backgroundColor: isDark ? LIME : FOREST }, pressed && { transform: [{ scale: 0.98 }] }]}
           accessibilityRole="button"
         >
-          <Text style={[s.btnText, { color: isDark ? FOREST : LIME }]}>Done</Text>
+          <Text style={[s.btnText, { color: isDark ? FOREST : LIME }]}>{legalUi(language).done}</Text>
         </Pressable>
       )}
     />

@@ -3,7 +3,8 @@ import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
-import { useAuthStore, useSidebarStore } from '../../store';
+import { useAuthStore, useSidebarStore, useMaintenanceStore } from '../../store';
+import { checkMaintenance } from '../../services/maintenanceService';
 
 const APP_ICON = require('../../../assets/appicon.png');
 import { adminService, AdminStats, AdminAuditLogItem } from '../../services/adminService';
@@ -38,6 +39,7 @@ export const AdminDashboardTab: React.FC = () => {
   const navigation = useNavigation<any>();
   const { p, font, isDark } = useAdminTheme();
   const currentUser = useAuthStore((s) => s.user);
+  const maintenanceOn = useMaintenanceStore((st) => !!st.info?.on);
 
   const [stats, setStats] = useState<AdminStats>({ totalUsers: 0, activeUsers: 0, bannedUsers: 0 });
   const [adminCount, setAdminCount] = useState<number | null>(null);
@@ -53,6 +55,7 @@ export const AdminDashboardTab: React.FC = () => {
         adminService.getLogs(1, 4).catch(() => ({ logs: [], total: 0, page: 1, limit: 4, totalPages: 1 })),
         adminService.getUsers(1, 100).catch(() => null),
         adminFeedbackService.stats().catch(() => null),
+        checkMaintenance(),
       ]);
       setStats(statsData);
       setRecentLogs(logsData.logs || []);
@@ -117,6 +120,24 @@ export const AdminDashboardTab: React.FC = () => {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={p.segActive} />}
       >
+        {/* Maintenance is on (M6): only admins can use the app */}
+        {maintenanceOn ? (
+          <View style={styles.maintBanner}>
+            <Feather name="tool" size={16} color="#FFFFFF" />
+            <Text style={[{ flex: 1, fontSize: 13, lineHeight: 18, color: '#FFFFFF' }, ff(font.body, '500')]}>
+              <Text style={ff(font.bodyBold, '700')}>Maintenance is on.</Text> Users see the maintenance screen.
+            </Text>
+            <TouchableOpacity
+              onPress={() => navigation.navigate('AdminMaintenance')}
+              accessibilityRole="button"
+              activeOpacity={0.8}
+              style={styles.maintBtn}
+            >
+              <Text style={[{ fontSize: 12.5, color: '#FFFFFF' }, ff(font.bodyBold, '700')]}>Manage</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
         {/* Hero */}
         <View style={styles.hero}>
           <HeroRings />
@@ -288,6 +309,8 @@ export const AdminDashboardTab: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
+  maintBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 16, backgroundColor: '#9A2F0B', marginBottom: 14 },
+  maintBtn: { paddingHorizontal: 12, minHeight: 36, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
   container: { flex: 1 },
   logo: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

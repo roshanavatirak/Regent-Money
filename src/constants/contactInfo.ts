@@ -25,7 +25,7 @@ export const DEFAULT_CONTACT_INFO: ContactInfo = {
   contact: 'contact@raodevstudios.in',
   privacy: 'privacy@raodevstudios.in',
   grievance: 'privacy@raodevstudios.in',
-  grievanceOfficer: 'Roshan Avatirak, RAO Dev Studios',
+  grievanceOfficer: 'Roshan Avatirak, RAO DEV STUDIOS',
   termsUrl: 'https://raodevstudios.in/terms',
   privacyUrl: 'https://raodevstudios.in/privacy',
   deleteAccountUrl: 'https://raodevstudios.in/regent-money/delete-account',

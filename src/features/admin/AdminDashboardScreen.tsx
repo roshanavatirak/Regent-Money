@@ -7,12 +7,10 @@ import {
   TouchableOpacity,
   TextInput,
   ActivityIndicator,
-  Modal,
-  Pressable,
-  Platform,
   RefreshControl,
   useWindowDimensions,
 } from 'react-native';
+import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
@@ -425,9 +423,14 @@ export const AdminDashboardScreen: React.FC = () => {
       {/* ============================================================ */}
       {/* 1. Ban User Modal */}
       {/* ============================================================ */}
-      <Modal visible={banModalVisible} transparent animationType="fade" onRequestClose={() => setBanModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setBanModalVisible(false)} />
+      <KeyboardSheetModal
+        visible={banModalVisible}
+        onClose={() => setBanModalVisible(false)}
+        align="center"
+        animationType="fade"
+        backdropColor="rgba(0,0,0,0.65)"
+        backdropStyle={styles.modalBackdrop}
+      >
           <View style={[styles.modalCard, { backgroundColor: isDark ? '#0F172A' : '#FFFFFF', borderColor: colors.border }]}>
             <View style={styles.modalHeader}>
               <View style={[styles.modalIconBox, { backgroundColor: 'rgba(234, 179, 8, 0.15)' }]}>
@@ -478,15 +481,19 @@ export const AdminDashboardScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
-      </Modal>
+      </KeyboardSheetModal>
 
       {/* ============================================================ */}
       {/* 2. Hard Delete User Modal (High Security Email Match) */}
       {/* ============================================================ */}
-      <Modal visible={deleteModalVisible} transparent animationType="fade" onRequestClose={() => setDeleteModalVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDeleteModalVisible(false)} />
+      <KeyboardSheetModal
+        visible={deleteModalVisible}
+        onClose={() => setDeleteModalVisible(false)}
+        align="center"
+        animationType="fade"
+        backdropColor="rgba(0,0,0,0.65)"
+        backdropStyle={styles.modalBackdrop}
+      >
           <View style={[styles.modalCard, { backgroundColor: isDark ? '#0F172A' : '#FFFFFF', borderColor: 'rgba(239, 68, 68, 0.35)' }]}>
             <View style={styles.modalHeader}>
               <View style={[styles.modalIconBox, { backgroundColor: 'rgba(239, 68, 68, 0.15)' }]}>
@@ -558,8 +565,7 @@ export const AdminDashboardScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
-      </Modal>
+      </KeyboardSheetModal>
     </View>
   );
 };

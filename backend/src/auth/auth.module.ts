@@ -6,6 +6,7 @@ import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { User } from '../users/entities/user.entity';
 import { MailModule } from '../mail/mail.module';
+import { PrivacyCoreModule } from '../privacy/privacy-core.module';
 
 import { TurnstileService } from './turnstile.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -16,6 +17,7 @@ import { RefreshToken } from './entities/refresh-token.entity';
   imports: [
     TypeOrmModule.forFeature([User, RefreshToken]),
     MailModule,
+    PrivacyCoreModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {

@@ -7,9 +7,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,6 +15,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -177,7 +176,7 @@ export const CashWalletScreen = () => {
 
   if (!cash) {
     return (
-      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: bg }} behavior="padding">
         <View style={{ flex: 1, paddingTop: insets.top }}>
           {header}
           <ScrollView contentContainerStyle={{ padding: 24, paddingBottom: insets.bottom + 24, flexGrow: 1 }}>
@@ -307,8 +306,8 @@ export const CashWalletScreen = () => {
         )}
       </ScrollView>
 
-      <Modal visible={balanceSheet} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setBalanceSheet(false)}>
-        <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <Modal visible={balanceSheet} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={() => setBalanceSheet(false)}>
+        <KeyboardAvoidingView style={styles.backdrop} behavior="padding">
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setBalanceSheet(false)} accessibilityLabel="Close" />
           <View style={[styles.sheet, { backgroundColor: colors.card, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={[styles.grabber, { backgroundColor: line }]} />

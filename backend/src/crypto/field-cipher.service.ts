@@ -24,6 +24,7 @@ import {
 } from './field-cipher';
 import { Transaction } from '../sync/entities/transaction.entity';
 import { IncomeRecord } from '../sync/entities/income-record.entity';
+import { extractQueryRows } from '../common/query-rows';
 
 export interface UserKeySession {
   userId: string;
@@ -678,7 +679,7 @@ export class FieldCipherService implements OnModuleDestroy {
            WHERE id = $1 AND row_version = $7 AND enc_amount IS NULL RETURNING 1`,
           [r.id, enc.encAmount, enc.encMerchant, enc.encNote, enc.merchantIdx, enc.rowVersion.toString(), expectedVer.toString()],
         );
-        if (Array.isArray(res) && res.length > 0) {
+        if (extractQueryRows(res).length > 0) {
           updatedCount++;
         }
       } catch (err) {
@@ -724,7 +725,7 @@ export class FieldCipherService implements OnModuleDestroy {
            WHERE id = $1 AND row_version = $7 AND enc_amount IS NULL RETURNING 1`,
           [r.id, enc.encAmount, enc.encSource, enc.encNote, enc.sourceIdx, enc.rowVersion.toString(), expectedVer.toString()],
         );
-        if (Array.isArray(res) && res.length > 0) {
+        if (extractQueryRows(res).length > 0) {
           updatedCount++;
         }
       } catch (err) {
@@ -842,7 +843,7 @@ export class FieldCipherService implements OnModuleDestroy {
              WHERE id = $1 AND row_version = $7 RETURNING 1`,
             [r.id, reEnc.encAmount, reEnc.encMerchant, reEnc.encNote, reEnc.merchantIdx, reEnc.rowVersion.toString(), expectedVer.toString(), encCounterparty],
           );
-          if (Array.isArray(res) && res.length > 0) sweptTx++;
+          if (extractQueryRows(res).length > 0) sweptTx++;
         } catch (err) {
           this.logger.error(`Sweeper failed to re-encrypt transaction ${r.id}`, err);
         }
@@ -898,7 +899,7 @@ export class FieldCipherService implements OnModuleDestroy {
              WHERE id = $1 AND row_version = $7 RETURNING 1`,
             [r.id, reEnc.encAmount, reEnc.encSource, reEnc.encNote, reEnc.sourceIdx, reEnc.rowVersion.toString(), expectedVer.toString(), encCounterparty],
           );
-          if (Array.isArray(res) && res.length > 0) sweptInc++;
+          if (extractQueryRows(res).length > 0) sweptInc++;
         } catch (err) {
           this.logger.error(`Sweeper failed to re-encrypt income record ${r.id}`, err);
         }

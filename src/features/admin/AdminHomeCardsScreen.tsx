@@ -18,6 +18,7 @@ import {
   Animated,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -647,8 +648,8 @@ function CardEditor({
   const chipText = (on: boolean) => [t.small, { color: on ? p.segActiveText : p.sub }, ff(font.bodySemi, '600')];
 
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose} presentationStyle="fullScreen">
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.flex, { backgroundColor: p.bg }]}>
+    <Modal visible animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose} presentationStyle="fullScreen">
+      <KeyboardAvoidingView behavior="padding" style={[styles.flex, { backgroundColor: p.bg }]}>
         <View style={[styles.header, { paddingTop: Math.max(insets.top, 16) + 8 }]}>
           <View style={styles.flex}>
             <Text style={t.small}>Editing</Text>
@@ -908,8 +909,15 @@ function ConfirmSheet({
   const isPublish = state.kind === 'publish';
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onCancel}>
-      <View style={styles.scrim}>
+    <KeyboardSheetModal
+      visible
+      onClose={onCancel}
+      align="center"
+      animationType="fade"
+      backdropColor="rgba(5,15,10,0.55)"
+      backdropStyle={{ padding: 16 }}
+      closeLabel="Cancel"
+    >
         <View style={[styles.sheet, { backgroundColor: p.card }]}>
           <Text style={[{ fontSize: 20, color: p.text, letterSpacing: -0.3 }, ff(font.displayBold, '700')]}>
             {isPublish
@@ -970,8 +978,7 @@ function ConfirmSheet({
             </TouchableOpacity>
           </View>
         </View>
-      </View>
-    </Modal>
+    </KeyboardSheetModal>
   );
 }
 
@@ -1021,7 +1028,6 @@ const styles = StyleSheet.create({
   chip: { borderWidth: 1, borderRadius: 999, paddingVertical: 7, paddingHorizontal: 11 },
   hexField: { width: '48%', flexDirection: 'row', alignItems: 'center', gap: 8 },
   hexDot: { width: 28, height: 28, borderRadius: 8, borderWidth: 1 },
-  scrim: { flex: 1, backgroundColor: 'rgba(5,15,10,0.55)', justifyContent: 'center', padding: 16 },
   sheet: { borderRadius: 22, padding: 20 },
   changeRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', marginBottom: 10 },
   reach: { borderRadius: 12, padding: 12, gap: 2 },

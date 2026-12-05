@@ -251,14 +251,29 @@ describe('Notification only', () => {
     );
   });
 
-  it('refuses apps that are not on the list', async () => {
+  it('never reads chat or SMS apps, even ones that handle UPI', async () => {
+    const { svc, ledgers } = makeService();
+    for (const source of ['com.whatsapp', 'com.truecaller', 'com.google.android.apps.messaging']) {
+      const res: any = await svc.ingestDirectNotification(USER, {
+        ...phonepe(),
+        source,
+        appName: 'WhatsApp',
+      } as any);
+      expect(res).toEqual({ success: false, reason: 'unsupported_source' });
+    }
+    expect(ledgers.transactions.size).toBe(0);
+  });
+
+  it('takes a UPI app the phone found and the person turned on, named by the phone', async () => {
     const { svc, ledgers } = makeService();
     const res: any = await svc.ingestDirectNotification(USER, {
       ...phonepe(),
-      source: 'com.whatsapp',
+      source: 'com.newbank.upi',
+      appName: 'NewBank <b>UPI</b>',
     } as any);
-    expect(res).toEqual({ success: false, reason: 'unsupported_source' });
-    expect(ledgers.transactions.size).toBe(0);
+    expect(res.success).toBe(true);
+    expect(res.appName).toBe('NewBank bUPIb');
+    expect(ledgers.transactions.size).toBe(1);
   });
 
   it('two identical ₹120 notifications minutes apart are two payments', async () => {

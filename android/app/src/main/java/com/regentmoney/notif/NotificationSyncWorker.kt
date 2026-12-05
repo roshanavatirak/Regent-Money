@@ -136,6 +136,8 @@ class NotificationSyncWorker(context: Context, params: WorkerParameters) : Worke
         inputData.getString(K_COUNTERPARTY)?.let { parsed.put("counterpartyKey", it) }
         val body = JSONObject()
             .put("source", source)
+            // Names a UPI app found on the phone that isn't on the server's list
+            .put("appName", (inputData.getString(K_APP) ?: "").take(60))
             .put("timestamp", inputData.getLong(K_TIME, System.currentTimeMillis()))
             .put("notifId", notifId)
             .put("parsed", parsed)

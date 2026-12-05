@@ -4,6 +4,7 @@ import { Linking, Platform } from 'react-native';
 import { useNotificationStore, useAuthStore } from '../store';
 import { BACKEND_URL, getBackendUrl } from '../config/api';
 import { mmkvStorage } from '../db/mmkv';
+import { PUSH_TOKEN_KEY } from '../constants/pushToken';
 import { tokenStore } from './tokenStore';
 import { getDailyHumorMessage } from './humorousMessages';
 import { navigationRef } from '../navigation/navigationRef';
@@ -13,7 +14,7 @@ const LAST_ASKED_KEY = 'notification_permission_last_asked_at';
 // Refused? Ask again on the first app open at least this long after the last ask
 const REASK_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 let askInFlight = false;
-const TOKEN_KEY = 'saved_expo_push_token';
+const TOKEN_KEY = PUSH_TOKEN_KEY;
 
 /**
  * Android notification channels. Android never lets an app change a channel's sound once it

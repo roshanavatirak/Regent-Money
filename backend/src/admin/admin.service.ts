@@ -58,6 +58,11 @@ export const CASCADE_DELETE_TABLES = [
   { schema: 'core', table: 'install_attributions', column: 'user_id' },
   { schema: 'core', table: 'link_clicks', column: 'claimed_by' },
   { schema: 'core', table: 'tracking_links', column: 'owner_user_id' },
+  // Privacy records: consent history, rights requests and the nominee go with the account.
+  // The security log (core.security_events) is kept one year as Rule 6 asks, without email or IP.
+  { schema: 'core', table: 'consent_events', column: 'user_id' },
+  { schema: 'core', table: 'data_rights_requests', column: 'user_id' },
+  { schema: 'core', table: 'data_nominees', column: 'user_id' },
   { schema: 'core', table: 'users', column: 'id' },
 ] as const;
 

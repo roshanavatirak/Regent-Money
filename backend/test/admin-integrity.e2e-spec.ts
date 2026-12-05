@@ -47,13 +47,14 @@ describe('Admin Integrity & Security (e2e)', () => {
   });
 
   describe('Schema Integrity & Cascade Delete Coverage', () => {
+    // core.security_events is kept one year after deletion (DPDP Rules 2025, Rule 6), with hashes only.
     it('CASCADE_DELETE_TABLES covers all tables in core, finance, and wealth with a user_id column', async () => {
       const rows = await dataSource.query(`
         SELECT table_schema, table_name 
         FROM information_schema.columns 
         WHERE column_name = 'user_id' 
           AND table_schema IN ('core', 'finance', 'wealth')
-          AND table_name NOT IN ('users', 'admin_audit_logs')
+          AND table_name NOT IN ('users', 'admin_audit_logs', 'security_events')
       `);
 
       for (const row of rows) {

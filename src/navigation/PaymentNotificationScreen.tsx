@@ -116,6 +116,8 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
   const [showAllApps, setShowAllApps] = useState(false);
 
   const refresh = useCallback(async () => {
+    // Newly approved apps come from the server; a slow network only delays them
+    await Promise.race([paymentNotificationService.syncApprovedSources(), new Promise((r) => setTimeout(r, 2500))]);
     const [st, src, sum] = await Promise.all([
       paymentNotificationService.getStatus(),
       paymentNotificationService.getSources(),
@@ -251,7 +253,9 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
   /* Intro: the disclosure                                             */
   /* ---------------------------------------------------------------- */
   if (!status.enabled) {
-    const names = (installed.length > 0 ? installed : sources).slice(0, 4).map((x) => x.appName);
+    // Name only apps that will be read: found and newly approved apps start off
+    const readable = installed.filter((x) => x.enabled);
+    const names = (readable.length > 0 ? readable : sources.filter((x) => x.enabled)).slice(0, 4).map((x) => x.appName);
     return (
       <View style={[s.container, { backgroundColor: p.page, paddingBottom: Math.max(insets.bottom, 16) + 10 }]}>
         <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={p.page} />
@@ -288,27 +292,19 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
             Catch payments the moment you make them
           </Animated.Text>
           <Animated.Text entering={FadeInDown.delay(220).duration(450)} style={[s.sub, { color: p.muted }, ff(font.body, '500')]}>
-            Regent can read the payment notifications from {names.join(', ')}
-            {sources.length > names.length ? ' and other UPI and bank apps' : ''}, even when your phone is locked.
+            Regent reads payment notifications from {names.slice(0, 3).join(', ')}
+            {sources.length > 3 ? ' and other payment apps' : ''}.
           </Animated.Text>
 
           <Animated.View entering={FadeInDown.delay(300).duration(450)} style={s.points}>
+            {/* Keep this short: the details are in the Privacy policy ("Payment app notifications") */}
             <Point p={p} font={font} icon="shield">
-              Only notifications from the payment and bank apps you leave switched on. Never WhatsApp, chats, emails or OTPs.
+              Only payment and bank apps. Never chats, emails or OTPs.
             </Point>
             <Point p={p} font={font} icon="smartphone">
-              Read on your phone. Only the amount, who it was with, the app, the time and the reference number are sent securely to your Regent account. The notification text never leaves your phone.
+              Only the payment details are saved to your account, never the message.
             </Point>
-            {PAYMENT_NOTIF_LIVE_SYNC ? (
-              <Point p={p} font={font} icon="layers">
-                Matched with your bank SMS, so a payment is never counted twice. Your bank SMS still sets the account balance.
-              </Point>
-            ) : (
-              <Point p={p} font={font} icon="activity">
-                Test mode for now: detected payments stay on this phone so we can check accuracy. They aren’t added to your account yet.
-              </Point>
-            )}
-            <Point p={p} font={font} icon="toggle-right">Turn it off, or switch off single apps, at any time.</Point>
+            <Point p={p} font={font} icon="toggle-right">Turn it off any time.</Point>
           </Animated.View>
 
           <Pressable onPress={() => usePrivacyModalStore.getState().openPrivacyModal()} style={s.link} accessibilityRole="link">
@@ -317,9 +313,6 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
         </ScrollView>
 
         <Animated.View entering={FadeInDown.delay(380).duration(450)} style={s.footer}>
-          <Text style={[s.footnote, { color: p.muted }, ff(font.body, '500')]}>
-            Next, Android asks you to allow Notification access for Regent Money.
-          </Text>
           <Primary p={p} font={font} busy={busy} label="Agree and continue" onPress={optIn} />
           <Pressable onPress={() => navigation.goBack()} style={s.secondary} accessibilityRole="button">
             <Text style={[s.secondaryText, { color: p.muted }, ff(font.semi, '600')]}>Not now</Text>
@@ -453,7 +446,17 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
                       {src.appName}
                     </Text>
                     <Text style={[s.rowSub, { color: p.muted }, ff(font.body, '500')]} numberOfLines={1}>
-                      {!src.installed ? 'Not installed' : count > 0 ? `${count} detected` : src.kind === 'bank' ? 'Bank app' : 'UPI app'}
+                      {!src.installed
+                        ? 'Not installed'
+                        : count > 0
+                          ? `${count} detected`
+                          : src.origin === 'found' && !src.enabled
+                            ? 'Found on this phone · off'
+                            : src.origin === 'found'
+                              ? 'Found on this phone'
+                              : src.kind === 'bank'
+                                ? 'Bank app'
+                                : 'UPI app'}
                     </Text>
                   </View>
                   <Switch
@@ -537,7 +540,6 @@ const s = StyleSheet.create({
   link: { marginTop: 14, alignSelf: 'flex-start', paddingVertical: 6 },
   linkText: { fontSize: 14, textDecorationLine: 'underline' },
   footer: { paddingHorizontal: 24 },
-  footnote: { fontSize: 12.5, lineHeight: 18, textAlign: 'center', marginBottom: 12 },
   primary: { height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
   primaryText: { fontSize: 16 },
   secondary: { height: 48, alignItems: 'center', justifyContent: 'center', marginTop: 4 },

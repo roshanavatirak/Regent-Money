@@ -31,7 +31,20 @@ export class AuthController {
   @HttpCode(HttpStatus.CREATED)
   async signUp(
     @Req() req: any,
-    @Body() body: { name: string; email: string; phone: string; password?: string; turnstileToken?: string },
+    @Body()
+    body: {
+      name: string;
+      email: string;
+      phone: string;
+      password?: string;
+      turnstileToken?: string;
+      ageConfirmed?: boolean;
+      dob?: string;
+      termsVersion?: string;
+      privacyVersion?: string;
+      appVersion?: string;
+      language?: string;
+    },
   ) {
     await this.requireHumanCheck(req, body.turnstileToken);
     return this.withTokenPair(req, await this.authService.signUp(body), true);
@@ -328,13 +341,36 @@ export class AuthController {
   async googleAuth(
     @Req() req: any,
     @Body('idToken') idToken?: string,
-    @Body() body?: { idToken?: string },
+    @Body() body?: { idToken?: string; deferSignup?: boolean },
   ) {
     const token = idToken || body?.idToken;
     if (!token) {
       throw new BadRequestException('Google ID token is required');
     }
-    return this.withTokenPair(req, await this.authService.googleAuthWithToken(token), true);
+    // A new person gets { needsSignup, signupToken } (no account yet) when the app asks for it
+    const result = await this.authService.googleAuthWithToken(token, { deferSignup: body?.deferSignup === true });
+    return this.withTokenPair(req, result as any, true);
+  }
+
+  /** Finish a Google sign-up: mobile, date of birth (18+) and consent. Creates the account. */
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('google/complete')
+  @HttpCode(HttpStatus.OK)
+  async completeGoogleSignup(
+    @Req() req: any,
+    @Body()
+    body: {
+      signupToken?: string;
+      phone?: string;
+      dob?: string;
+      name?: string;
+      termsVersion?: string;
+      privacyVersion?: string;
+      appVersion?: string;
+      language?: string;
+    },
+  ) {
+    return this.withTokenPair(req, await this.authService.completeGoogleSignup(body), true);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -362,13 +398,17 @@ export class AuthController {
   @AllowTermsPending()
   @Patch('accept-terms')
   @HttpCode(HttpStatus.OK)
-  async acceptTerms(@Req() req: any, @Body() body: { agreed?: boolean }) {
+  async acceptTerms(
+    @Req() req: any,
+    @Body()
+    body: { agreed?: boolean; ageConfirmed?: boolean; dob?: string; termsVersion?: string; privacyVersion?: string; appVersion?: string; language?: string },
+  ) {
     if (body?.agreed !== true) {
       const profile = await this.authService.getProfile(req.user.id);
       if (profile?.termsAccepted) return { success: true, termsAccepted: true, termsAcceptedAt: profile.termsAcceptedAt };
       throw new BadRequestException('Read the Terms of Service and tick “I agree” to accept them.');
     }
-    return this.authService.acceptTerms(req.user.id);
+    return this.authService.acceptTerms(req.user.id, body);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -414,7 +454,7 @@ export class AuthController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  async logout(@Req() req: any, @Body() body: { refreshToken?: string }) {
+  async logout(@Req() req: any, @Body() body: { refreshToken?: string; pushToken?: string }) {
     const [type, token] = (req.headers?.authorization || '').split(' ');
     let payload: any = null;
     if (type === 'Bearer' && token) {
@@ -423,6 +463,11 @@ export class AuthController {
       } catch {
         payload = null;
       }
+    }
+
+    // This phone stops getting this account's pushes. Best effort: sign-out must not fail on it.
+    if (payload?.sub) {
+      await this.authService.clearPushTokenOnLogout(payload.sub, body?.pushToken).catch(() => undefined);
     }
 
     if (body?.refreshToken || payload?.typ === 'access') {
