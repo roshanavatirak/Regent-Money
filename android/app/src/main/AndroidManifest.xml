@@ -91,8 +91,8 @@
         <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
       </intent-filter>
     </receiver>
-    <!-- Payment-app notification reading. Disabled in release (values/bools.xml) until the
-         in-app disclosure ships; enabled in debug (src/debug/res/values/bools.xml). -->
+    <!-- Payment-app notification reading. Off until the user turns on payment detection, which
+         switches it on at runtime (values/bools.xml); on from the start in debug builds. -->
     <service
       android:name=".notif.PaymentNotificationListener"
       android:enabled="@bool/payment_notification_listener_enabled"

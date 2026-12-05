@@ -13,6 +13,10 @@
       "detail": "Continue as your Google account, switch accounts in one tap, and add your date of birth in a simple step."
     },
     {
+      "title": "More Payment Apps",
+      "detail": "Turn on payment detection in Settings → Payment apps to pick up payments from Google Pay, PhonePe, Paytm, your bank's app and other UPI apps on your phone."
+    },
+    {
       "title": "Planned Maintenance Notices",
       "detail": "If Regent is briefly paused for an update, you'll see a clear notice and when it's expected back."
     },

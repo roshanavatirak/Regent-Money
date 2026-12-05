@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <!-- Off in release until the notification-access disclosure screen ships (Phase 2/4). -->
+  <!-- Starting state only: the listener stays off until the user turns on payment detection in
+       Settings, then Payment apps (NotificationAccessModule.setComponent switches it on). Whether
+       that screen is shown is EXPO_PUBLIC_PAYMENT_NOTIFICATIONS in eas.json. -->
   <bool name="payment_notification_listener_enabled">false</bool>
 </resources>
