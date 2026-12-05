@@ -3,8 +3,8 @@
     "name": "Regent Money",
     "slug": "regent-money",
     "scheme": "regentmoney",
-    "version": "1.0.69",
-    "runtimeVersion": "1.0.69",
+    "version": "1.0.70",
+    "runtimeVersion": "1.0.70",
     "orientation": "default",
     "icon": "./assets/appicon.png",
     "notification": {
@@ -47,7 +47,7 @@
       ],
       "predictiveBackGestureEnabled": false,
       "package": "com.regentmoney",
-      "versionCode": 154,
+      "versionCode": 155,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#04190F"

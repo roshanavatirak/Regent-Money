@@ -1,28 +1,24 @@
 {
   "notes": [
     {
-      "title": "Voice Gets the Category Right",
-      "detail": "Say it in Hindi, Hinglish or English: 800+ brands are recognised, even when misheard, and land in the right category."
+      "title": "Your Data Rights",
+      "detail": "See a summary of your data, correct it, name a nominee or raise a complaint from Privacy → Your data rights. We reply within 24–48 hours."
     },
     {
-      "title": "Names in English",
-      "detail": "“स्विग्गी” shows as Swiggy. Prefer names as you said them? Turn on Settings → Voice → Show names as said."
+      "title": "Clearer Privacy & Terms",
+      "detail": "A cleaner layout with a contents list, numbered sections and easy-to-tap contacts, in English and Hindi."
     },
     {
-      "title": "Says When It's Unsure",
-      "detail": "Not sure of a category? Voice entry shows why it picked one and offers the likely ones to tap."
+      "title": "Quicker Google Sign-Up",
+      "detail": "Continue as your Google account, switch accounts in one tap, and add your date of birth in a simple step."
     },
     {
-      "title": "Learns Once, Everywhere",
-      "detail": "Fix a category or a name once and it sticks, on all your devices, for voice, SMS, scans and manual entry."
-    },
-    {
-      "title": "Smarter Auto-Tagging",
-      "detail": "Bank messages and scanned statements now recognise far more shops and apps, and type a name when adding by hand to get the category filled in."
+      "title": "Planned Maintenance Notices",
+      "detail": "If Regent is briefly paused for an update, you'll see a clear notice and when it's expected back."
     },
     {
       "title": "Fixes & Polish",
-      "detail": "Voice entry no longer stops early on a pause, a clearer message when no account was heard, and smoother sign-up."
+      "detail": "Notifications now show their message, no more duplicate alerts on shared phones, and the keyboard no longer covers what you type."
     }
   ]
 }
