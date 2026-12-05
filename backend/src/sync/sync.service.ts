@@ -246,7 +246,7 @@ export function findDuplicateTransactionIds(
   return dupes;
 }
 
-/** Links the two sides of a self transfer (HDFC â†’ SBI); made by the app or the global scan. */
+/** Links the two sides of a self transfer (HDFC → SBI); made by the app or the global scan. */
 export const TRANSFER_GROUP_ID_PATTERN = /^xfer_[A-Za-z0-9_]{6,60}$/;
 
 @Injectable()
@@ -367,8 +367,18 @@ export class SyncService implements OnModuleInit {
       await this.dataSource.query(`
         ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS custom_keywords TEXT;
       `);
+      // Statement passwords are never stored (the privacy policy says so). Older versions saved
+      // them in plain text; wipe any left over. Migration 1730000019000 then drops the column.
       await this.dataSource.query(`
-        ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS statement_password TEXT;
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'core' AND table_name = 'bank_profiles' AND column_name = 'statement_password'
+          ) THEN
+            UPDATE core.bank_profiles SET statement_password = NULL WHERE statement_password IS NOT NULL;
+          END IF;
+        END $$;
       `);
       await this.dataSource.query(`
         ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS sms_consent BOOLEAN DEFAULT FALSE;
@@ -734,7 +744,7 @@ export class SyncService implements OnModuleInit {
 
   /**
    * Last check before a reply: a row whose amount is still not a real number (unreadable, or a
-   * legacy row with no amount at all) joins `unreadable`, so it is never sent as â‚¹0.
+   * legacy row with no amount at all) joins `unreadable`, so it is never sent as ₹0.
    */
   private markAmountless(rows: Array<{ id: string; amount?: unknown }>, unreadable: Set<string>, kind: string, userId: string) {
     for (const r of rows) {
@@ -748,7 +758,7 @@ export class SyncService implements OnModuleInit {
 
   /**
    * Decrypts encrypted rows for a reply to the phone. A row that can't be read is left out and
-   * its id returned, never sent with no amount: the phone would show it as â‚¹0 "Unknown
+   * its id returned, never sent with no amount: the phone would show it as ₹0 "Unknown
    * merchant" and, on a full sync, save that over its good copy. If the user's key itself
    * can't be loaded (for example the server started without FIELD_MASTER_KEY), no row could be
    * read, so the reply is a 503 and the phone keeps what it has.
@@ -761,7 +771,7 @@ export class SyncService implements OnModuleInit {
   ): Promise<Set<string>> {
     const unreadable = new Set<string>();
     if (rows.length === 0) return unreadable;
-    // Key version stamped in the envelope (bytes 4â€“7); a shorter value is just an unreadable row
+    // Key version stamped in the envelope (bytes 4–7); a shorter value is just an unreadable row
     const env = rows.find((r) => r.encAmount && r.encAmount.length >= 8)?.encAmount;
     if (env) {
       try {
@@ -1701,7 +1711,7 @@ export class SyncService implements OnModuleInit {
         };
 
         if (item.type === 'debit') {
-          // Exact same SMS or Reference ID already processed â€” silently skip as idempotent no-op!
+          // Exact same SMS or Reference ID already processed — silently skip as idempotent no-op!
           if (existingTxs.some(isIdenticalDebit) || newTransactions.some(isIdenticalDebit)) {
             continue;
           }
@@ -1770,8 +1780,8 @@ export class SyncService implements OnModuleInit {
             // Do NOT silently drop! Dispatch an interactive duplicate alert under 'To review'
             const timeStr = new Date(exactTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             this.notificationsService.sendNotification(userId, {
-              title: `Potential Duplicate: â‚¹${amount}`,
-              body: `We noticed another â‚¹${amount} at ${item.merchant || 'Merchant'} around ${timeStr} in your uploaded statement. Add this transaction?`,
+              title: `Potential Duplicate: ₹${amount}`,
+              body: `We noticed another ₹${amount} at ${item.merchant || 'Merchant'} around ${timeStr} in your uploaded statement. Add this transaction?`,
               type: 'review',
               payload: {
                 action: 'duplicate_transaction_review',
@@ -1791,7 +1801,7 @@ export class SyncService implements OnModuleInit {
             }).catch((err) => this.logger.warn(`Failed to dispatch duplicate alert: ${err.message}`));
           }
         } else if (item.type === 'credit') {
-          // Exact same SMS or Reference ID already processed â€” silently skip as idempotent no-op!
+          // Exact same SMS or Reference ID already processed — silently skip as idempotent no-op!
           if (existingIncome.some(isIdenticalCredit) || newIncomeRecords.some(isIdenticalCredit)) {
             continue;
           }
@@ -1851,8 +1861,8 @@ export class SyncService implements OnModuleInit {
           } else {
             const timeStr = new Date(exactTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             this.notificationsService.sendNotification(userId, {
-              title: `Potential Duplicate: â‚¹${amount}`,
-              body: `We noticed another credit of â‚¹${amount} from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`,
+              title: `Potential Duplicate: ₹${amount}`,
+              body: `We noticed another credit of ₹${amount} from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`,
               type: 'review',
               payload: {
                 action: 'duplicate_transaction_review',
@@ -2074,12 +2084,6 @@ export class SyncService implements OnModuleInit {
       // Password is used strictly in-memory to decrypt the PDF buffer and discarded immediately.
       const passwordToUse = password || '';
       let extractedText = '';
-
-      // Scrub legacy stored password from DB if one existed on this profile
-      if (bank.statementPassword) {
-        bank.statementPassword = null;
-        await this.bankProfileRepository.save(bank).catch(() => {});
-      }
 
       extractedText = await this.extractTextFromPdfBuffer(fileBuffer, passwordToUse);
 
@@ -2642,7 +2646,7 @@ export class SyncService implements OnModuleInit {
       }
       if (withdrawAmt > cur) {
         this.logger.warn(`[withdrawFromGoal] withdrawAmt (${withdrawAmt}) > cur (${cur}) for goal ${id}`);
-        throw new BadRequestException(`Withdrawal amount (â‚¹${withdrawAmt}) exceeds available savings (â‚¹${cur}).`);
+        throw new BadRequestException(`Withdrawal amount (₹${withdrawAmt}) exceeds available savings (₹${cur}).`);
       }
 
     const now = Date.now();
@@ -2980,12 +2984,12 @@ export class SyncService implements OnModuleInit {
 
   /**
    * The single SMS ingestion path, shared by the live receiver and inbox re-scans.
-   * - Same SMS already stored â†’ silent no-op (and any stale review for it is closed).
-   * - Row stored before SMS identities existed â†’ claimed: the SMS identity is written onto it.
-   * - A different SMS, same amount and merchant within 2 minutes â†’ one duplicate review, asked once.
+   * - Same SMS already stored → silent no-op (and any stale review for it is closed).
+   * - Row stored before SMS identities existed → claimed: the SMS identity is written onto it.
+   * - A different SMS, same amount and merchant within 2 minutes → one duplicate review, asked once.
    * - Completes a row created from a payment notification (merged): identity + account written,
    *   amount counted in insertedTotal because the notification never moved the balance.
-   * - Otherwise â†’ new row.
+   * - Otherwise → new row.
    * Callers hold the user lock and apply balance changes for the rows returned in `inserted`.
    */
   private async ingestSmsItems(
@@ -3200,10 +3204,10 @@ export class SyncService implements OnModuleInit {
     const timeStr = new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const isCredit = item.type === 'credit';
     await this.notificationsService.sendNotification(userId, {
-      title: `Potential Duplicate: â‚¹${item.amount}`,
+      title: `Potential Duplicate: ₹${item.amount}`,
       body: isCredit
-        ? `We received another â‚¹${item.amount} credit from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`
-        : `We detected another â‚¹${item.amount} payment to ${item.merchant || 'Merchant'} around ${timeStr}. Was this a second payment?`,
+        ? `We received another ₹${item.amount} credit from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`
+        : `We detected another ₹${item.amount} payment to ${item.merchant || 'Merchant'} around ${timeStr}. Was this a second payment?`,
       type: 'review',
       payload: {
         action: 'duplicate_transaction_review',
@@ -3775,7 +3779,7 @@ export class SyncService implements OnModuleInit {
     const where = parsed.merchant && !/^(?:spends|credits)$/i.test(parsed.merchant) ? ` at ${parsed.merchant}` : '';
     await this.notificationsService.sendNotification(userId, {
       title: `New ${bankName} debit card spotted`,
-      body: `â‚¹${parsed.amount} was spent${where} with card â€¢â€¢${cardSuffix}. Link it to your account so card spends are tracked automatically.`,
+      body: `₹${parsed.amount} was spent${where} with card ••${cardSuffix}. Link it to your account so card spends are tracked automatically.`,
       type: 'review',
       payload: {
         action: 'link_debit_card',
@@ -3805,7 +3809,7 @@ export class SyncService implements OnModuleInit {
       if (other.id === bank.id) continue;
       const clash = clean.find((s) => this.debitCardsOf(other).includes(s));
       if (clash) {
-        throw new BadRequestException(`Card â€¢â€¢${clash} is already linked to ${other.bankName} â€¢â€¢${other.accountNumberSuffix}.`);
+        throw new BadRequestException(`Card ••${clash} is already linked to ${other.bankName} ••${other.accountNumberSuffix}.`);
       }
     }
 
@@ -4296,7 +4300,7 @@ export class SyncService implements OnModuleInit {
   /**
    * Stops a request that would act on a row it could not read: raises an alert and answers
    * 503, so the phone keeps the change in its outbox and retries, instead of the server
-   * guessing 0 (a wrong balance, a row re-saved as â‚¹0, or a duplicate).
+   * guessing 0 (a wrong balance, a row re-saved as ₹0, or a duplicate).
    */
   private refuseUnreadable(where: string, rows: number, userId: string, rowId?: string): never {
     this.dataHealth?.record(
@@ -4489,7 +4493,7 @@ export class SyncService implements OnModuleInit {
 
       if ((targetAmount == null || targetText == null) && row.enc_amount) {
         // An edit that doesn't send the amount keeps the stored one. If it can't be read, the
-        // edit is refused: falling through would re-save the row as â‚¹0.
+        // edit is refused: falling through would re-save the row as ₹0.
         if (op.entity === 'transaction') {
           try {
             const dec = await this.fieldCipherService.decryptTransactionFields(userId, {

@@ -24,6 +24,7 @@ import { EmailAccountsService, PRIMARY_RESERVE } from '../mail/email-accounts.se
 import { validateContactEmails } from '../mail/contact-emails';
 import { EmailDraftDto } from './dto/email-draft.dto';
 import { CreateEmailBroadcastDto } from './dto/create-email-broadcast.dto';
+import { extractQueryRows } from '../common/query-rows';
 
 export const CASCADE_DELETE_TABLES = [
   { schema: 'core', table: 'notifications', column: 'user_id' },
@@ -42,6 +43,11 @@ export const CASCADE_DELETE_TABLES = [
   { schema: 'finance', table: 'user_merchant_tags', column: 'user_id' },
   { schema: 'finance', table: 'user_merchant_aliases', column: 'user_id' },
   { schema: 'finance', table: 'user_custom_tags', column: 'user_id' },
+  // Cash wallet top-ups, "this merchant goes to that account" answers from scans, and
+  // "messages like this are / aren't money" answers (all created at runtime by sync).
+  { schema: 'finance', table: 'cash_wallet_topups', column: 'user_id' },
+  { schema: 'finance', table: 'scan_account_rules', column: 'user_id' },
+  { schema: 'finance', table: 'sms_template_rules', column: 'user_id' },
   { schema: 'wealth', table: 'assets', column: 'user_id' },
   { schema: 'wealth', table: 'goal_contributions', column: 'user_id' },
   { schema: 'wealth', table: 'goal_history', column: 'user_id' },
@@ -65,6 +71,67 @@ export const CASCADE_DELETE_TABLES = [
   { schema: 'core', table: 'data_nominees', column: 'user_id' },
   { schema: 'core', table: 'users', column: 'id' },
 ] as const;
+
+/** Public id of an image from its Cloudinary address (".../upload/v123/folder/name.jpg" → "folder/name"). */
+export function cloudinaryPublicId(url: string): string | null {
+  if (typeof url !== 'string' || !url.includes('res.cloudinary.com')) return null;
+  const match = url.match(/\/upload\/(?:v\d+\/)?(.+)\.[a-zA-Z0-9]+$/);
+  return match?.[1] || null;
+}
+
+/**
+ * Cloudinary ids of the screenshots on someone's bug reports. Reports store the ids; older ones
+ * only stored the addresses, so those are read back from the address.
+ */
+export function feedbackMediaIds(rows: { media_public_ids?: unknown; media_urls?: unknown }[]): string[] {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const publicIds = Array.isArray(row?.media_public_ids) ? row.media_public_ids : [];
+    const urls = Array.isArray(row?.media_urls) ? row.media_urls : [];
+    for (const id of publicIds) if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+    if (publicIds.length === 0) {
+      for (const url of urls) {
+        const id = cloudinaryPublicId(url as string);
+        if (id) ids.add(id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+/** The one EntityManager method the erase step uses, so a test can pass a stub. */
+export interface SqlRunner {
+  query(sql: string, params?: unknown[]): Promise<any>;
+}
+
+/**
+ * Erases one person's data inside the caller's transaction: every table in CASCADE_DELETE_TABLES,
+ * and the address on their rows of the sign-in email log (the rows stay, without it, because the
+ * daily sending limits count them). Returns the Cloudinary ids of their bug-report screenshots,
+ * to remove once the transaction has committed: deleting the reports alone would leave the
+ * images on Cloudinary with nothing pointing at them, and the 30-day clean-up would never see them.
+ */
+export async function eraseAccountRows(
+  manager: SqlRunner,
+  userId: string,
+  emailHmac: string | null,
+): Promise<string[]> {
+  const media = extractQueryRows<{ media_public_ids?: unknown; media_urls?: unknown }>(
+    await manager.query(`SELECT media_public_ids, media_urls FROM core.feedback WHERE user_id = $1`, [userId]),
+  );
+  for (const entry of CASCADE_DELETE_TABLES) {
+    await manager.query(`DELETE FROM ${entry.schema}.${entry.table} WHERE ${entry.column} = $1`, [userId]);
+  }
+  if (emailHmac) {
+    await manager.query(
+      `UPDATE core.auth_email_logs
+          SET email = '', email_hmac = '', message_id = NULL, error_message = NULL
+        WHERE email_hmac = $1`,
+      [emailHmac],
+    );
+  }
+  return feedbackMediaIds(media);
+}
 
 @Injectable()
 export class AdminService {
@@ -327,6 +394,7 @@ export class AdminService {
     const hmac = target.email ? this.getHmac(target.email) : null;
     const finalReason = reason?.trim() || 'Permanent account purge';
     const avatarUrl = target.avatarUrl;
+    let feedbackMedia: string[] = [];
 
     // Execute atomic PostgreSQL transaction over all registered cascade tables
     await this.dataSource.transaction(async (manager) => {
@@ -339,13 +407,8 @@ export class AdminService {
         [adminId, targetUserId, hmac, finalReason, now],
       );
 
-      // 2. Cascade delete records in all child & parent tables
-      for (const entry of CASCADE_DELETE_TABLES) {
-        await manager.query(
-          `DELETE FROM ${entry.schema}.${entry.table} WHERE ${entry.column} = $1`,
-          [targetUserId],
-        );
-      }
+      // 2. Erase every table that holds their data
+      feedbackMedia = await eraseAccountRows(manager, targetUserId, hmac);
     });
 
     // Post-Commit Tombstone (30 days) & Cache Evictions
@@ -364,7 +427,7 @@ export class AdminService {
       }
     });
 
-    // Clean Cloudinary asset if present
+    // Clean Cloudinary assets: the profile photo and any bug-report screenshots
     if (avatarUrl && avatarUrl.includes('res.cloudinary.com')) {
       this.deleteCloudinaryAsset(avatarUrl).catch((err) =>
         this.logger.warn(
@@ -372,15 +435,26 @@ export class AdminService {
         ),
       );
     }
+    this.removeFeedbackMedia(targetUserId, feedbackMedia);
 
     return { success: true, message: 'User and all associated data permanently deleted.' };
   }
 
   private async deleteCloudinaryAsset(avatarUrl: string) {
-    // Extract public_id safely from Cloudinary URL structure
-    const match = avatarUrl.match(/\/upload\/(?:v\d+\/)?(.+)\.[a-zA-Z0-9]+$/);
-    if (match && match[1]) {
-      await cloudinary.uploader.destroy(match[1]);
+    const publicId = cloudinaryPublicId(avatarUrl);
+    if (publicId) {
+      await cloudinary.uploader.destroy(publicId);
+    }
+  }
+
+  /** Removes a deleted account's bug-report screenshots from Cloudinary; a failure is logged with the image id. */
+  private removeFeedbackMedia(userId: string, publicIds: string[]) {
+    for (const publicId of publicIds) {
+      cloudinary.uploader.destroy(publicId).catch((err: any) =>
+        this.logger.warn(
+          `[Cloudinary Cleanup] Could not remove bug-report image ${publicId} of deleted user ${userId}: ${err?.message || err}`,
+        ),
+      );
     }
   }
 
@@ -409,6 +483,7 @@ export class AdminService {
           const hmac = target.email ? this.getHmac(target.email) : null;
           const finalReason = 'Automated 7-day expiration hard purge';
           const avatarUrl = target.avatarUrl;
+          let feedbackMedia: string[] = [];
 
           // Atomic purge across all database cascade tables
           await this.dataSource.transaction(async (manager) => {
@@ -419,13 +494,8 @@ export class AdminService {
               ['SYSTEM_CRON', targetUserId, hmac, finalReason, now],
             );
 
-            // 2. Cascade delete records in all child & parent tables
-            for (const entry of CASCADE_DELETE_TABLES) {
-              await manager.query(
-                `DELETE FROM ${entry.schema}.${entry.table} WHERE ${entry.column} = $1`,
-                [targetUserId],
-              );
-            }
+            // 2. Erase every table that holds their data
+            feedbackMedia = await eraseAccountRows(manager, targetUserId, hmac);
           });
 
           // Post-commit Redis cleanup
@@ -441,6 +511,7 @@ export class AdminService {
           if (avatarUrl && avatarUrl.includes('res.cloudinary.com')) {
             this.deleteCloudinaryAsset(avatarUrl).catch(() => {});
           }
+          this.removeFeedbackMedia(targetUserId, feedbackMedia);
 
           this.logger.log(`[AccountPurgeCron] Successfully purged expired account: ${targetUserId}`);
         } catch (err: any) {

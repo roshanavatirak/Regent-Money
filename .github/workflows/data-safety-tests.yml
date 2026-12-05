@@ -1,5 +1,5 @@
 # Runs the data-consistency tests (incident 30 Nov) on every pull request and push to main:
-# backend sync/crypto/health specs and the app's sync unit tests. A failure blocks the merge.
+# backend sync/crypto/health and account-deletion specs and the app's sync unit tests. A failure blocks the merge.
 name: Data safety tests
 
 on:
@@ -21,7 +21,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
-      - run: npx jest src/sync src/crypto src/app.controller.spec.ts
+      - run: npx jest src/sync src/crypto src/app.controller.spec.ts src/admin/account-erasure.spec.ts src/common/broken-text.spec.ts
 
   app:
     runs-on: ubuntu-latest

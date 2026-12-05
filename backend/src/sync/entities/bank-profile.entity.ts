@@ -38,9 +38,6 @@ export class BankProfile {
   @Column({ name: 'custom_keywords', type: 'text', nullable: true })
   customKeywords: string | null;
 
-  @Column({ name: 'statement_password', type: 'text', nullable: true })
-  statementPassword: string | null;
-
   /** Last 4 digits of debit cards on this account, comma-separated ("1479,0032"). */
   @Column({ name: 'debit_card_suffixes', type: 'text', nullable: true })
   debitCardSuffixes: string | null;
