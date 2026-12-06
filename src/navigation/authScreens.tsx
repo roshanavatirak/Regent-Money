@@ -120,12 +120,14 @@ type PressScaleProps = {
   onPress?: () => void;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  /** Layout for the outer touch area, e.g. flex: 1 so it fills a row. */
+  containerStyle?: StyleProp<ViewStyle>;
   children: ReactNode;
   accessibilityLabel?: string;
 };
 
 /** Pressable that gives a little under the finger. */
-function PressScale({ onPress, disabled, style, children, accessibilityLabel }: PressScaleProps) {
+function PressScale({ onPress, disabled, style, containerStyle, children, accessibilityLabel }: PressScaleProps) {
   const pressed = useSharedValue(0);
   const anim = useAnimatedStyle(() => ({ transform: [{ scale: 1 - pressed.value * 0.035 }] }));
   return (
@@ -141,6 +143,7 @@ function PressScale({ onPress, disabled, style, children, accessibilityLabel }: 
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: !!disabled }}
+      style={containerStyle}
     >
       <Animated.View style={[style, anim]}>{children}</Animated.View>
     </Pressable>
@@ -542,6 +545,7 @@ const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({ loading, setLoading
           onPress={() => signIn(false)}
           disabled={loading}
           style={styles.lastUserMain}
+          containerStyle={styles.lastUserTap}
           accessibilityLabel={`Continue with Google as ${firstName}`}
         >
           <View>
@@ -2854,6 +2858,7 @@ const styles = StyleSheet.create({
   lastUsedText: { fontSize: 11, fontWeight: '700', color: C.greenDeep },
   lastUserEmail: { marginTop: 2, fontSize: 12, color: C.muted },
   lastUserMain: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  lastUserTap: { flex: 1 },
   avatarGBadge: {
     position: 'absolute',
     right: -3,
