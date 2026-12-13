@@ -5,12 +5,12 @@
 // and History (month by month). All numbers come from utils/netWorth via useNetWorth.
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { RupeeRefreshScrollView } from '../components/RupeeRefreshScrollView';
 import {
   AccessibilityInfo,
   LayoutChangeEvent,
   Modal,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -28,6 +28,8 @@ import { useNetWorth, NetWorthData } from '../hooks/useNetWorth';
 import { useSyncDb } from '../services/useSyncDb';
 import { syncService } from '../services/syncService';
 import { isCashProfile } from '../services/cashService';
+import { isPfProfile } from '../features/pf/pfLogic';
+import { PfLogo } from '../features/pf/PfLogo';
 import { maskAccount, toActivityBank } from '../hooks/useActivityFeed';
 import { BankIcon } from '../components/BankIcon';
 import {
@@ -721,7 +723,8 @@ const WhereItSits: React.FC<{
   data: NetWorthData;
   theme: Theme;
   onOpenBorrowLend: () => void;
-}> = ({ data, theme, onOpenBorrowLend }) => {
+  onOpenPf: () => void;
+}> = ({ data, theme, onOpenBorrowLend, onOpenPf }) => {
   const { accounts, lentMinor, borrowedMinor } = data;
   const { p, font, isDark } = theme;
   const money = useMoney();
@@ -730,6 +733,19 @@ const WhereItSits: React.FC<{
   const assets = [
     ...accounts.map((a, i) => {
       const cash = isCashProfile(a.bank);
+      if (isPfProfile(a.bank)) {
+        return {
+          key: a.id,
+          name: 'EPFO account',
+          sub: 'Savings · yours',
+          minor: a.balanceMinor,
+          color: palette[i % palette.length],
+          bank: undefined as { code: string; bankName: string } | undefined,
+          icon: 'briefcase' as keyof typeof Feather.glyphMap | undefined,
+          pf: true,
+          onPress: onOpenPf as (() => void) | undefined,
+        };
+      }
       return {
         key: a.id,
         name: cash ? 'Cash wallet' : shortBankName(a.bank.bankName),
@@ -830,12 +846,14 @@ const WhereItSits: React.FC<{
               style={[
                 styles.placeLogo,
                 {
-                  backgroundColor: row.bank ? '#FFFFFF' : p.soft,
+                  backgroundColor: row.bank || ('pf' in row && row.pf) ? '#FFFFFF' : p.soft,
                   borderColor: p.line,
                 },
               ]}
             >
-              {row.bank ? (
+              {'pf' in row && row.pf ? (
+                <PfLogo size={30} />
+              ) : row.bank ? (
                 <BankIcon code={row.bank.code} name={row.bank.bankName} size={30} />
               ) : (
                 <Feather name={row.icon || 'circle'} size={16} color={p.text} />
@@ -1812,7 +1830,12 @@ const Overview: React.FC<{
     <>
       <Hero data={data} theme={theme} />
       {model.daysTracked >= 1 ? <WhatChanged data={data} theme={theme} /> : null}
-      <WhereItSits data={data} theme={theme} onOpenBorrowLend={() => navigation.navigate('BorrowLend')} />
+      <WhereItSits
+        data={data}
+        theme={theme}
+        onOpenBorrowLend={() => navigation.navigate('BorrowLend')}
+        onOpenPf={() => navigation.navigate('PfAccount')}
+      />
 
       <HealthCards cards={healthCards} theme={theme} />
 
@@ -3064,13 +3087,14 @@ export const NetWorthScreen = () => {
           style={{ marginHorizontal: 16, marginTop: 6, marginBottom: 14 }}
         />
 
-        <ScrollView
+        <RupeeRefreshScrollView
           ref={scrollRef}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{
             paddingBottom: Math.max(insets.bottom, 16) + 24,
           }}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#16A34A" colors={['#16A34A']} />}
+          refreshing={refreshing}
+        onRefresh={onRefresh}
         >
           <PeriodContext.Provider value={periods}>
             {tab === 'overview' ? <Overview data={data} rows={rows} theme={theme} /> : null}
@@ -3081,7 +3105,7 @@ export const NetWorthScreen = () => {
               <History data={data} rows={historyRows} theme={theme} view={salaryPeriods ? { value: historyView, onChange: setHistoryView } : undefined} />
             ) : null}
           </PeriodContext.Provider>
-        </ScrollView>
+        </RupeeRefreshScrollView>
       </View>
     </HiddenContext.Provider>
   );

@@ -14,6 +14,17 @@ import { UserSignals } from './entities/user-signals.entity';
 import { Broadcast } from './entities/broadcast.entity';
 import { User } from '../users/entities/user.entity';
 import { SignalsService } from './signals.service';
+import { FieldCipherService } from '../crypto/field-cipher.service';
+
+/** Stand-in for the user-key cipher: reversible, and plainly not the readable text. */
+const fakeCipher = {
+  encryptText: jest.fn(async (_u: string, _t: string, _c: string, _id: string, text: string) =>
+    Buffer.from(Buffer.from(text, 'utf8').toString('base64')),
+  ),
+  decryptText: jest.fn(async (_u: string, _t: string, _c: string, _id: string, env: Buffer) =>
+    Buffer.from(env.toString(), 'base64').toString('utf8'),
+  ),
+};
 
 describe('NotificationsService - Live Broadcast Engine', () => {
   let service: NotificationsService;
@@ -117,6 +128,7 @@ describe('NotificationsService - Live Broadcast Engine', () => {
           },
         },
         { provide: DataSource, useValue: dataSource },
+        { provide: FieldCipherService, useValue: fakeCipher },
       ],
     }).compile();
 

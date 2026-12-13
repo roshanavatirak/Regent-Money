@@ -27,7 +27,7 @@ export class SavingsGoal {
     to: (value: number) => value ? String(value) : null,
     from: (value: string) => value ? Number(value) : null
   }})
-  targetDate: number;
+  targetDate: number | null;
 
   @Column({ type: 'text', nullable: true })
   status: string;
@@ -68,8 +68,13 @@ export class SavingsGoal {
   @Column({ name: 'cover_image_uri', type: 'text', nullable: true })
   coverImageUri: string;
 
+  /** First real account of keptIn, for app versions that know one account per goal. */
   @Column({ name: 'linked_bank_id', type: 'text', nullable: true })
   linkedBankId: string | null;
+
+  /** Where the money is kept: account ids and/or 'none' (see sync/goal-places.ts). Null on older goals. */
+  @Column({ name: 'kept_in', type: 'jsonb', nullable: true })
+  keptIn: string[] | null;
 
   @Column({ name: 'entries', type: 'jsonb', nullable: true, default: () => "'[]'" })
   entries: any[];

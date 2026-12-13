@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { RupeeRefreshScrollView } from '../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -6,7 +7,6 @@ import {
   ScrollView,
   Pressable,
   Image,
-  RefreshControl,
   Platform,
   useWindowDimensions,
   LayoutChangeEvent,
@@ -787,7 +787,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
 
 
   return (
-    <ScrollView
+    <RupeeRefreshScrollView
       ref={scrollRef}
       onScroll={(e) => {
         homeScrollY.current = e.nativeEvent.contentOffset.y;
@@ -801,9 +801,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
           NativeModules?.NativeStorage?.notifyAppReady?.();
         }
       }}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={props.onRefresh} tintColor={GREEN} colors={[GREEN]} />
-      }
+      refreshing={refreshing}
+        onRefresh={props.onRefresh}
     >
       {/* Header */}
       <View style={styles.header}>
@@ -1196,7 +1195,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
           ))
         )}
       </Animated.View>
-    </ScrollView>
+    </RupeeRefreshScrollView>
   );
 };
 

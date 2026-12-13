@@ -12,6 +12,8 @@ import { PUSH_CHANNEL_ID } from './push-channel';
 import { maskPushToken, scheduleReceiptCheck } from './expo-push';
 import * as crypto from 'crypto';
 import { extractQueryRows } from '../common/query-rows';
+import { FieldCipherService } from '../crypto/field-cipher.service';
+import { NOTIFICATION_CIPHER_SCHEMA, openNotification, sealLog, sealNotification } from './notification-cipher';
 
 @Injectable()
 export class NotificationsService implements OnModuleInit {
@@ -28,7 +30,55 @@ export class NotificationsService implements OnModuleInit {
     private readonly broadcastRepository: Repository<Broadcast>,
     private readonly signalsService: SignalsService,
     private readonly dataSource: DataSource,
+    private readonly cipher: FieldCipherService,
   ) {}
+
+  /** Decrypted copies for the user (notification-cipher.ts). Never save what this returns. */
+  private openAll(list: Notification[]): Promise<Notification[]> {
+    return Promise.all(list.map((n) => openNotification(this.cipher, n)));
+  }
+
+  /**
+   * Encrypts notifications and smart-alert logs stored before encryption, a batch at a time,
+   * in the background after startup. Safe to run on several servers at once.
+   */
+  private async encryptStoredNotifications(): Promise<void> {
+    let total = 0;
+    for (let round = 0; round < 10_000; round++) {
+      const notifs = await this.notificationRepository
+        .createQueryBuilder('n')
+        .where('n.encTitle IS NULL')
+        .andWhere(`(n.title <> '' OR n.body <> '')`)
+        .take(200)
+        .getMany();
+      const logs = await this.logRepository
+        .createQueryBuilder('l')
+        .where('l.encBody IS NULL')
+        .andWhere(`(l.title <> '' OR l.body <> '' OR l.numbersUsed IS NOT NULL)`)
+        .take(200)
+        .getMany();
+      if (notifs.length === 0 && logs.length === 0) break;
+      // Saved only once encrypted: if the key service is down, old rows stay as they are and the
+      // next startup tries again (a new notification is never stored readable, see sealNotification)
+      let failed = 0;
+      for (const n of notifs) {
+        const sealed = await sealNotification(this.cipher, { ...n } as Notification);
+        if (sealed.encTitle) await this.notificationRepository.save(sealed);
+        else failed++;
+      }
+      for (const l of logs) {
+        const sealed = await sealLog(this.cipher, { ...l } as NotificationLog);
+        if (sealed.encBody) await this.logRepository.save(sealed);
+        else failed++;
+      }
+      total += notifs.length + logs.length - failed;
+      if (failed > 0) {
+        this.logger.warn(`[Notifications] Could not encrypt ${failed} stored notification(s); will retry on next start.`);
+        break;
+      }
+    }
+    if (total > 0) this.logger.log(`[Notifications] Encrypted ${total} stored notification(s) and log entries.`);
+  }
 
   async onModuleInit() {
     this.logger.log('Initializing Notifications database schema check...');
@@ -159,7 +209,13 @@ export class NotificationsService implements OnModuleInit {
         $$;
       `);
 
+      for (const sql of NOTIFICATION_CIPHER_SCHEMA) await this.dataSource.query(sql);
       this.logger.log('Notifications, broadcasts, notification_log, and user_signals schema verified successfully.');
+      setImmediate(() => {
+        this.encryptStoredNotifications().catch((err) =>
+          this.logger.warn(`[Notifications] Encrypting stored notifications stopped: ${err?.message}`),
+        );
+      });
     } catch (err: any) {
       this.logger.error(`Database initialization error: ${err.message}`, err.stack);
     }
@@ -248,7 +304,7 @@ export class NotificationsService implements OnModuleInit {
       } as Notification;
     });
 
-    const merged = [...personal, ...broadcastNotifs];
+    const merged = [...(await this.openAll(personal)), ...broadcastNotifs];
     merged.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     return merged;
   }
@@ -296,7 +352,7 @@ export class NotificationsService implements OnModuleInit {
 
     notification.readStatus = true;
     notification.updatedAt = Date.now();
-    return this.notificationRepository.save(notification);
+    return openNotification(this.cipher, await this.notificationRepository.save(notification));
   }
 
   async markAllAsRead(userId: string): Promise<{ success: boolean; count: number }> {
@@ -318,7 +374,8 @@ export class NotificationsService implements OnModuleInit {
 
   /** A user's own notification by id, including resolved and deleted ones. */
   async findNotification(userId: string, notificationId: string): Promise<Notification | null> {
-    return this.notificationRepository.findOne({ where: { id: notificationId, userId } });
+    const n = await this.notificationRepository.findOne({ where: { id: notificationId, userId } });
+    return n ? openNotification(this.cipher, n) : null;
   }
 
   /**
@@ -368,13 +425,14 @@ export class NotificationsService implements OnModuleInit {
     }
 
     notification.readStatus = true;
+    // The readable index (a sealed row) or the whole payload (a row stored before encryption)
     notification.payload = {
       ...(notification.payload || {}),
       resolved: true,
       decision,
     };
     notification.updatedAt = Date.now();
-    return this.notificationRepository.save(notification);
+    return openNotification(this.cipher, await this.notificationRepository.save(notification));
   }
 
   async deleteNotification(userId: string, notificationId: string): Promise<{ success: boolean }> {
@@ -420,7 +478,9 @@ export class NotificationsService implements OnModuleInit {
       isDeleted: false,
     });
 
-    const savedNotification = await this.notificationRepository.save(notification);
+    // Stored encrypted; the push below still carries the readable text
+    await this.notificationRepository.save(await sealNotification(this.cipher, { ...notification } as Notification));
+    const savedNotification = notification;
 
     // If user has a registered push token, dispatch push delivery asynchronously
     if (user.pushToken) {
@@ -483,10 +543,11 @@ export class NotificationsService implements OnModuleInit {
   }
 
   /**
-   * Autonomous 9:30 AM IST Cron (04:00 UTC)
+   * Autonomous 9:30 AM IST Cron. India time is set explicitly so the hour stays right on a
+   * server whose clock isn't UTC.
    * Detects high-priority financial signals and dispatches personalized updates.
    */
-  @Cron('0 4 * * *')
+  @Cron('30 9 * * *', { timeZone: 'Asia/Kolkata' })
   async handleMorningSignalsCron() {
     this.logger.log('[SignalsCron] Running 9:30 AM IST morning autonomous signal dispatch...');
     try {
@@ -497,10 +558,10 @@ export class NotificationsService implements OnModuleInit {
   }
 
   /**
-   * Autonomous 8:30 PM IST Cron (15:00 UTC)
+   * Autonomous 8:30 PM IST Cron (India time, as above).
    * Detects high-priority financial signals and dispatches evening personalized updates.
    */
-  @Cron('0 15 * * *')
+  @Cron('30 20 * * *', { timeZone: 'Asia/Kolkata' })
   async handleEveningSignalsCron() {
     this.logger.log('[SignalsCron] Running 8:30 PM IST evening autonomous signal dispatch...');
     try {

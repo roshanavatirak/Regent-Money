@@ -15,13 +15,15 @@ import { Feather } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import * as Font from 'expo-font';
 import Constants from 'expo-constants';
-import { useTheme, useThemeStore, useSecurityStore, showGlobalConfirm } from '../store';
+import { useTheme, useThemeStore, useSecurityStore, useAuthStore, showGlobalConfirm } from '../store';
+import { passwordRowCopy } from '../features/password/passwordForm';
 import { biometricService } from '../services/biometricService';
 import { authService } from '../services/authService';
 import { smsPermissionService } from '../services/smsPermissionService';
 import { notificationService } from '../services/notificationService';
 import { smsCatchupService } from '../services/smsCatchupService';
 import { paymentNotificationService, PAYMENT_NOTIF_FEATURE_VISIBLE } from '../services/paymentNotificationService';
+import { emailSyncService } from '../services/mail/emailSyncService';
 import { DeleteAccountModal } from '../components/DeleteAccountModal';
 import { SavedAnswersSheet } from '../features/needsReview/SavedAnswersSheet';
 import { setVoiceNamesAsSaid, voiceNamesAsSaid } from '../features/voice/voiceSettings';
@@ -191,6 +193,16 @@ const Row: React.FC<RowProps> = ({
   );
 };
 
+/** Small lime "New" tag, for "Set a password". */
+const NewPill: React.FC = () => {
+  const { font } = useSettingsTheme();
+  return (
+    <View style={styles.newPill}>
+      <Text style={[styles.newPillText, ff(font.bold, '700')]}>New</Text>
+    </View>
+  );
+};
+
 const KNOB_TRAVEL = 18;
 
 const ToggleSwitch: React.FC<{
@@ -350,6 +362,8 @@ export const SettingsScreen: React.FC = () => {
   const biometricsEnabled = useSecurityStore((state) => state.biometricsEnabled);
   const setBiometricsEnabled = useSecurityStore((state) => state.setBiometricsEnabled);
   const autoLockTimeout = useSecurityStore((state) => state.autoLockTimeout);
+  const authUser = useAuthStore((state) => state.user);
+  const passwordRow = passwordRowCopy(authUser);
   const [biometricLoading, setBiometricLoading] = useState(false);
 
   // Permissions
@@ -358,6 +372,16 @@ export const SettingsScreen: React.FC = () => {
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notificationLoading, setNotificationLoading] = useState(false);
   const [paymentNotifActive, setPaymentNotifActive] = useState(false);
+  // Bank emails shows only for accounts the server has let in (gradual launch)
+  const [emailReadingOn, setEmailReadingOn] = useState(() => Platform.OS === 'android' && emailSyncService.isAvailable());
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const refresh = () => {
+      emailSyncService.refreshAvailability().then(setEmailReadingOn).catch(() => {});
+    };
+    refresh();
+    return navigation.addListener('focus', refresh);
+  }, [navigation]);
 
   // SMS sync
   const [selectedLookback, setSelectedLookback] = useState(24);
@@ -378,6 +402,13 @@ export const SettingsScreen: React.FC = () => {
   useEffect(() => {
     checkPermissions();
   }, []);
+
+  // Profiles cached before the Password row existed don't say whether there is a password yet
+  const passwordKnown = typeof authUser?.hasPassword === 'boolean';
+  useEffect(() => {
+    if (authUser && !passwordKnown) authService.fetchProfile().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [passwordKnown]);
 
   // Payment-app detection status changes on its own screen; refresh when we come back
   useEffect(() => {
@@ -589,8 +620,20 @@ export const SettingsScreen: React.FC = () => {
                 loading={biometricLoading}
               />
             }
-            isLast
+            isLast={!passwordKnown}
           />
+          {passwordKnown && (
+            <Row
+              icon="key"
+              tone="blue"
+              title={passwordRow.title}
+              subtitle={passwordRow.subtitle}
+              right={passwordRow.isNew ? <NewPill /> : undefined}
+              onPress={() => navigation.navigate('Password')}
+              showChevron
+              isLast
+            />
+          )}
         </Section>
 
         <Section title="Notifications">
@@ -633,7 +676,7 @@ export const SettingsScreen: React.FC = () => {
                   <PillButton label="Allow" variant="primary" onPress={handleRequestSms} busy={smsChecking} />
                 )
               }
-              isLast={!PAYMENT_NOTIF_FEATURE_VISIBLE}
+              isLast={!PAYMENT_NOTIF_FEATURE_VISIBLE && !emailReadingOn}
             />
           )}
           {isAndroid && PAYMENT_NOTIF_FEATURE_VISIBLE && (
@@ -643,6 +686,17 @@ export const SettingsScreen: React.FC = () => {
               title="Payment apps"
               subtitle={paymentNotifActive ? 'Detecting UPI payments' : 'Detect payments from GPay, PhonePe & more'}
               onPress={() => navigation.navigate('PaymentNotifications')}
+              showChevron
+              isLast={!emailReadingOn}
+            />
+          )}
+          {isAndroid && emailReadingOn && (
+            <Row
+              icon="mail"
+              tone="mint"
+              title="Bank emails"
+              subtitle={emailSyncService.hasMailbox() ? 'Reading bank alert emails' : 'Add payments from your email'}
+              onPress={() => navigation.navigate('EmailReading')}
               showChevron
               isLast
             />
@@ -776,6 +830,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerTitle: { fontSize: 28, letterSpacing: -0.5 },
+  newPill: { backgroundColor: LIME, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3, marginLeft: 8 },
+  newPillText: { color: FOREST, fontSize: 11, letterSpacing: 0.2 },
 
   scrollContent: { paddingHorizontal: 20, paddingTop: 4 },
 

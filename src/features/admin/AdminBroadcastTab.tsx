@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { RupeeRefreshScrollView } from '../../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -8,7 +9,6 @@ import {
   TouchableOpacity,
   Pressable,
   ActivityIndicator,
-  RefreshControl,
   Modal,
   Image,
 } from 'react-native';
@@ -523,11 +523,10 @@ export const AdminBroadcastTab: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      <ScrollView
+      <RupeeRefreshScrollView
         contentContainerStyle={[styles.scroll, { paddingBottom: tabBarSpace + 84 }]}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={p.text} colors={[FOREST]} />
-        }
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -1253,7 +1252,7 @@ export const AdminBroadcastTab: React.FC = () => {
             )}
           </>
         )}
-      </ScrollView>
+      </RupeeRefreshScrollView>
 
       {/* Docked Action Button */}
       <View pointerEvents="box-none" style={[styles.dock, { bottom: tabBarSpace + 10 }]}>

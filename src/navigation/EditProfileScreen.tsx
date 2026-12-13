@@ -6,7 +6,8 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { View, Text, TextInput, Pressable, ScrollView, ActivityIndicator, StyleSheet, Platform, Image, Switch } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import Animated, { FadeIn, FadeInDown, ZoomIn } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
+import { SuccessCheck } from '../components/SuccessCheck';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -557,9 +558,7 @@ export const EditProfileScreen: React.FC = () => {
 
       {saved && (
         <Animated.View entering={FadeIn.duration(150)} style={[StyleSheet.absoluteFill, s.savedWrap, { backgroundColor: pageBg }]}>
-          <Animated.View entering={ZoomIn.springify().damping(12)} style={[s.savedCircle, { backgroundColor: FOREST }]}>
-            <Feather name="check" size={40} color={LIME} />
-          </Animated.View>
+          <SuccessCheck />
           <Text style={[s.savedText, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}>Profile saved</Text>
         </Animated.View>
       )}
@@ -667,6 +666,5 @@ const s = StyleSheet.create({
   ctaText: { fontSize: 16, fontWeight: '700' },
 
   savedWrap: { alignItems: 'center', justifyContent: 'center' },
-  savedCircle: { width: 88, height: 88, borderRadius: 44, alignItems: 'center', justifyContent: 'center' },
   savedText: { fontSize: 24, marginTop: 18 },
 });

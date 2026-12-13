@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl, Image } from 'react-native';
+import { RupeeRefreshScrollView } from '../../components/RupeeRefreshScrollView';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
@@ -115,10 +116,11 @@ export const AdminDashboardTab: React.FC = () => {
         }
       />
 
-      <ScrollView
+      <RupeeRefreshScrollView
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 6, paddingBottom: insets.bottom + 110 }}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={p.segActive} />}
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
       >
         {/* Maintenance is on (M6): only admins can use the app */}
         {maintenanceOn ? (
@@ -303,7 +305,7 @@ export const AdminDashboardTab: React.FC = () => {
             })
           )}
         </View>
-      </ScrollView>
+      </RupeeRefreshScrollView>
     </View>
   );
 };

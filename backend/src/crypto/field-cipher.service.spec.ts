@@ -42,6 +42,15 @@ describe('FieldCipherService (Repository Level Integration)', () => {
         );
       }),
       create: jest.fn().mockImplementation((dto) => ({ ...dto, createdAt: new Date() })),
+      // Like Postgres: a second row with the same (user_id, key_version) is refused
+      insert: jest.fn().mockImplementation(async (key) => {
+        await Promise.resolve();
+        if (savedKeys.some((k) => k.userId === key.userId && k.keyVersion === key.keyVersion)) {
+          throw new Error('duplicate key value violates unique constraint "user_keys_pkey"');
+        }
+        savedKeys.push(key);
+        return { identifiers: [] };
+      }),
       save: jest.fn().mockImplementation((key) => {
         const existingIdx = savedKeys.findIndex(
           (k) => k.userId === key.userId && k.keyVersion === key.keyVersion,
@@ -107,9 +116,39 @@ describe('FieldCipherService (Repository Level Integration)', () => {
     expect(session.kEnc.length).toBe(32);
     expect(session.kIdx.length).toBe(32);
 
-    expect(mockUserKeyRepo.save).toHaveBeenCalledTimes(1);
+    expect(mockUserKeyRepo.insert).toHaveBeenCalledTimes(1);
+    expect(mockUserKeyRepo.save).not.toHaveBeenCalled();
     expect(savedKeys.length).toBe(1);
     expect(savedKeys[0].status).toBe('active');
+  });
+
+  it('first key: parallel requests in one server share a single key', async () => {
+    const sessions = await Promise.all([1, 2, 3, 4].map(() => service.getActiveKey(testUserId)));
+
+    expect(mockUserKeyRepo.insert).toHaveBeenCalledTimes(1);
+    expect(savedKeys.length).toBe(1);
+    for (const s of sessions) expect(s.dek.equals(sessions[0].dek)).toBe(true);
+  });
+
+  it('first key: when another server wins, its key is used and never overwritten', async () => {
+    const otherServer = new FieldCipherService(mockUserKeyRepo, kmsService, mockDataSource);
+    const [mine, theirs] = await Promise.all([
+      service.getActiveKey(testUserId),
+      otherServer.getActiveKey(testUserId),
+    ]);
+
+    expect(savedKeys.length).toBe(1);
+    expect(mine.dek.equals(theirs.dek)).toBe(true);
+
+    // A row written by one server reads on the other, and after both caches are dropped
+    const fields = await service.encryptTransactionFields(testUserId, 'tx_race_1', { amount: 120, merchant: 'Shop' });
+    const tx = Object.assign(new Transaction(), {
+      id: 'tx_race_1', userId: testUserId, encAmount: fields.encAmount, encMerchant: fields.encMerchant, rowVersion: fields.rowVersion,
+    });
+    expect((await otherServer.decryptTransactionFields(testUserId, tx)).amount).toBe(120);
+    service.zeroizeCache();
+    otherServer.zeroizeCache();
+    expect((await service.decryptTransactionFields(testUserId, tx)).amount).toBe(120);
   });
 
   it('caches the active session in memory and reuses it on subsequent calls', async () => {

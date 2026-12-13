@@ -15,6 +15,7 @@ import { SavingsGoal } from '../sync/entities/savings-goal.entity';
 import { BankProfile } from '../sync/entities/bank-profile.entity';
 import { IncomeRecord } from '../sync/entities/income-record.entity';
 import { AuthModule } from '../auth/auth.module';
+import { CryptoModule } from '../crypto/crypto.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { AuthModule } from '../auth/auth.module';
       IncomeRecord,
     ]),
     AuthModule,
+    CryptoModule,
   ],
   providers: [NotificationsService, KeepAliveService, SignalsService],
   controllers: [NotificationsController],

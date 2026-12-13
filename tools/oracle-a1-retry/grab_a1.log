@@ -1,0 +1,111 @@
+[2026-12-07 23:26:37] Using existing public subnet 'public subnet-regent-vcn' in VCN 'regent-vcn'
+[2026-12-07 23:26:38] Using image Canonical-Ubuntu-22.04-aarch64-2026.11.05-0
+[2026-12-07 23:26:38] Region ap-mumbai-1, ADs: HhoY:AP-MUMBAI-1-AD-1
+[2026-12-07 23:26:38] Trying VM.Standard.A1.Flex 4 OCPU / 24 GB every 60s. Ctrl+C to stop.
+[2026-12-07 23:26:40] #1 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:27:42] #2 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:28:28] Using existing public subnet 'public subnet-regent-vcn' in VCN 'regent-vcn'
+[2026-12-07 23:28:28] Using image Canonical-Ubuntu-22.04-aarch64-2026.11.05-0
+[2026-12-07 23:28:28] Region ap-mumbai-1, ADs: HhoY:AP-MUMBAI-1-AD-1
+[2026-12-07 23:28:28] Trying VM.Standard.A1.Flex 4 OCPU / 24 GB every 60s. Ctrl+C to stop.
+[2026-12-07 23:28:31] #1 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:28:44] #3 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:29:32] #2 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:29:45] #4 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:30:33] #3 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:30:47] #5 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:31:49] #6 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:32:35] #4 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:32:51] #7 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:33:37] #5 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:33:53] #8 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:34:38] #6 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:34:55] #9 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:35:40] #7 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:35:56] #10 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:36:42] #8 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:36:58] #11 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:37:42] #9 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:38:00] #12 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:39:02] #13 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:39:44] #10 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 240s
+[2026-12-07 23:40:03] #14 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:41:05] #15 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:42:07] #16 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:43:08] #17 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:43:45] #11 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:44:46] #12 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:45:10] #18 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:46:11] #19 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:46:48] #13 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:47:13] #20 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:47:49] #14 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:48:15] #21 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:49:17] #22 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:49:51] #15 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:50:19] #23 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:50:52] #16 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:51:20] #24 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:52:54] #17 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:53:21] #25 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 240s
+[2026-12-07 23:53:55] #18 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:55:56] #19 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:56:57] #20 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-07 23:57:21] #26 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 480s
+[2026-12-07 23:58:59] #21 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-07 23:59:59] #22 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:02:01] #23 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:03:02] #24 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:05:04] #25 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:05:22] #27 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 600s
+[2026-12-08 00:06:05] #26 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:08:07] #27 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:09:07] #28 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:11:09] #29 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:12:10] #30 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:14:11] #31 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:15:12] #32 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:15:23] #28 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 600s
+[2026-12-08 00:17:14] #33 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:18:14] #34 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:20:16] #35 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:21:14] Stopped by user.
+[2026-12-08 00:21:26] Using existing public subnet 'public subnet-regent-vcn' in VCN 'regent-vcn'
+[2026-12-08 00:21:26] Using image Canonical-Ubuntu-22.04-aarch64-2026.11.05-0
+[2026-12-08 00:21:26] Region ap-mumbai-1, ADs: HhoY:AP-MUMBAI-1-AD-1
+[2026-12-08 00:21:26] Trying VM.Standard.A1.Flex, taking turns: 4 OCPU / 24 GB then 2 OCPU / 12 GB, every 60s. Ctrl+C to stop.
+[2026-12-08 00:21:27] #1 HhoY:AP-MUMBAI-1-AD-1 4 OCPU / 24 GB: too many requests, slowing down to 120s
+[2026-12-08 00:23:29] #2 HhoY:AP-MUMBAI-1-AD-1 2 OCPU / 12 GB: out of capacity
+[2026-12-08 00:25:25] #29 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:25:30] #3 HhoY:AP-MUMBAI-1-AD-1 4 OCPU / 24 GB: too many requests, slowing down to 240s
+[2026-12-08 00:26:26] #30 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:27:28] #31 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:28:30] #32 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:29:30] #33 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:29:31] #4 HhoY:AP-MUMBAI-1-AD-1 2 OCPU / 12 GB: too many requests, slowing down to 480s
+[2026-12-08 00:31:32] #34 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:32:34] #35 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:33:35] #36 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:35:38] #37 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:36:38] #38 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:37:33] #5 HhoY:AP-MUMBAI-1-AD-1 4 OCPU / 24 GB: out of capacity
+[2026-12-08 00:38:41] #39 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:39:41] #40 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:41:43] #41 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:42:44] #42 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:44:45] #43 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:45:34] #6 HhoY:AP-MUMBAI-1-AD-1 2 OCPU / 12 GB: too many requests, slowing down to 600s
+[2026-12-08 00:45:47] #44 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:47:48] #45 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:48:50] #46 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:50:52] #47 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:51:53] #48 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:53:55] #49 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:54:56] #50 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 00:55:35] #7 HhoY:AP-MUMBAI-1-AD-1 4 OCPU / 24 GB: out of capacity
+[2026-12-08 00:56:58] #51 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 00:57:59] #52 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 01:00:00] #53 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 01:01:01] #54 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s
+[2026-12-08 01:03:04] #55 HhoY:AP-MUMBAI-1-AD-1: out of capacity
+[2026-12-08 01:04:05] #56 HhoY:AP-MUMBAI-1-AD-1: too many requests, slowing down to 120s

@@ -21,6 +21,16 @@ export class NotificationLog {
   @Column({ type: 'text' })
   body: string;
 
+  /** AES-256-GCM title, body and numbers (notification-cipher.ts); the plain ones are empty then. */
+  @Column({ name: 'enc_title', type: 'bytea', nullable: true })
+  encTitle?: Buffer | null;
+
+  @Column({ name: 'enc_body', type: 'bytea', nullable: true })
+  encBody?: Buffer | null;
+
+  @Column({ name: 'enc_numbers', type: 'bytea', nullable: true })
+  encNumbers?: Buffer | null;
+
   @Column({ type: 'text', default: 'straight' })
   tone: string; // 'playful' | 'nudging' | 'straight'
 

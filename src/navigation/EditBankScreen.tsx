@@ -3,7 +3,7 @@
 // Edit an account: a live brand-card preview on top, then the fields.
 
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TextInput, Pressable, ScrollView, ActivityIndicator, StyleSheet, Platform, BackHandler } from 'react-native';
+import { View, Text, TextInput, Pressable, ScrollView, ActivityIndicator, StyleSheet, Platform, BackHandler, Keyboard } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { SuccessCheck } from '../components/SuccessCheck';
@@ -119,6 +119,9 @@ export const EditBankScreen: React.FC<EditBankScreenProps> = (props) => {
     if (!/^\d{4}$/.test(suffix)) return setErrorText('Enter the last 4 digits of the account number.');
     if (!balance.trim() || isNaN(Number(balance))) return setErrorText('Enter the current balance.');
 
+    // Close the keyboard now: Save sits outside the form, so tapping it leaves the field
+    // focused, and the keyboard would cover the "Saved" tick until the screen closes
+    Keyboard.dismiss();
     setErrorText('');
     setSaving(true);
     try {

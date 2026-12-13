@@ -1,5 +1,5 @@
 import type { Goal } from './goalPacingService';
-import { getSaved } from './goalPacingService';
+import { freeInAccount, goalsInAccount, heldByPlace, heldInAccount, placesOf } from '../goalAccounts';
 import type { BankProfileType } from '../../../store';
 import { formatIndianFullRupees, formatIndianCompactRupees } from './goalNudgeTemplates';
 
@@ -22,8 +22,8 @@ export function getBankAllocationSummary(
   bank: BankProfileType,
   allGoals: Goal[]
 ): BankAllocationSummary {
-  const linkedGoals = allGoals.filter((g) => g.linkedBankId === bank.id);
-  const totalAllocated = linkedGoals.reduce((sum, g) => sum + getSaved(g), 0);
+  const linkedGoals = goalsInAccount(allGoals, bank.id);
+  const totalAllocated = heldInAccount(allGoals, bank.id);
   const balance = Number(bank.currentBalance) || 0;
   const diff = balance - totalAllocated;
 
@@ -41,33 +41,26 @@ export function getBankAllocationSummary(
 }
 
 /**
- * Validates whether a proposed deposit or initial amount can be funded from the bank.
+ * Can `amount` more go into this account for a goal? Goals never hold more in an account than its
+ * balance, so it must fit in what's free (balance minus what every goal keeps there).
  */
 export function validateBankDeposit(
   bank: BankProfileType,
   allGoals: Goal[],
-  proposedAmount: number,
-  targetGoalId?: string
+  amount: number,
 ): { valid: boolean; maxAllowed: number; errorMessage?: string } {
-  // If targetGoalId is provided, we compute total allocated excluding this goal's current saved amount
-  const otherGoals = allGoals.filter(
-    (g) => g.linkedBankId === bank.id && g.id !== targetGoalId
-  );
-  const otherAllocated = otherGoals.reduce((sum, g) => sum + getSaved(g), 0);
-  const balance = Number(bank.currentBalance) || 0;
-  const maxAllowed = Math.max(0, balance - otherAllocated);
-
-  if (proposedAmount <= maxAllowed) {
-    return { valid: true, maxAllowed };
-  }
-
-  const bankTitle = `${bank.bankName || 'Bank'}${bank.accountNumberSuffix ? ` (••${bank.accountNumberSuffix})` : ''}`;
+  const maxAllowed = freeInAccount(Number(bank.currentBalance) || 0, allGoals, bank.id);
+  if (amount <= maxAllowed) return { valid: true, maxAllowed };
+  const bankTitle = `${bank.bankName || 'Bank'}${bank.accountNumberSuffix ? ` ••${bank.accountNumberSuffix}` : ''}`;
   return {
     valid: false,
     maxAllowed,
-    errorMessage: `Exceeds unallocated balance of ${formatIndianFullRupees(maxAllowed)} in ${bankTitle}. Total balance is ${formatIndianFullRupees(balance)}.`,
+    errorMessage: `Only ${formatIndianFullRupees(maxAllowed)} is free in ${bankTitle}.`,
   };
 }
+
+/** What this goal keeps in this account. */
+export const goalHeldInBank = (goal: Goal, bankId: string): number => heldByPlace(goal, placesOf(goal))[bankId] || 0;
 
 /**
  * Human-friendly subtitle for a bank option in selector

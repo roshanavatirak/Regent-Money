@@ -10,6 +10,7 @@ import {
   StyleSheet,
   Platform,
   BackHandler,
+  Keyboard,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, {
@@ -21,13 +22,15 @@ import Animated, {
   withRepeat,
   interpolateColor,
   FadeIn,
-  ZoomIn,
 } from 'react-native-reanimated';
+import { SuccessCheck } from '../components/SuccessCheck';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import * as Font from 'expo-font';
-import { useTheme, useBankStore, useTransactionStore, useIncomeStore, usePeerStore, useAuthStore } from '../store';
+import { useTheme, useBankStore, useTransactionStore, useIncomeStore, usePeerStore, useAuthStore, useGoalsStore } from '../store';
+import { goalService } from '../services/goalService';
+import { newGoalEntryId, validGoalLink, type PaymentGoalLink } from '../features/goals/goalLink';
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { outbox, isOutboxEnabled } from '../db/outbox';
@@ -43,10 +46,9 @@ import { openVoiceEntry } from '../features/voice/openVoiceEntry';
 import { useVoiceDiscovery } from '../features/voice/voiceDiscovery';
 import { tagLearningService } from '../services/tagLearningService';
 import { format, isSameDay } from 'date-fns';
-import { newTransferGroupId } from '../features/transfers/selfTransfer';
 import { SplitBillSheet, type SplitShare } from '../features/split/SplitBillSheet';
 import { myShareRupees } from '../features/split/splitModel';
-import { connectOtherSide, previewOtherSide } from '../features/transfers/linkSelfTransfer';
+import { pairWithCash, previewOtherSide, transferChoice } from '../features/transfers/linkSelfTransfer';
 
 const BACKEND_URL = getBackendUrl();
 
@@ -117,6 +119,9 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   const [loanDue, setLoanDue] = useState<string | null | undefined>(undefined);
   // Self transfer: the other account, so both sides get connected
   const [transferTo, setTransferTo] = useState<string | null>(null);
+  // Tagged into a goal kept in this account (docs/plans/payment-to-goal.md)
+  const goals = useGoalsStore((s) => s.goals);
+  const [goalLink, setGoalLink] = useState<PaymentGoalLink | null>(null);
   // Split bill: friends' shares, saved to Borrow & Lend once the payment is added
   const [splitShares, setSplitShares] = useState<SplitShare[]>([]);
   const [splitOpen, setSplitOpen] = useState(false);
@@ -221,6 +226,15 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   /* ---------------- Derived values ---------------- */
 
   const parsedAmount = parseFloat(amountStr) || 0;
+  // The goal picked on the tag sheet, if it still fits (account, tag or amount may have changed since)
+  // The goal picked on the tag sheet, if it still fits (account, tag or amount may have changed
+  // since) and the account has room for it once this new payment is in
+  const goalToSave: PaymentGoalLink | null = validGoalLink(
+    goals,
+    { type, accountId: bank?.id, tag: getCategory(category).id, transferTo, amount: parsedAmount },
+    goalLink,
+    { balanceOf: (id) => (Number(bankProfiles.find((b) => b.id === id)?.currentBalance) || 0) + parsedAmount },
+  );
   // Use the latest balance from the store; the `bank` passed in route params can be a stale copy.
   const liveBank = bankProfiles.find((b) => b.id === bank?.id) ?? bank;
   const currentBal = Number(liveBank?.currentBalance) || 0;
@@ -264,6 +278,8 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
       inputRef.current?.focus();
       return;
     }
+    // Close the keyboard now, so it doesn't sit over the success tick
+    Keyboard.dismiss();
     setLoading(true);
     setErrorText('');
     try {
@@ -286,9 +302,13 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
         const isPeer = category.startsWith('peer_');
         const defaultLabel = isPeer ? 'Friend' : getCategory(category).label;
         const label = note.trim() || defaultLabel;
-        const transferOther =
-          category === 'self_transfer' && transferTo ? bankProfiles.find((b) => b.id === transferTo && b.id !== bank.id) : undefined;
-        const transferGroupId = transferOther ? newTransferGroupId() : undefined;
+        // Self transfer: the server links or adds the other side; the cash wallet is paired here
+        const goalEntryId = newGoalEntryId();
+        const choice =
+          category === 'self_transfer'
+            ? transferChoice({ pickedAccountId: transferTo, ownAccountId: bank.id, currentOtherId: null })
+            : ({ kind: 'none' } as const);
+        const transferGroupId = choice.kind === 'cash' ? choice.groupId : undefined;
 
         // 1. Enqueue to persistent outbox first (guarantees offline survival)
         outbox.enqueue({
@@ -305,9 +325,31 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
             bankProfileId: bank.id,
             status: 'cleared',
             ...(transferGroupId ? { transferGroupId } : {}),
+            ...(choice.kind === 'server' ? choice.payload : {}),
+            ...(goalToSave
+              ? {
+                  goalLink: {
+                    goalId: goalToSave.goalId,
+                    amount: goalToSave.amount,
+                    type: goalToSave.direction === 'take' ? 'withdraw' : 'save',
+                    entryId: goalEntryId,
+                    at: format(new Date(timestamp), 'yyyy-MM-dd'),
+                    note: label,
+                  },
+                }
+              : {}),
             updatedAt: Date.now(),
           },
         });
+        if (goalToSave) {
+          useGoalsStore.getState().linkPayment(entityId, {
+            ...goalToSave,
+            entryId: goalEntryId,
+            kind: type === 'credit' ? 'income' : 'transaction',
+            at: format(new Date(timestamp), 'yyyy-MM-dd'),
+            note: label,
+          });
+        }
 
         // 2. Immediately update local state optimistically
         // (The server applies the same change when it receives the outbox entry.)
@@ -324,6 +366,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
           type,
           status: 'cleared',
           ...(transferGroupId ? { transferGroupId } : {}),
+          ...(choice.kind === 'server' ? { counterAccountId: choice.payload.transferAccountId } : {}),
           updatedAt: Date.now(),
         };
 
@@ -349,16 +392,16 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
         }
 
         // Self transfer: link or add the other side in the account picked on the tag sheet
-        if (transferOther && transferGroupId) {
-          connectOtherSide({
+        if (choice.kind === 'cash') {
+          pairWithCash({
             userId: user.id,
-            groupId: transferGroupId,
+            groupId: choice.groupId,
             direction: type === 'debit' ? 'out' : 'in',
             sourceId: entityId,
             amount: parsedAmount,
             timestamp,
             own: bank,
-            other: transferOther,
+            other: choice.other,
           });
         }
 
@@ -438,6 +481,11 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
           note.trim() || defaultLabel,
           loanDue !== undefined ? { dueDate: loanDue } : undefined
         );
+        if (goalToSave) {
+          goalService
+            .linkPayment(result.record.id, type === 'credit' ? 'income' : 'transaction', { ...goalToSave, at: dateStr, note: note.trim() || getCategory(category).label })
+            .catch(() => {});
+        }
         if (canSplit && splitShares.length) {
           usePeerStore.getState().splitBill(result.record.id, dateStr, `Split · ${note.trim() || getCategory(category).label}`, splitShares);
         }
@@ -739,12 +787,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
       {/* Success */}
       {success && (
         <Animated.View entering={FadeIn.duration(200)} style={[StyleSheet.absoluteFill, styles.successWrap, { backgroundColor: pageBg }]}>
-          <Animated.View
-            entering={ZoomIn.springify().damping(12)}
-            style={[styles.successCircle, { backgroundColor: success.type === 'debit' ? RED : FOREST }]}
-          >
-            <Feather name="check" size={44} color={success.type === 'debit' ? '#FFFFFF' : LIME} />
-          </Animated.View>
+          <SuccessCheck circleColor={success.type === 'debit' ? RED : FOREST} checkColor={success.type === 'debit' ? '#FFFFFF' : LIME} />
           <Animated.Text
             entering={FadeIn.delay(180).duration(300)}
             style={[styles.successTitle, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}
@@ -799,7 +842,7 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
             <Pressable
               onPress={() => {
                 setBankSheet(false);
-                navigation?.navigate?.('Main', { screen: 'Banks' });
+                navigation?.navigate?.('Banks');
               }}
               style={[styles.linkBank, { borderColor: isDark ? 'rgba(255,255,255,0.3)' : '#9DB2A7' }]}
             >
@@ -858,11 +901,13 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
           pickCategory(tag);
           setLoanDue(extra ? extra.dueDate : undefined);
           setTransferTo(tag === 'self_transfer' ? extra?.transferAccountId ?? null : null);
+          if (extra && 'goal' in extra) setGoalLink(extra.goal ?? null);
         }}
         transactionType={type}
         merchantName={note.trim() || undefined}
         isDark={isDark}
         colors={colors}
+        goal={{ goals, ownAccountId: bank.id, amount: parsedAmount, initial: goalLink, counted: false }}
         transfer={{
           accounts: bankProfiles,
           ownAccountId: bank.id,
@@ -939,7 +984,6 @@ const styles = StyleSheet.create({
   ctaText: { fontSize: 16, fontWeight: '700' },
 
   successWrap: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },
-  successCircle: { width: 96, height: 96, borderRadius: 48, alignItems: 'center', justifyContent: 'center' },
   successTitle: { fontSize: 24, letterSpacing: -0.5, marginTop: 22, textAlign: 'center' },
   successSub: { fontSize: 14, marginTop: 6, textAlign: 'center' },
 

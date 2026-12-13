@@ -4,6 +4,26 @@ import { DataHealthService } from '../health/data-health.service';
 import { Cron } from '@nestjs/schedule';
 import { createHash } from 'node:crypto';
 import { istDay } from '../ai/ai.service';
+
+/**
+ * A goal's target date as epoch ms. The app sends ms, or a "YYYY-MM" / "YYYY-MM-DD"
+ * date (read as noon in India, so the day doesn't shift).
+ */
+export function goalDateToMs(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return Math.round(value);
+  } else if (typeof value === 'string') {
+    const raw = value.trim();
+    if (/^\d+$/.test(raw)) return Number(raw);
+    const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(raw);
+    if (m) {
+      const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, m[3] ? Number(m[3]) : 1, 6, 30);
+      if (Number.isFinite(ms)) return ms;
+    }
+  }
+  throw new BadRequestException('Enter a valid target date for this goal.');
+}
 import { isErasedRow } from './erased-rows.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In, EntityManager, Brackets } from 'typeorm';
@@ -13,6 +33,8 @@ import {
   isSmsIdentity,
   LedgerRow,
   NOTIF_SMS_WINDOW_MS,
+  EMAIL_WINDOW_MS,
+  classifyEmail,
   classifyNotification,
   SAME_SMS_WINDOW_MS,
   SmsCandidate,
@@ -32,6 +54,8 @@ interface SmsLedgerItem extends SmsCandidate {
   counterpartyKey?: string;
   /** Set when the item comes from a payment-app notification instead of an SMS. */
   notifId?: string;
+  /** Set when the item comes from a bank alert email (`mail_<hash>`). */
+  emailId?: string;
   /** What the SMS is about (SmsKind), decided by the parser; picks the tag when no text is sent. */
   kind?: string;
   /** 0–1 from the parser; a low score holds a credit for review. */
@@ -74,9 +98,20 @@ import { parseSMS, detectBankFromSender, isBankSmsSender, ParsedTransaction, Sms
 import { DirectSmsDto } from './dto/direct-sms.dto';
 import { DirectNotificationDto } from './dto/direct-notification.dto';
 import { resolveNotificationSource } from './notification-sources';
+import { EMAIL_READING_SCHEMA } from './email/email-schema';
+import { PF_SCHEMA } from './pf/pf-schema';
+import { resolveEmailSender } from './email/email-senders';
+import { isSameBank, routeEmail } from './email/email-routing';
+import { canRead, providersFromEnv } from './email/email-rollout';
+import { cleanEmailMerchant } from './email/email-privacy.util';
+import { EmailIngestDto } from './dto/email-ingest.dto';
 import { RedisService } from '../redis/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { FieldCipherService } from '../crypto/field-cipher.service';
+import { TransferLinker, transferLinkerEnabled } from './transfers/transfer-linker';
+import { adjustBankBalanceIn, LedgerRowChanges, Queryable, updateLedgerRowIn } from './ledger-row';
+import { parseGoalLink, savedFromEntries, statusFor, withoutPayment, type GoalLinkInput } from './goal-link';
+import { NOT_LINKED, freeInAccount, heldByPlace, parsePlaces, placeIncreases, placeOfEntry, placesOf, primaryAccount } from './goal-places';
 
 // Enable BigInt serialization to JSON (prevents TypeError: Do not know how to serialize a BigInt on row_version)
 if (typeof BigInt !== 'undefined' && !(BigInt.prototype as any).toJSON) {
@@ -246,8 +281,26 @@ export function findDuplicateTransactionIds(
   return dupes;
 }
 
+export type { LedgerRowChanges } from './ledger-row';
+
 /** Links the two sides of a self transfer (HDFC → SBI); made by the app or the global scan. */
 export const TRANSFER_GROUP_ID_PATTERN = /^xfer_[A-Za-z0-9_]{6,60}$/;
+
+/** Most rows one "Which account?" prompt lists. */
+const EMAIL_PROMPT_MAX_ROWS = 50;
+
+/** One row in a "Which account?" prompt (notification payload `rows`). */
+export interface EmailAccountAsk {
+  ledger: 'transactions' | 'income';
+  id: string;
+  type: 'debit' | 'credit';
+  amount: number;
+  merchant: string;
+  timestamp: number;
+  bankName: string;
+  /** The accounts to choose from: the mailbox's accounts at that bank. */
+  bankProfileIds: string[];
+}
 
 @Injectable()
 export class SyncService implements OnModuleInit {
@@ -306,6 +359,50 @@ export class SyncService implements OnModuleInit {
 
   /** True once the database stamps every changed row (see installChangeTracking). */
   private deltaSyncReady = false;
+  private linker?: TransferLinker;
+
+  /** Links both sides of self transfers after rows are saved (off unless TRANSFER_LINKER=on). */
+  private get transferLinker(): TransferLinker {
+    if (!this.linker) {
+      this.linker = new TransferLinker({
+        dataSource: this.dataSource,
+        fieldCipher: this.fieldCipherService,
+        updateLedgerRowWith: (m, userId, ledger, id, changes) => this.updateLedgerRowWith(m, userId, ledger, id, changes),
+        adjustBankBalance: (m, userId, bankProfileId, delta) => this.adjustBankBalance(m, userId, bankProfileId, delta),
+        logger: this.logger,
+        onEvent: (event) => this.dataHealth?.countTransfer(event),
+      });
+    }
+    return this.linker;
+  }
+
+  /** After ledger ops were applied: link the rows that are one side of a self transfer. */
+  private async linkAppliedOps(userId: string, ops: any[], results: OpResult[]) {
+    const ids = { transactions: [] as string[], income: [] as string[] };
+    const chosen: Array<{ ledger: 'transactions' | 'income'; id: string; accountId: string }> = [];
+    ops.forEach((op, i) => {
+      if (results[i]?.status !== 'applied' || op?.op !== 'upsert' || typeof op?.entityId !== 'string') return;
+      const ledger = op.entity === 'transaction' ? 'transactions' : op.entity === 'income' ? 'income' : null;
+      if (!ledger) return;
+      // Self transfer with the other account picked on the phone ("Link account", the tag
+      // sheet): linked or given its other side there, whatever the switch
+      const accountId = op.payload?.transferAccountId;
+      if (typeof accountId === 'string' && accountId.length > 0 && accountId.length <= 80) {
+        chosen.push({ ledger, id: op.entityId, accountId });
+        return;
+      }
+      ids[ledger].push(op.entityId);
+    });
+    for (const c of chosen) {
+      try {
+        await this.transferLinker.moveOtherSide(userId, c.ledger, c.id, c.accountId);
+      } catch (e: any) {
+        this.logger.warn(`Transfer linker: ${c.ledger} ${c.id} not linked to the chosen account: ${e?.message || e}`);
+      }
+    }
+    await this.transferLinker.linkRows(userId, 'transactions', ids.transactions);
+    await this.transferLinker.linkRows(userId, 'income', ids.income);
+  }
 
   /**
    * Makes the database itself record when a transaction or income row last changed
@@ -351,6 +448,18 @@ export class SyncService implements OnModuleInit {
 
   async onModuleInit() {
     this.installDbTimeouts();
+    // Data Health: self transfers tagged in the last 30 days that still have no other side
+    this.dataHealth?.setUnlinkedTransferProbe(async () => {
+      const since = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      const [r] = await this.dataSource.query(
+        `SELECT
+           (SELECT COUNT(*) FROM finance.transactions WHERE is_deleted = false AND category = 'self_transfer' AND transfer_group_id IS NULL AND timestamp >= $1)
+         + (SELECT COUNT(*) FROM finance.income_records WHERE is_deleted = false AND category = 'self_transfer' AND transfer_group_id IS NULL AND timestamp >= $1)
+           AS n`,
+        [since],
+      );
+      return Number(r?.n) || 0;
+    });
     await this.installChangeTracking();
     this.logger.log('Initializing BankProfile schema checks...');
     try {
@@ -701,6 +810,36 @@ export class SyncService implements OnModuleInit {
         CREATE INDEX IF NOT EXISTS idx_income_records_user_notif_id
         ON finance.income_records (user_id, notif_id) WHERE notif_id IS NOT NULL;
       `);
+
+      // Email identity and connected mailboxes (see migration AddEmailReading1730000023000)
+      for (const sql of EMAIL_READING_SCHEMA) await this.dataSource.query(sql);
+
+      // PF account (see migration AddPfAccount1730000025000)
+      for (const sql of PF_SCHEMA) await this.dataSource.query(sql);
+
+      // Self transfer sides (see migration AddTransferLegs1730000020000)
+      for (const table of ['finance.transactions', 'finance.income_records']) {
+        await this.dataSource.query(`
+          ALTER TABLE ${table}
+            ADD COLUMN IF NOT EXISTS counter_account_id TEXT,
+            ADD COLUMN IF NOT EXISTS transfer_origin VARCHAR(16);
+        `);
+      }
+
+      // Goal entries that came from a payment (see migration AddGoalPaymentLinks1730000021000)
+      await this.dataSource.query(`
+        ALTER TABLE wealth.goal_history
+          ADD COLUMN IF NOT EXISTS source_txn_id TEXT,
+          ADD COLUMN IF NOT EXISTS source_kind TEXT;
+      `);
+      await this.dataSource.query(`
+        CREATE INDEX IF NOT EXISTS idx_goal_history_user_source
+        ON wealth.goal_history (user_id, source_txn_id) WHERE source_txn_id IS NOT NULL;
+      `);
+
+      // A goal kept in several accounts (see migration AddGoalAccounts1730000022000)
+      await this.dataSource.query(`ALTER TABLE wealth.savings_goals ADD COLUMN IF NOT EXISTS kept_in JSONB;`);
+      await this.dataSource.query(`ALTER TABLE wealth.goal_history ADD COLUMN IF NOT EXISTS bank_id TEXT;`);
 
       this.logger.log('BankProfile, SavingsGoal, Budget, Exclusion, AppliedOps & EncryptionAtRest schema checks completed successfully.');
     } catch (e: any) {
@@ -1294,8 +1433,22 @@ export class SyncService implements OnModuleInit {
     if (!tx) {
       throw new BadRequestException('Transaction not found or deleted.');
     }
-    // Through updateLedgerRow: a plain save would not raise row_version (the database refuses that)
-    await this.updateLedgerRow(userId, 'transactions', id, { category });
+    // Through updateLedgerRowWith: a plain save would not raise row_version (the database refuses that)
+    await this.dataSource.transaction(async (m) => {
+      await this.updateLedgerRowWith(m, userId, 'transactions', id, { category });
+      // Tagged away from Self transfer: the other side leaves the transfer (or goes, if the app added it)
+      if (tx.transferGroupId && transferLinkerEnabled()) {
+        const leg = { amount: 0, timestamp: Number(tx.timestamp), bankProfileId: tx.bankProfileId ?? null, isDeleted: false };
+        await this.transferLinker.keepOtherSideTrue(
+          m,
+          userId,
+          'transactions',
+          id,
+          { ...leg, category: tx.category ?? null, transferGroupId: tx.transferGroupId, transferOrigin: tx.transferOrigin ?? null },
+          { ...leg, category },
+        );
+      }
+    });
     tx.category = category;
     await this.invalidateUserSyncCache(userId);
 
@@ -1931,6 +2084,7 @@ export class SyncService implements OnModuleInit {
         (tx as any).merchant = null;
       }
       await this.transactionRepository.save(newTransactions);
+      await this.transferLinker.linkRows(userId, 'transactions', newTransactions.map((t) => t.id));
     }
     if (newIncomeRecords.length > 0) {
       for (const inc of newIncomeRecords) {
@@ -1949,6 +2103,7 @@ export class SyncService implements OnModuleInit {
         (inc as any).source = null;
       }
       await this.incomeRecordRepository.save(newIncomeRecords);
+      await this.transferLinker.linkRows(userId, 'income', newIncomeRecords.map((i) => i.id));
     }
 
     await this.invalidateUserSyncCache(userId);
@@ -2188,7 +2343,9 @@ export class SyncService implements OnModuleInit {
    */
   private async applyLegacyOp(userId: string, op: any): Promise<OpResult> {
     try {
-      return await this.dataSource.transaction((m) => this.applyOne(m, userId, op));
+      const result = await this.dataSource.transaction((m) => this.applyOne(m, userId, op));
+      await this.linkAppliedOps(userId, [op], [result]);
+      return result;
     } catch (e: any) {
       if (e instanceof RejectOp) {
         throw new BadRequestException(LEGACY_REJECT_MESSAGES[e.message] || 'This entry could not be saved.');
@@ -2402,6 +2559,64 @@ export class SyncService implements OnModuleInit {
   }
 
   /**
+   * A self transfer, changed from one of its sides (PATCH /sync/transfer):
+   * - delete, scope "both" or "this": the entry goes; the other side goes too, or leaves the
+   *   transfer ("this"). A side the app added always goes. Offline, the same is an outbox delete
+   *   with payload.transferScope.
+   * - set_account: "Link account" / change the other account. The entry is linked to a saved
+   *   entry in that account, or that side is added.
+   */
+  async changeTransfer(
+    userId: string,
+    body: { id?: unknown; type?: unknown; action?: unknown; scope?: unknown; accountId?: unknown },
+  ) {
+    const id = typeof body?.id === 'string' ? body.id : '';
+    const type = body?.type === 'credit' || body?.type === 'debit' ? body.type : null;
+    if (!id || id.length > 80 || !type) throw new BadRequestException('Send the entry id and type.');
+    const ledger = type === 'debit' ? 'transactions' : 'income';
+
+    if (body.action === 'delete') {
+      const scope = body.scope === 'both' || body.scope === 'this' ? body.scope : null;
+      if (!scope) throw new BadRequestException('Choose "both" or "this".');
+      return this.withUserLock(userId, async () => {
+        const repo: Repository<any> = type === 'debit' ? this.transactionRepository : this.incomeRecordRepository;
+        const existing = await repo.findOne({ where: { id, userId, isDeleted: false } });
+        if (!existing) throw new BadRequestException('Entry not found.');
+        await this.applyLegacyOp(userId, {
+          idemKey: `op_xdel_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+          entity: type === 'debit' ? 'transaction' : 'income',
+          op: 'delete',
+          entityId: id,
+          payload: { updatedAt: Math.max(Date.now(), Number(existing.updatedAt || 0) + 1), transferScope: scope },
+        });
+        await this.invalidateUserSyncCache(userId);
+        return { success: true, deletedId: id };
+      });
+    }
+
+    if (body.action === 'set_account') {
+      const accountId = typeof body.accountId === 'string' ? body.accountId : '';
+      if (!accountId) throw new BadRequestException('Choose an account.');
+      return this.withUserLock(userId, async () => {
+        let outcome: string;
+        try {
+          outcome = await this.transferLinker.moveOtherSide(userId, ledger, id, accountId);
+        } catch (e: any) {
+          const msg = String(e?.message || '');
+          if (msg === 'not_found') throw new BadRequestException('Entry not found.');
+          if (msg === 'unknown_account') throw new BadRequestException('Account not found.');
+          if (msg === 'same_account') throw new BadRequestException('Choose a different account from this one.');
+          throw e;
+        }
+        await this.invalidateUserSyncCache(userId);
+        return { success: true, outcome };
+      });
+    }
+
+    throw new BadRequestException('Unknown action.');
+  }
+
+  /**
    * Create a new wealth goal
    */
   async createGoal(
@@ -2414,18 +2629,22 @@ export class SyncService implements OnModuleInit {
       currentAmount?: number;
       monthlyContribution?: number;
       expectedReturnRate?: number;
-      targetDate?: number;
+      targetDate?: number | string;
       priority?: string;
       color?: string;
       icon?: string;
       strategy?: string;
       linkedBankId?: string;
+      keptIn?: string[];
       entries?: any[];
     },
   ) {
     await this.rejectIfErased('wealth.savings_goals', dto.id);
     await this.assertIdNotOwnedByAnother(this.savingsGoalRepository, dto.id, userId);
     const goalId = dto.id || 'goal_' + Math.random().toString(36).substr(2, 9);
+    const placesIn = dto.keptIn !== undefined ? parsePlaces(dto.keptIn) : dto.linkedBankId ? [dto.linkedBankId] : [];
+    if (typeof placesIn === 'string') throw new BadRequestException(placesIn);
+    const keptIn = placesIn;
     const initialAmount = parseFloat(String(dto.currentAmount || 0));
     const goalTarget = parseFloat(String(dto.targetAmount || 0));
     if (!Number.isFinite(initialAmount) || initialAmount < 0 || !Number.isFinite(goalTarget) || goalTarget < 0) {
@@ -2451,12 +2670,13 @@ export class SyncService implements OnModuleInit {
       currentAmount: initialAmount,
       monthlyContribution: parseFloat(String(dto.monthlyContribution || 0)),
       expectedReturnRate: parseFloat(String(dto.expectedReturnRate || 10)),
-      targetDate: dto.targetDate || Date.now() + 365 * 24 * 60 * 60 * 1000,
+      targetDate: goalDateToMs(dto.targetDate) ?? Date.now() + 365 * 24 * 60 * 60 * 1000,
       priority: dto.priority || 'medium',
       color: dto.color || '#2dba4e',
       icon: dto.icon || 'trophy',
       strategy: dto.strategy || 'equity_sip',
-      linkedBankId: dto.linkedBankId || null,
+      linkedBankId: primaryAccount(keptIn),
+      keptIn: keptIn.length ? keptIn : null,
       entries: initialEntries,
       streakMonths: 0,
       status: 'active',
@@ -2503,7 +2723,7 @@ export class SyncService implements OnModuleInit {
       currentAmount: number;
       monthlyContribution: number;
       expectedReturnRate: number;
-      targetDate: number;
+      targetDate: number | string | null;
       priority: string;
       color: string;
       icon: string;
@@ -2512,6 +2732,7 @@ export class SyncService implements OnModuleInit {
       coverPresetKey: string;
       coverImageUri: string;
       linkedBankId: string | null;
+      keptIn: string[];
       entries: any[];
     }>,
   ) {
@@ -2528,7 +2749,7 @@ export class SyncService implements OnModuleInit {
     if (dto.currentAmount !== undefined) goal.currentAmount = parseFloat(String(dto.currentAmount));
     if (dto.monthlyContribution !== undefined) goal.monthlyContribution = parseFloat(String(dto.monthlyContribution));
     if (dto.expectedReturnRate !== undefined) goal.expectedReturnRate = parseFloat(String(dto.expectedReturnRate));
-    if (dto.targetDate !== undefined) goal.targetDate = dto.targetDate;
+    if (dto.targetDate !== undefined) goal.targetDate = goalDateToMs(dto.targetDate);
     if (dto.priority !== undefined) goal.priority = dto.priority;
     if (dto.color !== undefined) goal.color = dto.color;
     if (dto.icon !== undefined) goal.icon = dto.icon;
@@ -2536,7 +2757,17 @@ export class SyncService implements OnModuleInit {
     if (dto.status !== undefined) goal.status = dto.status;
     if (dto.coverPresetKey !== undefined) goal.coverPresetKey = dto.coverPresetKey;
     if (dto.coverImageUri !== undefined) goal.coverImageUri = dto.coverImageUri;
-    if (dto.linkedBankId !== undefined) goal.linkedBankId = dto.linkedBankId || null;
+    // Where the money is kept. Older app versions send one linkedBankId.
+    if (dto.keptIn !== undefined || dto.linkedBankId !== undefined) {
+      const next = dto.keptIn !== undefined ? parsePlaces(dto.keptIn) : dto.linkedBankId ? [dto.linkedBankId] : [];
+      if (typeof next === 'string') throw new BadRequestException(next);
+      // Moving money into an account needs that much free there
+      for (const [accountId, more] of Object.entries(placeIncreases(goal, next))) {
+        await this.assertFreeInAccount(this.dataSource, userId, accountId, more);
+      }
+      goal.keptIn = next.length ? next : null;
+      goal.linkedBankId = primaryAccount(next);
+    }
     if (dto.entries !== undefined) {
       goal.entries = dto.entries;
       goal.currentAmount = Math.max(0, goal.entries.reduce((acc: number, e: any) => {
@@ -2554,11 +2785,41 @@ export class SyncService implements OnModuleInit {
    * Add contribution / funds to a goal
    */
   /** One at a time per user, so two savings logged at the same moment are both kept. */
-  async contributeToGoal(userId: string, id: string, amount: number, note?: string) {
-    return this.withUserLock(userId, () => this.contributeToGoalLocked(userId, id, amount, note));
+  /**
+   * Goals never hold more in an account than its balance: putting `amount` more there needs that
+   * much free (balance minus what all goals already keep there). Unknown accounts aren't checked.
+   */
+  private async assertFreeInAccount(m: Queryable, userId: string, accountId: string, amount: number) {
+    if (!accountId || accountId === NOT_LINKED || !(amount > 0)) return;
+    const [bank] = await m.query(
+      `SELECT current_balance, bank_name FROM core.bank_profiles WHERE id=$1 AND user_id=$2 AND is_deleted=false`,
+      [accountId, userId],
+    );
+    if (!bank) return;
+    const goals = await m.query(
+      `SELECT id, entries, kept_in, linked_bank_id FROM wealth.savings_goals WHERE user_id=$1 AND is_deleted=false`,
+      [userId],
+    );
+    const free = freeInAccount(parseFloat(String(bank.current_balance ?? 0)), goals || [], accountId);
+    if (amount > free) {
+      throw new BadRequestException(`Only ₹${free.toLocaleString('en-IN')} is free for goals in ${bank.bank_name || 'this account'}.`);
+    }
   }
 
-  private async contributeToGoalLocked(userId: string, id: string, amount: number, note?: string) {
+  /** Which of the goal's places a saving or withdrawal is in (the first place if none is chosen). */
+  private placeFor(goal: SavingsGoal, bankId: unknown): string {
+    const places = placesOf(goal);
+    if (bankId !== undefined && bankId !== null && bankId !== '' && places.length > 1 && !places.includes(String(bankId))) {
+      throw new BadRequestException('This goal isn’t kept in that account.');
+    }
+    return placeOfEntry(places, { bankId: bankId === undefined || bankId === '' ? undefined : (bankId as string | null) });
+  }
+
+  async contributeToGoal(userId: string, id: string, amount: number, note?: string, bankId?: string | null) {
+    return this.withUserLock(userId, () => this.contributeToGoalLocked(userId, id, amount, note, bankId));
+  }
+
+  private async contributeToGoalLocked(userId: string, id: string, amount: number, note?: string, bankId?: string | null) {
     const goal = await this.savingsGoalRepository.findOne({
       where: { id, userId, isDeleted: false },
     });
@@ -2571,6 +2832,9 @@ export class SyncService implements OnModuleInit {
       throw new BadRequestException('Contribution amount must be greater than 0.');
     }
 
+    const place = this.placeFor(goal, bankId);
+    await this.assertFreeInAccount(this.dataSource, userId, place, add);
+
     const now = Date.now();
     const todayStr = istDay(); // the date in India, not UTC
     const entryId = `entry_${now}_${Math.random().toString(36).substr(2, 6)}`;
@@ -2581,6 +2845,7 @@ export class SyncService implements OnModuleInit {
       at: todayStr,
       type: 'save',
       note: note || 'Logged savings',
+      bankId: place,
     };
 
     const currentEntries = Array.isArray(goal.entries) ? goal.entries : [];
@@ -2608,6 +2873,7 @@ export class SyncService implements OnModuleInit {
         amount: add,
         note: note || 'Logged savings',
         at: todayStr,
+        bankId: place,
         createdAt: now,
         updatedAt: now,
         isDeleted: false,
@@ -2624,11 +2890,11 @@ export class SyncService implements OnModuleInit {
   /**
    * Withdraw funds from a goal
    */
-  async withdrawFromGoal(userId: string, id: string, amount: number, note?: string) {
-    return this.withUserLock(userId, () => this.withdrawFromGoalLocked(userId, id, amount, note));
+  async withdrawFromGoal(userId: string, id: string, amount: number, note?: string, bankId?: string | null) {
+    return this.withUserLock(userId, () => this.withdrawFromGoalLocked(userId, id, amount, note, bankId));
   }
 
-  private async withdrawFromGoalLocked(userId: string, id: string, amount: number, note?: string) {
+  private async withdrawFromGoalLocked(userId: string, id: string, amount: number, note?: string, bankId?: string | null) {
     try {
       this.logger.log(`[withdrawFromGoal] User: ${userId}, Goal: ${id}, Amount: ${amount}`);
       const goal = await this.savingsGoalRepository.findOne({
@@ -2648,6 +2914,12 @@ export class SyncService implements OnModuleInit {
         this.logger.warn(`[withdrawFromGoal] withdrawAmt (${withdrawAmt}) > cur (${cur}) for goal ${id}`);
         throw new BadRequestException(`Withdrawal amount (₹${withdrawAmt}) exceeds available savings (₹${cur}).`);
       }
+      // Taken out of one place: it can't take more than this goal keeps there
+      const place = this.placeFor(goal, bankId);
+      const there = heldByPlace(goal)[place] || 0;
+      if (withdrawAmt > there) {
+        throw new BadRequestException(`Only ₹${there.toLocaleString('en-IN')} of this goal is kept there.`);
+      }
 
     const now = Date.now();
     const todayStr = istDay(); // the date in India, not UTC
@@ -2659,6 +2931,7 @@ export class SyncService implements OnModuleInit {
       at: todayStr,
       type: 'withdraw',
       note: note || 'Goal withdrawal',
+      bankId: place,
     };
 
     const currentEntries = Array.isArray(goal.entries) ? goal.entries : [];
@@ -2685,6 +2958,7 @@ export class SyncService implements OnModuleInit {
         amount: withdrawAmt,
         note: note || 'Goal withdrawal',
         at: todayStr,
+        bankId: place,
         createdAt: now,
         updatedAt: now,
         isDeleted: false,
@@ -2750,6 +3024,123 @@ export class SyncService implements OnModuleInit {
 
     const saved = await this.savingsGoalRepository.save(goal);
     return saved;
+  }
+
+  /**
+   * A payment tagged into a goal, or taken off it (PUT /sync/goal-link, see
+   * docs/plans/payment-to-goal.md). Any entry this payment already made in any goal is removed
+   * first, so changing the goal, the amount or switching it off is one call. A payment links to
+   * one goal at most.
+   */
+  async linkPaymentToGoal(userId: string, body: any) {
+    const input = parseGoalLink(body);
+    if (typeof input === 'string') throw new BadRequestException(input);
+
+    const result = await this.withUserLock(userId, () => this.dataSource.transaction((m) => this.applyGoalLinkIn(m, userId, input)));
+    await this.invalidateUserSyncCache(userId);
+    return result;
+  }
+
+  /** linkPaymentToGoal's work, inside a transaction (also used when the link comes with an outbox op). */
+  private async applyGoalLinkIn(m: Queryable, userId: string, input: GoalLinkInput) {
+    if (input.goalId) {
+      const table = input.kind === 'transaction' ? 'finance.transactions' : 'finance.income_records';
+      const found = await m.query(`SELECT 1 FROM ${table} WHERE id=$1 AND user_id=$2 AND is_deleted=false`, [input.txnId, userId]);
+      if (!found.length) throw new BadRequestException('Payment not found.');
+    }
+
+    const unlinked = await this.unlinkGoalPayment(m, userId, input.txnId);
+    if (!input.goalId) return { success: true, goalIds: unlinked, entry: null };
+
+    const [goal] = await m.query(
+      `SELECT id, entries, target_amount, status, linked_bank_id, kept_in FROM wealth.savings_goals
+        WHERE id=$1 AND user_id=$2 AND is_deleted=false FOR UPDATE`,
+      [input.goalId, userId],
+    );
+    if (!goal) throw new BadRequestException('Goal not found.');
+
+    // The money lands in the account the payment was tagged from, if the goal is kept there;
+    // otherwise in the goal's first place. Adding needs that much free in that account (this
+    // payment's old entry is gone by now).
+    const places = placesOf(goal);
+    const place = input.bankId && places.includes(input.bankId) ? input.bankId : placeOfEntry(places, {});
+    if (input.type !== 'withdraw') await this.assertFreeInAccount(m, userId, place, input.amount as number);
+
+    const entries: any[] = Array.isArray(goal.entries) ? goal.entries : [];
+    const type = input.type === 'withdraw' ? 'withdraw' : 'save';
+    const amount = input.amount as number;
+    if (type === 'withdraw') {
+      const there = heldByPlace({ ...goal, entries }, places)[place] || 0;
+      if (amount > there) {
+        throw new BadRequestException(`Only ₹${there.toLocaleString('en-IN')} of this goal is kept there.`);
+      }
+    }
+
+    const now = Date.now();
+    const today = istDay();
+    const entry = {
+      id: input.entryId || `entry_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      amount,
+      at: input.at || today,
+      type,
+      note: input.note || (type === 'withdraw' ? 'Goal withdrawal' : 'Logged savings'),
+      sourceTxnId: input.txnId,
+      sourceKind: input.kind,
+      bankId: place,
+    };
+    const next = [entry, ...entries.filter((e) => e?.id !== entry.id)];
+    const saved = savedFromEntries(next);
+    const status = statusFor(goal.status, saved, parseFloat(String(goal.target_amount || 0)));
+
+    await m.query(
+      `UPDATE wealth.savings_goals
+          SET entries=$1::jsonb, current_amount=$2, status=$3, streak_months=$4, updated_at=$5
+        WHERE id=$6 AND user_id=$7`,
+      [JSON.stringify(next), saved, status, savingStreakMonths(next, today), now, goal.id, userId],
+    );
+    await m.query(
+      `INSERT INTO wealth.goal_history
+         (id, user_id, goal_id, type, amount, note, at, created_at, updated_at, is_deleted, source_txn_id, source_kind, bank_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,false,$9,$10,$11)
+       ON CONFLICT (id) DO UPDATE SET
+         goal_id=EXCLUDED.goal_id, type=EXCLUDED.type, amount=EXCLUDED.amount, note=EXCLUDED.note,
+         at=EXCLUDED.at, updated_at=EXCLUDED.updated_at, is_deleted=false,
+         source_txn_id=EXCLUDED.source_txn_id, source_kind=EXCLUDED.source_kind, bank_id=EXCLUDED.bank_id
+       WHERE wealth.goal_history.user_id=EXCLUDED.user_id`,
+      [entry.id, userId, goal.id, type, amount, entry.note, entry.at, now, input.txnId, input.kind, place],
+    );
+    return { success: true, goalIds: Array.from(new Set([...unlinked, goal.id])), entry: { ...entry, goalId: goal.id } };
+  }
+
+  /**
+   * Removes the goal entries that came from this payment (payment deleted, goal switched off
+   * or changed). Returns the ids of the goals that changed. Runs inside the caller's transaction.
+   */
+  private async unlinkGoalPayment(m: Queryable, userId: string, txnId: string): Promise<string[]> {
+    const goals = await m.query(
+      `SELECT id, entries, target_amount, status FROM wealth.savings_goals
+        WHERE user_id=$1 AND is_deleted=false AND entries @> $2::jsonb FOR UPDATE`,
+      [userId, JSON.stringify([{ sourceTxnId: txnId }])],
+    );
+    const now = Date.now();
+    const changed: string[] = [];
+    for (const g of goals || []) {
+      const left = withoutPayment(Array.isArray(g.entries) ? g.entries : [], txnId);
+      const saved = savedFromEntries(left);
+      await m.query(
+        `UPDATE wealth.savings_goals
+            SET entries=$1::jsonb, current_amount=$2, status=$3, streak_months=$4, updated_at=$5
+          WHERE id=$6 AND user_id=$7`,
+        [JSON.stringify(left), saved, statusFor(g.status, saved, parseFloat(String(g.target_amount || 0))), savingStreakMonths(left, istDay()), now, g.id, userId],
+      );
+      changed.push(g.id);
+    }
+    await m.query(
+      `UPDATE wealth.goal_history SET is_deleted=true, updated_at=$1
+        WHERE user_id=$2 AND source_txn_id=$3 AND is_deleted=false`,
+      [now, userId, txnId],
+    );
+    return changed;
   }
 
   /**
@@ -2919,10 +3310,12 @@ export class SyncService implements OnModuleInit {
       const ref = (item.referenceId || '').trim();
       if (ref) keys.add(ref);
       if (item.notifId) keys.add(item.notifId);
+      if (item.emailId) keys.add(item.emailId);
     }
     const times = items.map((i) => i.timestamp);
-    // Wide enough for a notification and its SMS arriving minutes apart
-    const window = Math.max(SAME_SMS_WINDOW_MS, NOTIF_SMS_WINDOW_MS);
+    // Wide enough for a notification and its SMS arriving minutes apart, and for a bank email
+    // that arrived hours after its SMS (or holds only the time it was received)
+    const window = Math.max(SAME_SMS_WINDOW_MS, NOTIF_SMS_WINDOW_MS, EMAIL_WINDOW_MS);
     const from = Math.min(...times) - window;
     const to = Math.max(...times) + window;
     const keyList = Array.from(keys);
@@ -2938,7 +3331,8 @@ export class SyncService implements OnModuleInit {
           if (keyList.length > 0) {
             qb.orWhere('r.smsId IN (:...keys)', { keys: keyList })
               .orWhere('r.contentId IN (:...keys)', { keys: keyList })
-              .orWhere('r.notifId IN (:...keys)', { keys: keyList });
+              .orWhere('r.notifId IN (:...keys)', { keys: keyList })
+              .orWhere('r.emailId IN (:...keys)', { keys: keyList });
           }
         }),
       )
@@ -2977,6 +3371,7 @@ export class SyncService implements OnModuleInit {
         bankProfileId: entity.bankProfileId ?? null,
         isDeleted: !!entity.isDeleted,
         notifId: entity.notifId ?? null,
+        emailId: entity.emailId ?? null,
       });
     }
     return { entities, rows };
@@ -3031,12 +3426,47 @@ export class SyncService implements OnModuleInit {
           stored.encCounterparty = patch.encCounterparty;
         }
         if (Object.keys(patch).length > 0) {
-          await repo.update({ id: match.row.id, userId }, patch);
+          await this.updateLedgerRow(userId, ledger, match.row.id, patch);
           if (patch.contentId) match.row.contentId = patch.contentId;
           if (patch.smsId) match.row.smsId = patch.smsId;
         }
         recordedKeys.push(...smsReviewKeys(item));
         outcomes[idx] = 'already_recorded';
+        continue;
+      }
+
+      if (match.kind === 'email') {
+        // The bank's email came first and already moved the balance, unless it didn't know the
+        // account. The SMS gives the row its identity, the bank's exact time and the account.
+        claimed.add(match.row.id);
+        const patch: { smsId?: string; contentId?: string; bankProfileId?: string; timestamp?: number; encCounterparty?: Buffer } = {};
+        if (item.smsId) patch.smsId = item.smsId;
+        if (item.contentId) {
+          patch.contentId = item.contentId;
+          patch.timestamp = item.timestamp;
+        }
+        if (item.bankProfileId && !match.row.bankProfileId) patch.bankProfileId = item.bankProfileId;
+        const stored = entities.get(match.row.id);
+        if (item.counterpartyKey && stored && !stored.encCounterparty) {
+          patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(userId, ledger, match.row.id, item.counterpartyKey);
+        }
+        if (Object.keys(patch).length > 0) {
+          // Through updateLedgerRow: raises row_version (re-encrypting the row) as the guard requires
+          await this.updateLedgerRow(userId, ledger, match.row.id, patch);
+          if (patch.smsId) match.row.smsId = patch.smsId;
+          if (patch.contentId) match.row.contentId = patch.contentId;
+          if (patch.bankProfileId) match.row.bankProfileId = patch.bankProfileId;
+          if (patch.timestamp) match.row.timestamp = patch.timestamp;
+        }
+        recordedKeys.push(...smsReviewKeys(item));
+        if (patch.bankProfileId) {
+          // The email didn't say the account, so it moved no balance ("Which account?" was
+          // pending): this SMS names the account and moves it, once
+          insertedTotal += item.amount;
+          outcomes[idx] = 'merged';
+        } else {
+          outcomes[idx] = 'already_recorded';
+        }
         continue;
       }
 
@@ -3069,7 +3499,7 @@ export class SyncService implements OnModuleInit {
           );
         }
         if (Object.keys(patch).length > 0) {
-          await repo.update({ id: match.row.id, userId }, { ...patch, updatedAt: Date.now() });
+          await this.updateLedgerRow(userId, ledger, match.row.id, patch);
           if (patch.smsId) match.row.smsId = patch.smsId;
           if (patch.contentId) match.row.contentId = patch.contentId;
           if (patch.bankProfileId) match.row.bankProfileId = patch.bankProfileId;
@@ -3078,6 +3508,23 @@ export class SyncService implements OnModuleInit {
         recordedKeys.push(...smsReviewKeys(item));
         insertedTotal += item.amount;
         outcomes[idx] = 'merged';
+        continue;
+      }
+
+      // The other side of a self transfer the app already added (it would look like a double
+      // payment): this SMS fills it in, its balance already moved, instead of a second row
+      const adopted = await this.transferLinker.adoptMirror(userId, ledger, {
+        amount: item.amount,
+        timestamp: item.timestamp,
+        bankProfileId: item.bankProfileId ?? null,
+        smsId: item.smsId ?? null,
+        contentId: item.contentId ?? null,
+        referenceId: item.referenceId ?? null,
+      });
+      if (adopted) {
+        claimed.add(adopted);
+        recordedKeys.push(...smsReviewKeys(item));
+        outcomes[idx] = 'already_recorded';
         continue;
       }
 
@@ -3114,6 +3561,7 @@ export class SyncService implements OnModuleInit {
 
     if (inserted.length > 0) {
       await repo.save(inserted);
+      await this.transferLinker.linkRows(userId, ledger, inserted.map((e) => e.id));
     }
     if (recordedKeys.length > 0) {
       await this.notificationsService.resolveStaleDuplicateReviews(userId, recordedKeys).catch(() => 0);
@@ -3624,10 +4072,7 @@ export class SyncService implements OnModuleInit {
       }
 
       if (match.kind === 'attach') {
-        const patch: { notifId: string; updatedAt: number; encCounterparty?: Buffer } = {
-          notifId: data.notifId,
-          updatedAt: Date.now(),
-        };
+        const patch: LedgerRowChanges = { notifId: data.notifId };
         const stored = entities.get(match.row.id);
         if (item.counterpartyKey && stored && !stored.encCounterparty) {
           patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(
@@ -3637,7 +4082,7 @@ export class SyncService implements OnModuleInit {
             item.counterpartyKey,
           );
         }
-        await repo.update({ id: match.row.id, userId }, patch);
+        await this.updateLedgerRow(userId, ledger, match.row.id, patch);
         await this.invalidateUserSyncCache(userId);
         return { success: true, duplicate: true, merged: true };
       }
@@ -3660,6 +4105,347 @@ export class SyncService implements OnModuleInit {
         bankName: matchedBank ? matchedBank.bankName : null,
         accountSuffix: matchedBank ? matchedBank.accountNumberSuffix : null,
       };
+    });
+  }
+
+  /**
+   * Bank alert emails parsed on the phone (docs/plans/email-reading.md). Only senders on the list
+   * whose DKIM passed count. Each goes to the mailbox's linked account it names (routeEmail), then
+   * classifyEmail decides: same (no-op), attach (an SMS or typed row: the balance already moved),
+   * merge (completes a notification row and moves the balance), duplicate (asks), or new.
+   */
+  async ingestEmailItems(userId: string, data: EmailIngestDto) {
+    return this.withUserLock(userId, async () => {
+      const [mailbox] = await this.dataSource.query(
+        `SELECT id, status, provider FROM core.mailbox_connections WHERE id = $1 AND user_id = $2 AND is_deleted = false`,
+        [data.mailboxId, userId],
+      );
+      if (!mailbox) throw new BadRequestException('Mailbox not found.');
+      if (mailbox.status !== 'active') return { success: false, reason: 'mailbox_paused' };
+      // Reading switched off for this provider in Render (EMAIL_READING_PROVIDERS)
+      if (!canRead(mailbox.provider, providersFromEnv())) return { success: false, reason: 'provider_off' };
+
+      const links: { bank_profile_id: string }[] = await this.dataSource.query(
+        `SELECT bank_profile_id FROM core.mailbox_account_links WHERE mailbox_id = $1 AND user_id = $2`,
+        [mailbox.id, userId],
+      );
+      const allBanks = await this.bankProfileRepository.find({ where: { userId, isDeleted: false } });
+      const linkedIds = new Set(links.map((l) => l.bank_profile_id));
+      const linked = allBanks.filter((b) => linkedIds.has(b.id));
+      const bankById = new Map(allBanks.map((b) => [b.id, b] as const));
+
+      const templateRules = data.items.some((i) => i.templateKey)
+        ? await this.loadTemplateRules(userId)
+        : new Map<string, TemplateAnswer>();
+      const preloadedRules = await this.userMerchantTagRepository.find({ where: { userId } }).catch(() => []);
+      const counts = {
+        added: 0,
+        needsReview: 0,
+        attached: 0,
+        merged: 0,
+        alreadyRecorded: 0,
+        review: 0,
+        unassigned: 0,
+        ignored: 0,
+        rejected: 0,
+      };
+      const now = Date.now();
+
+      type Planned = {
+        item: SmsLedgerItem;
+        timeApprox: boolean;
+        held: boolean;
+        availableBalance?: number;
+        bankName: string;
+        /** The mailbox's accounts at this bank, when the email didn't say which one. */
+        candidates?: string[];
+      };
+      const asks: EmailAccountAsk[] = [];
+      const planned: Planned[] = [];
+      const rejectedDomains = new Map<string, number>();
+      for (const e of data.items) {
+        const sender = resolveEmailSender(e.senderDomain);
+        if (!sender || !e.dkimPass) {
+          counts.rejected++;
+          // Bank domain only (never the user or the mailbox): spots senders that changed signing
+          rejectedDomains.set(`${e.senderDomain}:${sender ? 'dkim' : 'unknown'}`, (rejectedDomains.get(`${e.senderDomain}:${sender ? 'dkim' : 'unknown'}`) || 0) + 1);
+          continue;
+        }
+        const route = routeEmail(linked, allBanks, sender.bankName, e.accountSuffix);
+        if (route.kind === 'not_linked') {
+          counts.ignored++;
+          continue;
+        }
+        const bank = route.kind === 'routed' ? bankById.get(route.bankId) || null : null;
+        if (bank && bank.smsConsent === false) {
+          counts.ignored++;
+          continue;
+        }
+        const decision = smsDecision(e.type, e.confidence, e.templateKey, templateRules);
+        if (decision === 'drop') {
+          counts.ignored++;
+          continue;
+        }
+        const ref = (e.referenceId || '').trim() || undefined;
+        planned.push({
+          item: {
+            type: e.type,
+            amount: Math.round(e.amount * 100) / 100,
+            merchant: cleanEmailMerchant(e.merchant),
+            // A phone clock set ahead can't place a payment in the future
+            timestamp: Math.min(Number(e.timestamp) || now, now + 5 * 60 * 1000),
+            referenceId: ref,
+            // The bank reference is the identity the SMS will carry too
+            smsId: ref ? `ref_${ref}` : e.emailId,
+            bankProfileId: bank ? bank.id : null,
+            counterpartyKey: cleanCounterpartyKey(e.counterpartyKey),
+            kind: e.kind,
+            confidence: e.confidence,
+            templateKey: e.templateKey,
+            emailId: e.emailId,
+          },
+          timeApprox: !!e.timeApprox,
+          held: decision === 'review',
+          availableBalance: e.availableBalance,
+          bankName: sender.bankName,
+          candidates: bank ? undefined : linked.filter((b) => isSameBank(b.bankName, sender.bankName)).map((b) => b.id),
+        });
+        if (!bank) counts.unassigned++;
+      }
+
+      // Balance changes, applied oldest first once every row is saved
+      const moves: { bank: BankProfile; time: number; change: { absolute?: number; delta?: number } }[] = [];
+      const noteMove = (p: Planned, ledger: 'transactions' | 'income', counted: boolean) => {
+        const bank = p.item.bankProfileId ? bankById.get(p.item.bankProfileId) : undefined;
+        if (!bank) return;
+        const stated = !p.timeApprox && p.availableBalance != null && isFinite(p.availableBalance) ? p.availableBalance : undefined;
+        if (stated !== undefined) moves.push({ bank, time: p.item.timestamp, change: { absolute: stated } });
+        else if (counted) {
+          moves.push({ bank, time: p.item.timestamp, change: { delta: ledger === 'transactions' ? -p.item.amount : p.item.amount } });
+        }
+      };
+
+      for (const ledger of ['transactions', 'income'] as const) {
+        const batch = planned
+          .filter((p) => (p.item.type === 'debit') === (ledger === 'transactions'))
+          .sort((a, b) => a.item.timestamp - b.item.timestamp);
+        if (batch.length === 0) continue;
+        const { rows, entities } = await this.loadSmsLedgerRows(userId, ledger, batch.map((p) => p.item));
+        const repo: Repository<any> = ledger === 'transactions' ? this.transactionRepository : this.incomeRecordRepository;
+        const claimed = new Set<string>();
+        const inserted: (Transaction | IncomeRecord)[] = [];
+        const recordedKeys: string[] = [];
+
+        for (const p of batch) {
+          const { item } = p;
+          const match = classifyEmail(
+            rows,
+            {
+              amount: item.amount,
+              timestamp: item.timestamp,
+              emailId: item.emailId!,
+              referenceId: item.referenceId,
+              bankProfileId: item.bankProfileId,
+              timeApprox: p.timeApprox,
+            },
+            claimed,
+          );
+
+          if (match.kind === 'same') {
+            claimed.add(match.row.id);
+            recordedKeys.push(...smsReviewKeys(item));
+            counts.alreadyRecorded++;
+            noteMove(p, ledger, false);
+            continue;
+          }
+
+          if (match.kind === 'attach' || match.kind === 'merge') {
+            claimed.add(match.row.id);
+            const patch: LedgerRowChanges & { emailId: string } = {
+              emailId: item.emailId!,
+            };
+            // Only a merge moves the balance, so only a merge may give the row its account
+            if (match.kind === 'merge' && item.bankProfileId && !match.row.bankProfileId) {
+              patch.bankProfileId = item.bankProfileId;
+            }
+            const stored = entities.get(match.row.id);
+            if (item.counterpartyKey && stored && !stored.encCounterparty) {
+              patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(userId, ledger, match.row.id, item.counterpartyKey);
+            }
+            await this.updateLedgerRow(userId, ledger, match.row.id, patch);
+            match.row.emailId = item.emailId!;
+            if (patch.bankProfileId) match.row.bankProfileId = patch.bankProfileId;
+            recordedKeys.push(...smsReviewKeys(item));
+            if (match.kind === 'merge') counts.merged++;
+            else counts.attached++;
+            const movesBalance = match.kind === 'merge' && !!(match.row.bankProfileId || item.bankProfileId);
+            noteMove(p, ledger, movesBalance);
+            continue;
+          }
+
+          if (match.kind === 'duplicate') {
+            const previous = await this.notificationsService.findDuplicateReviews(userId, smsReviewKeys(item)).catch(() => []);
+            if (previous.length === 0) {
+              await this.sendSmsDuplicateReview(userId, item, ledger).catch((err) =>
+                this.logger.warn(`Failed to dispatch duplicate alert: ${err.message}`),
+              );
+            }
+            counts.review++;
+            continue;
+          }
+
+          // The other side of a self transfer the app already added: the email fills it in
+          const adopted = await this.transferLinker.adoptMirror(userId, ledger, {
+            amount: item.amount,
+            timestamp: item.timestamp,
+            bankProfileId: item.bankProfileId ?? null,
+            smsId: item.smsId ?? null,
+            contentId: null,
+            referenceId: item.referenceId ?? null,
+          });
+          if (adopted) {
+            claimed.add(adopted);
+            await this.updateLedgerRow(userId, ledger, adopted, { emailId: item.emailId });
+            recordedKeys.push(...smsReviewKeys(item));
+            counts.alreadyRecorded++;
+            continue;
+          }
+
+          const entity = await this.buildSmsLedgerEntity(userId, ledger, item, {
+            status: p.held ? 'needs_review' : undefined,
+            preloadedRules,
+            idPrefix: ledger === 'transactions' ? 'tx_mail_' : 'income_mail_',
+          });
+          entity.emailId = item.emailId;
+          inserted.push(entity);
+          claimed.add(entity.id);
+          rows.push({
+            id: entity.id,
+            amount: item.amount,
+            timestamp: item.timestamp,
+            smsId: item.smsId ?? null,
+            contentId: null,
+            party: item.merchant,
+            bankProfileId: item.bankProfileId ?? null,
+            isDeleted: false,
+            emailId: item.emailId,
+          });
+          if (p.held) counts.needsReview++;
+          else counts.added++;
+          if (!item.bankProfileId && p.candidates?.length) {
+            asks.push({
+              ledger,
+              id: entity.id,
+              type: item.type,
+              amount: item.amount,
+              merchant: item.merchant,
+              timestamp: item.timestamp,
+              bankName: p.bankName,
+              bankProfileIds: p.candidates,
+            });
+          }
+          // A credit held for review never moves the balance by its amount
+          noteMove(p, ledger, !p.held);
+        }
+
+        if (inserted.length > 0) {
+          await repo.save(inserted);
+          await this.transferLinker.linkRows(userId, ledger, inserted.map((e) => e.id));
+        }
+        if (recordedKeys.length > 0) {
+          await this.notificationsService.resolveStaleDuplicateReviews(userId, recordedKeys).catch(() => 0);
+        }
+      }
+
+      moves.sort((a, b) => a.time - b.time);
+      for (const m of moves) await this.applySmsBalance(userId, m.bank, m.time, m.change);
+
+      await this.dataSource.query(
+        `UPDATE core.mailbox_connections SET last_synced_at = $3, last_error = NULL, updated_at = $3 WHERE id = $1 AND user_id = $2`,
+        [mailbox.id, userId, Date.now()],
+      );
+      await this.invalidateUserSyncCache(userId);
+      if (asks.length > 0) await this.sendEmailAccountPrompt(userId, asks).catch((e) => this.logger.warn(`[email-ingest] prompt: ${e?.message}`));
+      for (const [key, n] of rejectedDomains) this.logger.warn(`[email-ingest] rejected ${n} from ${key}`);
+      return { success: true, ...counts };
+    });
+  }
+
+  /**
+   * "Which account?": one notification per email check for the rows it saved without an account
+   * (the bank has several of the mailbox's accounts and the email didn't say which). One push,
+   * however many rows, so a 90-day first read can't send dozens.
+   */
+  private async sendEmailAccountPrompt(userId: string, asks: EmailAccountAsk[]) {
+    const rows = asks.slice(0, EMAIL_PROMPT_MAX_ROWS);
+    const first = rows[0];
+    const one = rows.length === 1;
+    // Shown like a bank's own alert (amount and merchant). The stored copy is encrypted
+    // (NotificationsService); the payload carries only row ids, and the app shows each row's
+    // details from its own copy.
+    await this.notificationsService.sendNotification(userId, {
+      title: one ? `Which account? ₹${first.amount}` : `Which account? ${rows.length} payments`,
+      body: one
+        ? `${first.merchant || (first.type === 'credit' ? 'Money received' : 'A payment')}, from a ${first.bankName} email.`
+        : 'From your bank emails. Choose the account for each.',
+      type: 'review',
+      payload: {
+        action: 'choose_account',
+        source: 'email',
+        rows: rows.map((r) => ({ ledger: r.ledger, id: r.id, bankProfileIds: r.bankProfileIds })),
+      },
+    });
+  }
+
+  /**
+   * The user's answer to "Which account?" for one row an email saved without an account: puts it
+   * on that account and moves the balance as the email would have (a credit held for review
+   * doesn't). A row that already has an account (an SMS filled it in meanwhile) is left alone.
+   */
+  async assignEmailRowAccount(
+    userId: string,
+    input: { ledger: 'transactions' | 'income'; id: string; bankProfileId: string; notificationId?: string; resolve?: boolean },
+  ) {
+    return this.withUserLock(userId, async () => {
+      const table = input.ledger === 'transactions' ? 'finance.transactions' : 'finance.income_records';
+      const textCol = input.ledger === 'transactions' ? 'enc_merchant' : 'enc_source';
+      const [row] = await this.dataSource.query(
+        `SELECT id, email_id, bank_profile_id, status, "timestamp", row_version, amount, enc_amount, ${textCol} AS enc_text, enc_note
+           FROM ${table} WHERE id = $1 AND user_id = $2 AND is_deleted = false`,
+        [input.id, userId],
+      );
+      if (!row || !row.email_id) throw new BadRequestException('Transaction not found.');
+      let already = !!row.bank_profile_id;
+      if (!already) {
+        const bank = await this.bankProfileRepository.findOne({ where: { id: input.bankProfileId, userId, isDeleted: false } });
+        if (!bank) throw new BadRequestException('Bank account not found.');
+
+        let amount = Number(row.amount) || 0;
+        if (row.enc_amount) {
+          const ver = BigInt(row.row_version ?? 1);
+          try {
+            amount =
+              input.ledger === 'transactions'
+                ? (await this.fieldCipherService.decryptTransactionFields(userId, { id: row.id, encAmount: row.enc_amount, encMerchant: row.enc_text, encNote: row.enc_note, rowVersion: ver } as any)).amount
+                : (await this.fieldCipherService.decryptIncomeFields(userId, { id: row.id, encAmount: row.enc_amount, encSource: row.enc_text, encNote: row.enc_note, rowVersion: ver } as any)).amount;
+          } catch {
+            this.refuseUnreadable(`assign ${input.ledger} row`, 1, userId, row.id);
+          }
+        }
+
+        const changed = await this.updateLedgerRow(userId, input.ledger, row.id, { bankProfileId: bank.id });
+        if (!changed) throw new BadRequestException('Transaction not found.');
+        // Same rule as when the email first arrived: a credit held for review isn't counted
+        if (row.status !== 'needs_review' && amount > 0) {
+          await this.applySmsBalance(userId, bank, Number(row.timestamp), { delta: input.ledger === 'transactions' ? -amount : amount });
+        }
+        await this.transferLinker.linkRows(userId, input.ledger, [row.id]);
+        await this.invalidateUserSyncCache(userId);
+      }
+      if (input.notificationId && input.resolve) {
+        await this.notificationsService.resolveNotification(userId, input.notificationId, 'assigned').catch(() => undefined);
+      }
+      return { success: true, already };
     });
   }
 
@@ -4140,22 +4926,16 @@ export class SyncService implements OnModuleInit {
         }
       }
     }
-    if (touched) await this.invalidateUserSyncCache(userId).catch(() => undefined); // after commit, never inside
+    if (touched) {
+      await this.linkAppliedOps(userId, ops, results);
+      await this.invalidateUserSyncCache(userId).catch(() => undefined); // after commit, never inside
+    }
     return { results };
   }
 
   /** Adds `delta` to an account's balance inside the outbox transaction. */
-  private async adjustBankBalance(m: EntityManager, userId: string, bankProfileId: string, delta: number) {
-    if (!bankProfileId || !Number.isFinite(delta) || delta === 0) return;
-    const now = Date.now();
-    await m.query(
-      `UPDATE core.bank_profiles
-         SET current_balance = ROUND((COALESCE(current_balance, 0) + $3)::numeric, 2),
-             last_sync_timestamp = $4,
-             updated_at = $4
-       WHERE id = $1 AND user_id = $2 AND is_deleted = false`,
-      [bankProfileId, userId, delta, now],
-    );
+  private async adjustBankBalance(m: Queryable, userId: string, bankProfileId: string, delta: number) {
+    return adjustBankBalanceIn(m, userId, bankProfileId, delta);
   }
 
   /**
@@ -4241,60 +5021,22 @@ export class SyncService implements OnModuleInit {
     userId: string,
     ledger: 'transactions' | 'income',
     id: string,
-    changes: { category?: string; isDeleted?: boolean; transferGroupId?: string | null },
+    changes: LedgerRowChanges,
   ): Promise<boolean> {
-    const table = ledger === 'transactions' ? 'finance.transactions' : 'finance.income_records';
-    const textCol = ledger === 'transactions' ? 'enc_merchant' : 'enc_source';
-    const idxCol = ledger === 'transactions' ? 'merchant_idx' : 'source_idx';
+    return this.dataSource.transaction((m) => this.updateLedgerRowWith(m, userId, ledger, id, changes));
+  }
 
-    return this.dataSource.transaction(async (m) => {
-      const [row] = await m.query(
-        `SELECT id, row_version, enc_amount, ${textCol} AS enc_text, enc_note, amount
-           FROM ${table} WHERE id = $1 AND user_id = $2 FOR UPDATE`,
-        [id, userId],
-      );
-      if (!row) return false;
-      const ver = BigInt(row.row_version ?? 1);
-
-      let enc: { encAmount: Buffer; encText: Buffer | null; encNote: Buffer | null; idx: Buffer | null; rowVersion: bigint };
-      if (row.enc_amount) {
-        try {
-          if (ledger === 'transactions') {
-            const d = await this.fieldCipherService.decryptTransactionFields(userId, { id, encAmount: row.enc_amount, encMerchant: row.enc_text, encNote: row.enc_note, rowVersion: ver } as any);
-            const e = await this.fieldCipherService.encryptTransactionFields(userId, id, { amount: d.amount, merchant: d.merchant, note: d.note }, ver);
-            enc = { encAmount: e.encAmount, encText: e.encMerchant, encNote: e.encNote, idx: e.merchantIdx, rowVersion: e.rowVersion };
-          } else {
-            const d = await this.fieldCipherService.decryptIncomeFields(userId, { id, encAmount: row.enc_amount, encSource: row.enc_text, encNote: row.enc_note, rowVersion: ver } as any);
-            const e = await this.fieldCipherService.encryptIncomeFields(userId, id, { amount: d.amount, source: d.source, note: d.note }, ver);
-            enc = { encAmount: e.encAmount, encText: e.encSource, encNote: e.encNote, idx: e.sourceIdx, rowVersion: e.rowVersion };
-          }
-        } catch {
-          return this.refuseUnreadable(`update ${ledger} row`, 1, userId, id);
-        }
-      } else {
-        // A legacy row with no encrypted copy: nothing is bound to its version
-        enc = { encAmount: null as any, encText: null, encNote: null, idx: null, rowVersion: ver + 1n };
-      }
-
-      const sets: string[] = ['row_version = $3', 'updated_at = $4'];
-      const params: any[] = [id, userId, enc.rowVersion.toString(), Date.now(), ver.toString()];
-      if (row.enc_amount) {
-        params.push(enc.encAmount, enc.encText, enc.encNote, enc.idx);
-        sets.push(`enc_amount = $${params.length - 3}`, `${textCol} = $${params.length - 2}`, `enc_note = $${params.length - 1}`, `${idxCol} = $${params.length}`);
-      }
-      if (changes.category !== undefined) { params.push(changes.category); sets.push(`category = $${params.length}`); }
-      if (changes.isDeleted !== undefined) { params.push(changes.isDeleted); sets.push(`is_deleted = $${params.length}`); }
-      if (changes.transferGroupId !== undefined) { params.push(changes.transferGroupId); sets.push(`transfer_group_id = $${params.length}`); }
-
-      const res = await m.query(
-        `UPDATE ${table} SET ${sets.join(', ')} WHERE id = $1 AND user_id = $2 AND row_version = $5 RETURNING 1`,
-        params,
-      );
-      if (!Array.isArray(res) || res.length === 0) {
-        throw new ServiceUnavailableException('This entry changed while it was being saved. Please try again.');
-      }
-      return true;
-    });
+  /** updateLedgerRow inside the caller's transaction (the self transfer linker locks both sides first). */
+  async updateLedgerRowWith(
+    m: Queryable,
+    userId: string,
+    ledger: 'transactions' | 'income',
+    id: string,
+    changes: LedgerRowChanges,
+  ): Promise<boolean> {
+    return updateLedgerRowIn(m, this.fieldCipherService, userId, ledger, id, changes, () =>
+      this.refuseUnreadable(`update ${ledger} row`, 1, userId, id),
+    );
   }
 
   /**
@@ -4334,7 +5076,9 @@ export class SyncService implements OnModuleInit {
 
     // 2. Lock the row so two devices editing it are serialized, then check ownership.
     const [row] = await m.query(
-      `SELECT user_id, updated_at, row_version, amount, ${spec.textField} as text_field, enc_amount, ${textCol} as enc_text, bank_profile_id, is_deleted, status, timestamp FROM ${spec.table} WHERE id=$1 FOR UPDATE`,
+      `SELECT user_id, updated_at, row_version, amount, ${spec.textField} as text_field, enc_amount, ${textCol} as enc_text, bank_profile_id, is_deleted, status, timestamp,
+              category, transfer_group_id, transfer_origin
+         FROM ${spec.table} WHERE id=$1 FOR UPDATE`,
       [op.entityId],
     );
     if (row && row.user_id !== userId) throw new RejectOp('forbidden');
@@ -4407,6 +5151,24 @@ export class SyncService implements OnModuleInit {
           if (amount) {
             await this.adjustBankBalance(m, userId, rowBankProfileId, op.entity === 'transaction' ? amount : -amount);
           }
+        }
+        // A payment tagged into a goal leaves the goal with it (docs/plans/payment-to-goal.md)
+        if (!wasDeleted) await this.unlinkGoalPayment(m, userId, op.entityId);
+        // One side of a self transfer: "Delete both sides" / "Only this side" (a side the app
+        // added always goes with it)
+        const scope = op.payload?.transferScope;
+        const deleteScope = scope === 'both' || scope === 'this' ? scope : undefined;
+        if (!wasDeleted && row.transfer_group_id && (deleteScope || transferLinkerEnabled())) {
+          const leg = { amount: kept.amount, timestamp: Number(row.timestamp), bankProfileId: rowBankProfileId, category: row.category ?? null };
+          await this.transferLinker.keepOtherSideTrue(
+            m,
+            userId,
+            op.entity === 'transaction' ? 'transactions' : 'income',
+            op.entityId,
+            { ...leg, isDeleted: false, transferGroupId: row.transfer_group_id, transferOrigin: row.transfer_origin ?? null },
+            { ...leg, isDeleted: true },
+            deleteScope ?? 'this',
+          );
         }
         // "Not money in" / "not money out" for every SMS like this one
         if (op.payload?.rememberTemplate === true) {
@@ -4596,9 +5358,52 @@ export class SyncService implements OnModuleInit {
           [newBankId, userId, cents(newAmount), Math.min(Number(row.timestamp) || 0, Date.now() + 5 * 60 * 1000), Date.now()],
         );
       }
+      // One side of a self transfer changed: the other side follows or leaves the transfer.
+      // Skipped when the phone sets the transfer group itself (older app versions pair rows).
+      if (row.transfer_group_id && !row.is_deleted && !('transferGroupId' in f) && transferLinkerEnabled()) {
+        await this.transferLinker.keepOtherSideTrue(
+          m,
+          userId,
+          op.entity === 'transaction' ? 'transactions' : 'income',
+          op.entityId,
+          {
+            amount: oldAmount,
+            timestamp: Number(row.timestamp),
+            bankProfileId: oldBankId,
+            category: row.category ?? null,
+            isDeleted: false,
+            transferGroupId: row.transfer_group_id,
+            transferOrigin: row.transfer_origin ?? null,
+          },
+          {
+            amount: newAmount,
+            timestamp: f.timestamp != null ? Number(f.timestamp) : Number(row.timestamp),
+            bankProfileId: newBankId,
+            category: f.category ?? row.category ?? null,
+            isDeleted: false,
+          },
+        );
+      }
       // "Money in" / "money out" for every SMS like this one: never asked about again
       if (f.status === 'cleared' && op.payload?.rememberTemplate === true) {
         await this.saveTemplateRule(m, userId, op.entity, op.entityId, op.entity === 'income' ? 'money_in' : 'money_out');
+      }
+    }
+    // Tagged into a goal on the phone: the link travels with the payment, so it can't arrive
+    // before it (docs/plans/payment-to-goal.md). A link the goal can't take (gone, not enough
+    // saved) is dropped; the payment still saves.
+    if (op.payload && typeof op.payload === 'object' && 'goalLink' in op.payload) {
+      const g = op.payload.goalLink && typeof op.payload.goalLink === 'object' ? op.payload.goalLink : {};
+      const input = parseGoalLink({ ...g, txnId: op.entityId, kind: op.entity, goalId: g.goalId ?? null });
+      if (typeof input === 'string') {
+        this.logger.warn(`[outbox] goal link skipped: ${input}`);
+      } else {
+        try {
+          await this.applyGoalLinkIn(m, userId, input);
+        } catch (e: any) {
+          if (!(e instanceof BadRequestException)) throw e;
+          this.logger.warn(`[outbox] goal link skipped: ${e.message}`);
+        }
       }
     }
     return { idemKey: op.idemKey, status: 'applied' };

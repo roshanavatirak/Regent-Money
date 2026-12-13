@@ -31,7 +31,10 @@ import { BankIcon } from '../components/BankIcon';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { getCategory } from '../constants/categories';
 import { bankBrandColor, getBankCode, niceName } from '../constants/bankBrand';
-import { useTheme, useBankStore, useTransactionStore, useIncomeStore, showGlobalAlert, showGlobalConfirm } from '../store';
+import { useTheme, useBankStore, useTransactionStore, useIncomeStore, useAuthStore, showGlobalAlert, showGlobalConfirm } from '../store';
+import { linkToAccount, otherAccountId } from '../features/transfers/linkSelfTransfer';
+import { isCashAccount } from '../features/transfers/selfTransfer';
+import { AccountPickerSheet, chipLabel, LinkAccountChip, TransferRowIcon } from '../features/transfers/TransferParts';
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { getBackendUrl } from '../config/api';
@@ -47,6 +50,9 @@ import { statementVaultService } from '../services/statementVaultService';
 import { aiStatus, useAiService } from '../services/aiStatusService';
 import { AiServiceNotice } from '../components/AiServiceNotice';
 import { counterpartyName } from '../services/counterpartyService';
+import { emailSyncService } from '../services/mail/emailSyncService';
+import { mailApi, type Mailbox } from '../services/mail/mailApi';
+import { isSameBank } from '../services/mail/mailCore';
 
 const BACKEND_URL = getBackendUrl();
 const FOREST = '#0B3D2C';
@@ -58,6 +64,8 @@ interface BankDetailsModalProps {
   visible: boolean;
   onClose: () => void;
   bank: any | null;
+  /** Opens Settings → Bank emails for this account (row hidden when not given). */
+  onOpenEmail?: (bankProfileId: string) => void;
 }
 
 const inr = (n: number, dp = 0) =>
@@ -102,7 +110,7 @@ const sheet = StyleSheet.create({
 /* Screen                                                              */
 /* ------------------------------------------------------------------ */
 
-export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalProps) => {
+export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDetailsModalProps) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const display = Font.isLoaded('BricolageGrotesque_800ExtraBold') ? 'BricolageGrotesque_800ExtraBold' : undefined;
@@ -113,6 +121,30 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
   const [localBank, setLocalBank] = useState<any>(bank);
   useEffect(() => setLocalBank(bank), [bank]);
   const activeBank = localBank || bank;
+
+  /** Bank emails row: shown when the server lets this user in and the bank's alert emails are known. */
+  const emailOn = visible && !!onOpenEmail && Platform.OS === 'android' && emailSyncService.isAvailable();
+  const [emailInfo, setEmailInfo] = useState<{ bankId: string; known: boolean; box: Mailbox | null } | null>(null);
+  useEffect(() => {
+    const id = activeBank?.id;
+    const name = activeBank?.bankName;
+    if (!emailOn || !id) return;
+    let live = true;
+    Promise.all([mailApi.senders(), mailApi.list().catch(() => [] as Mailbox[])])
+      .then(([senders, boxes]) => {
+        if (!live) return;
+        setEmailInfo({
+          bankId: id,
+          known: senders.some((x) => isSameBank(name, x.bankName)),
+          box: boxes.find((b) => b.bankProfileIds.includes(id)) || null,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [emailOn, activeBank?.id, activeBank?.bankName]);
+  const emailRow = emailOn && emailInfo?.known && emailInfo.bankId === activeBank?.id ? emailInfo : null;
 
   const [activeTab, setActiveTab] = useState<Tab>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -134,6 +166,9 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
   const [reviewSource, setReviewSource] = useState<'import' | 'sms'>('import');
   const [detectedFinalBalance, setDetectedFinalBalance] = useState<number | null>(null);
   const [selectedTx, setSelectedTx] = useState<any | null>(null);
+  // Self transfer row with "Link account" tapped: pick the other account
+  const [linkFor, setLinkFor] = useState<any | null>(null);
+  const bankProfiles = useBankStore((st) => st.bankProfiles);
   const [isEditingBank, setIsEditingBank] = useState(false);
   /** Open debit card editor: '' links a new card, '1479' edits that card. */
   const [cardEditor, setCardEditor] = useState<string | null>(null);
@@ -174,40 +209,24 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
 
   /* ---------------- Data ---------------- */
 
-  const fetchIncomeRecords = async () => {
-    const currentId = activeBank?.id || bank?.id;
-    if (!currentId) return;
+  /**
+   * Brings this account's rows up to date through the main sync, which keeps rows the server
+   * couldn't read and changes not yet uploaded (replacing the list here used to drop them).
+   * afterWrite: this phone just changed something, so a sync that started earlier isn't enough.
+   */
+  const refreshLedger = async (afterWrite = false) => {
     setIsRevalidatingIncome(true);
     try {
-      const token = authService.getAccessToken();
-      if (!token) return;
-      const response = await fetch(`${BACKEND_URL}/sync/income-records`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      });
-      if (!response.ok) throw new Error('Failed to fetch income records');
-      const data = await response.json();
-      const mapped = (data || []).map((inc: any) => ({
-        id: inc.id,
-        amount: parseFloat(inc.amount || 0),
-        category: inc.category && inc.category !== 'income' ? inc.category : 'money_received',
-        merchant: inc.source || inc.merchant || 'Income',
-        source: inc.source || inc.merchant || 'Income',
-        timestamp: Number(inc.timestamp || Date.now()),
-        bankProfileId: inc.bankProfileId ?? inc.bank_profile_id ?? null,
-        updatedAt: inc.updatedAt ? Number(inc.updatedAt) : undefined,
-        type: 'credit' as const,
-      }));
-      useIncomeStore.getState().setIncomeRecords(mapped);
+      await (afterWrite ? syncService.syncAfterWrite() : syncService.sync());
     } catch (e) {
-      console.warn('Error fetching income records in background:', e);
+      console.warn('Error refreshing account rows:', e);
     } finally {
       setIsRevalidatingIncome(false);
     }
   };
 
   useEffect(() => {
-    if (visible && (bank || activeBank)) fetchIncomeRecords();
+    if (visible && (bank || activeBank)) refreshLedger();
   }, [visible, bank?.id, activeBank?.id]);
 
   const currentBankId = activeBank?.id || bank?.id;
@@ -804,6 +823,15 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
                 const first = index === 0;
                 const last = index === section.data.length - 1;
                 const ts = Number(item.timestamp);
+                // Self transfer: the other bank's logo and "To BoB •• 6002"; unlinked shows "Link account"
+                const isTransfer = catKey === 'self_transfer';
+                const otherId = isTransfer ? otherAccountId(item) : null;
+                const otherAcct = otherId ? bankProfiles.find((b) => b.id === otherId) ?? null : null;
+                const rowName = isTransfer
+                  ? otherAcct
+                    ? `${isCredit ? 'From' : 'To'} ${chipLabel(otherAcct)}`
+                    : 'Self transfer'
+                  : counterpartyName(item) || niceName(item.merchant) || (isCredit ? 'Money received' : 'Payment');
                 return (
                   <Pressable
                     onPress={() => setSelectedTx(item)}
@@ -823,11 +851,15 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
                     ]}
                     accessibilityRole="button"
                   >
-                    <CategoryIcon category={catKey} variant="soft" size={40} />
+                    {otherAcct ? (
+                      <TransferRowIcon account={otherAcct} size={40} ringColor={surface} />
+                    ) : (
+                      <CategoryIcon category={catKey} variant="soft" size={40} />
+                    )}
                     <View style={[s.rowBody, !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line }]}>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={[s.rowName, { color: ink }]} numberOfLines={1}>
-                          {counterpartyName(item) || niceName(item.merchant) || (isCredit ? 'Money received' : 'Payment')}
+                          {rowName}
                         </Text>
                         <Text style={[s.rowSub, { color: muted }]}>{isNaN(ts)
                             ? ''
@@ -837,7 +869,11 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
                         <Text style={[s.rowAmt, { color: isCredit ? (isDark ? LIME : '#0B6B3A') : ink }]}>
                           {isCredit ? '+' : '−'}{inr(Number(item.amount) || 0)}
                         </Text>
-                        <Text style={[s.rowSub, { color: muted }]} numberOfLines={1}>{resolvedCat.label}</Text>
+                        {isTransfer && !otherAcct ? (
+                          <LinkAccountChip isDark={isDark} onPress={() => setLinkFor(item)} />
+                        ) : (
+                          <Text style={[s.rowSub, { color: muted }]} numberOfLines={1}>{resolvedCat.label}</Text>
+                        )}
                       </View>
                     </View>
                   </Pressable>
@@ -857,6 +893,26 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
           </Animated.View>
         )}
 
+        <AccountPickerSheet
+          visible={!!linkFor}
+          title={linkFor?.type === 'credit' ? 'Came from' : 'Moved to'}
+          accounts={bankProfiles.filter((b) => b.id !== currentBankId && !isCashAccount(b))}
+          onPick={(accountId) => {
+            const user = useAuthStore.getState().user;
+            if (user && linkFor) {
+              linkToAccount({ userId: user.id, ledger: linkFor.type === 'credit' ? 'income' : 'transaction', id: linkFor.id, accountId });
+              syncService
+                .flushOutbox()
+                .then(() => syncService.syncAfterWrite())
+                .catch(() => {});
+            }
+            setLinkFor(null);
+          }}
+          onClose={() => setLinkFor(null)}
+          p={{ ink, muted, chip: surface, line, isDark }}
+          cardBg={pageBg}
+        />
+
         {selectedTx && (
           <View style={[StyleSheet.absoluteFill, { zIndex: 9999, backgroundColor: pageBg }]}>
             <TransactionDetailScreen
@@ -866,7 +922,7 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
               onBack={() => setSelectedTx(null)}
               onSuccess={() => {
                 setSelectedTx(null);
-                fetchIncomeRecords();
+                refreshLedger(true);
               }}
             />
           </View>
@@ -907,7 +963,7 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
               onBack={() => setManualTxType(null)}
               onSuccess={() => {
                 setManualTxType(null);
-                fetchIncomeRecords();
+                refreshLedger(true);
               }}
             />
           </View>
@@ -1003,6 +1059,23 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
                   sub: 'Reads the last 48 hours of bank messages',
                   onPress: scanLast48h,
                 },
+                ...(emailRow && onOpenEmail
+                  ? [
+                      {
+                        key: 'email',
+                        icon: <Feather name="mail" size={17} color={tileFg} />,
+                        label: emailRow.box ? 'Bank emails' : 'Connect email',
+                        sub: emailRow.box
+                          ? emailRow.box.address || (emailRow.box.provider === 'outlook' ? 'Outlook' : 'Gmail')
+                          : 'Add payments from bank alert emails',
+                        onPress: () => {
+                          const id = activeBank.id;
+                          onClose();
+                          onOpenEmail(id);
+                        },
+                      },
+                    ]
+                  : []),
               ].map((row) => (
                 <Pressable
                   key={row.key}
@@ -1149,8 +1222,7 @@ export const BankDetailsModal = ({ visible, onClose, bank }: BankDetailsModalPro
         detectedFinalBalance={detectedFinalBalance}
         source={reviewSource}
         onConfirmSuccess={async (summary: any) => {
-          await syncService.sync();
-          await fetchIncomeRecords();
+          await refreshLedger(true);
           showGlobalAlert(
             reviewSource === 'sms' ? 'Transactions added' : 'Import complete',
             `${summary.addedTransactionsCount} out and ${summary.addedIncomeCount} in added. Balance is now ${inr(summary.updatedBalance, 2)}.`

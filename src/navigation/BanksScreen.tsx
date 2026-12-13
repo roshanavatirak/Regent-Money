@@ -4,13 +4,13 @@
 // Lives in its own file; index.tsx passes in the shared top bar and Add Bank sheet.
 
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { RupeeRefreshScrollView } from '../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   Pressable,
-  RefreshControl,
   Platform,
   useWindowDimensions,
 } from 'react-native';
@@ -185,9 +185,11 @@ const AccountCard: React.FC<{
 export interface BanksScreenProps {
   AppTopBarComponent?: React.ComponentType<{ onOpenAddBank?: () => void }>;
   AddBankModalComponent?: React.ComponentType<{ visible: boolean; onClose: () => void; onSuccess: () => void }>;
+  /** Opened from the Money tab's Banks card: a back arrow, and no tab bar to leave room for. */
+  showBack?: boolean;
 }
 
-export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, AddBankModalComponent = AddBankModal }) => {
+export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, AddBankModalComponent = AddBankModal, showBack = false }) => {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
@@ -214,7 +216,7 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
 
   // Space for the floating tab bar
   const tabOffset = Platform.OS === 'web' ? 18 : Math.max(insets.bottom + (Platform.OS === 'ios' ? 4 : 8), 16);
-  const bottomSpace = tabOffset + (width < 380 ? 58 : 64) + 24;
+  const bottomSpace = showBack ? insets.bottom + 32 : tabOffset + (width < 380 ? 58 : 64) + 24;
 
   const sorted = useMemo(
     () => [...bankProfiles].sort((a, b) => (Number(b.currentBalance) || 0) - (Number(a.currentBalance) || 0)),
@@ -272,18 +274,30 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
 
   return (
     <View style={{ flex: 1, backgroundColor: pageBg }}>
-      <ScrollView
+      <RupeeRefreshScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{
           paddingTop: Math.max(insets.top, 16) + 8,
           paddingBottom: bottomSpace,
         }}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#16A34A" colors={['#16A34A']} />}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        indicatorTop={insets.top}
       >
         {/* ---------------- Header ---------------- */}
         <View style={styles.titleRow}>
-          <Text style={[styles.pageTitle, { color: ink }, heading]}>Banks</Text>
+          {showBack ? (
+            <Pressable
+              onPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Main'))}
+              style={({ pressed }) => [styles.back, { borderColor: isDark ? colors.border : '#E1E9E4', backgroundColor: colors.card }, pressed && { transform: [{ scale: 0.94 }] }]}
+              accessibilityRole="button"
+              accessibilityLabel="Back"
+            >
+              <Feather name="chevron-left" size={22} color={ink} />
+            </Pressable>
+          ) : null}
+          <Text style={[styles.pageTitle, { color: ink, flex: showBack ? 1 : undefined }, heading]}>Banks</Text>
           <Pressable
             onPress={() => setAddBankVisible(true)}
             style={({ pressed }) => [styles.plus, { backgroundColor: accent }, pressed && { transform: [{ scale: 0.94 }] }]}
@@ -347,16 +361,18 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
             {/* ---------------- Total ---------------- */}
             <Animated.View entering={FadeInDown.duration(400)} style={styles.totalRow}>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.totalLabel, { color: muted }]}>Total balance</Text>
+                <View style={styles.totalLabelRow}>
+                  <Text style={[styles.totalLabel, { color: ink }]}>Total balance</Text>
+                  <Text style={[styles.totalCount, { color: muted }]}>
+                    ({sorted.length} account{sorted.length > 1 ? 's' : ''})
+                  </Text>
+                </View>
                 <View style={styles.totalAmountRow}>
                   <Text style={[styles.totalAmount, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}>
                     {total < 0 ? '−' : ''}₹{whole}
                   </Text>
                   <Text style={[styles.totalPaise, { color: muted, fontFamily: display }]}>{paise}</Text>
                 </View>
-                <Text style={[styles.totalSub, { color: muted }]}>
-                  Across {sorted.length} account{sorted.length > 1 ? 's' : ''}
-                </Text>
               </View>
             </Animated.View>
 
@@ -390,10 +406,11 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
                   <Text style={[styles.linkText, { color: ink }]}>Link another account</Text>
                 </Pressable>
               </Animated.View>
+
             </View>
           </>
         )}
-      </ScrollView>
+      </RupeeRefreshScrollView>
 
       {AddBankModalComponent ? (
         <AddBankModalComponent
@@ -410,22 +427,25 @@ export const BanksScreen: React.FC<BanksScreenProps> = ({ AppTopBarComponent, Ad
         visible={!!activeBankModalId}
         onClose={() => setActiveBankModalId(null)}
         bank={activeBankModalId ? bankProfiles.find((b) => b.id === activeBankModalId) || null : null}
+        onOpenEmail={(bankProfileId) => navigation.navigate('EmailReading', { bankProfileId })}
       />
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  back: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 6 },
   pageTitle: { fontSize: 24, letterSpacing: -0.5 },
   plus: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 
   totalRow: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 20, paddingTop: 10 },
-  totalLabel: { fontSize: 13, fontWeight: '600' },
+  totalLabelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  totalLabel: { fontSize: 14, fontWeight: '600' },
+  totalCount: { fontSize: 13, fontWeight: '500' },
   totalAmountRow: { flexDirection: 'row', alignItems: 'baseline', marginTop: 4 },
   totalAmount: { fontSize: 40, letterSpacing: -1.4, fontVariant: ['tabular-nums'] },
   totalPaise: { fontSize: 22, fontWeight: '700', marginLeft: 1 },
-  totalSub: { fontSize: 13, marginTop: 2 },
 
 
   cards: { paddingHorizontal: 16, paddingTop: 22, gap: 12 },

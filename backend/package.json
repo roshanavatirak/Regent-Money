@@ -26,7 +26,8 @@
     "check:deploy": "node scripts/check-deploy.js",
     "repair:orphan-rows": "node scripts/reattach-orphan-rows.js",
     "db:mark-migrations": "node scripts/mark-migrations-applied.js",
-    "db:install-row-version-guard": "node scripts/install-row-version-guard.js"
+    "db:install-row-version-guard": "node scripts/install-row-version-guard.js",
+    "repair:transfers": "node scripts/backfill-transfers.js"
   },
   "dependencies": {
     "@nestjs/bull": "^11.0.4",

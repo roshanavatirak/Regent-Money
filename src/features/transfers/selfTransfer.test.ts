@@ -34,3 +34,12 @@ test('short account names', () => {
   assert.strictEqual(accountLabel({ id: 'h', bankName: 'HDFC Bank', accountNumberSuffix: '4821' }), 'HDFC ••4821');
   assert.strictEqual(accountLabel({ id: 'cash_u1', bankName: 'Cash' }), 'Cash');
 });
+
+test('route chip names: short bank name and last 4 digits', async () => {
+  const { chipLabel, shortBankName } = await import('./selfTransfer.ts');
+  assert.strictEqual(chipLabel({ id: 's', bankName: 'State Bank of India', accountNumberSuffix: '4020' }), 'SBI •• 4020');
+  assert.strictEqual(chipLabel({ id: 'b', bankName: 'Bank of Baroda', accountNumberSuffix: '6002' }), 'BoB •• 6002');
+  assert.strictEqual(shortBankName('Federal Bank'), 'Federal');
+  assert.strictEqual(shortBankName('Cash'), 'Cash');
+  assert.strictEqual(chipLabel(null), '');
+});

@@ -19,7 +19,7 @@ import {
   getFallbackBackendUrl,
   getPrimaryBackendUrl,
 } from '../config/api';
-import { createFailoverFetch } from '../config/backendFailover';
+import { createFailoverFetch, isOnServer } from '../config/backendFailover';
 import { tokenStore } from './tokenStore';
 import type { SessionTokens } from './tokenStore';
 import { reportHomeCardsHeader } from '../features/homeCards/homeCardsSignal';
@@ -119,7 +119,8 @@ const backendOrigins = () => {
   return [...out];
 };
 
-const isBackendRequest = (url: string) => backendOrigins().some((o) => url.startsWith(o));
+// isOnServer, not a plain startsWith: "https://<backend>.other-site.com" must never get the token
+const isBackendRequest = (url: string) => backendOrigins().some((o) => isOnServer(url, o));
 
 /** Wraps global fetch once (call at app start, also covers headless background tasks). */
 export function installAuthFetch() {

@@ -9,7 +9,8 @@ import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useIncomeStore, useTransactionStore, useBankStore } from '../../store';
+import { useTheme, useIncomeStore, useTransactionStore, useBankStore, useGoalsStore } from '../../store';
+import type { PaymentGoalLink } from '../goals/goalLink';
 import { CategoryIcon } from '../../components/CategoryIcon';
 import { TagPaymentModal } from '../../components/TagPaymentModal';
 import { getCategory } from '../../constants/categories';
@@ -33,7 +34,7 @@ const LIME = '#B8F36B';
 const money = (n: number) => `₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 /** remember: apply the answer to future SMS of the same template (on unless unticked). */
-type Draft = { answer: ReviewAnswer; category?: string; remember?: boolean };
+type Draft = { answer: ReviewAnswer; category?: string; remember?: boolean; goal?: PaymentGoalLink | null };
 
 export const NeedsReviewSheet: React.FC<{ visible: boolean; onClose: () => void }> = ({ visible, onClose }) => {
   const { colors, isDark } = useTheme();
@@ -45,6 +46,7 @@ export const NeedsReviewSheet: React.FC<{ visible: boolean; onClose: () => void 
   const incomeRecords = useIncomeStore((s) => s.incomeRecords);
   const transactions = useTransactionStore((s) => s.transactions);
   const bankProfiles = useBankStore((s) => s.bankProfiles);
+  const goals = useGoalsStore((s) => s.goals);
   const rows = useMemo(
     () => reviewRowsFrom(incomeRecords as any[], transactions as any[]) as any[],
     [incomeRecords, transactions],
@@ -101,6 +103,7 @@ export const NeedsReviewSheet: React.FC<{ visible: boolean; onClose: () => void 
           answer: drafts[row.id].answer,
           category: drafts[row.id].category,
           remember: drafts[row.id].remember !== false,
+          goal: drafts[row.id].answer === 'money_in' ? drafts[row.id].goal ?? null : null,
         })),
       );
       setDrafts({});
@@ -177,7 +180,7 @@ export const NeedsReviewSheet: React.FC<{ visible: boolean; onClose: () => void 
                 return (
                   <Pressable
                     key={a}
-                    onPress={() => setDraft(row.id, { answer: a, category: draft?.category, remember: draft?.remember })}
+                    onPress={() => setDraft(row.id, { answer: a, category: draft?.category, remember: draft?.remember, goal: draft?.goal })}
                     style={[s.segBtn, on && { backgroundColor: isDark ? '#1E3329' : '#FFFFFF' }]}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: on }}
@@ -196,7 +199,7 @@ export const NeedsReviewSheet: React.FC<{ visible: boolean; onClose: () => void 
                   return (
                     <Pressable
                       key={c}
-                      onPress={() => setDraft(row.id, { answer: 'money_in', category: c, remember: draft?.remember })}
+                      onPress={() => setDraft(row.id, { answer: 'money_in', category: c, remember: draft?.remember, goal: draft?.goal })}
                       style={[s.cat, on ? { backgroundColor: accent, borderColor: accent } : { backgroundColor: surface, borderColor: field }]}
                     >
                       <Text style={[s.catText, { color: on ? accentInk : ink }, on && { fontWeight: '700' }]}>{getCategory(c).label}</Text>
@@ -377,11 +380,13 @@ export const NeedsReviewSheet: React.FC<{ visible: boolean; onClose: () => void 
           visible
           onClose={() => setTagFor(null)}
           selectedTag={categoryForMoneyIn(tagRow, drafts[tagRow.id]?.category)}
-          onSelectTag={(tag: string) => {
-            setDraft(tagRow.id, { answer: 'money_in', category: tag });
+          onSelectTag={(tag, _rule, extra) => {
+            setDraft(tagRow.id, { answer: 'money_in', category: tag, remember: drafts[tagRow.id]?.remember, goal: extra?.goal ?? null });
             setTagFor(null);
           }}
           merchantName={(tagRow as any).source || undefined}
+          transactionType="credit"
+          goal={{ goals, ownAccountId: (tagRow as any).bankProfileId || null, amount: Math.abs(Number((tagRow as any).amount) || 0), initial: drafts[tagRow.id]?.goal ?? null, txnId: tagRow.id, counted: false }}
           isDark={isDark}
           colors={colors}
         />

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { RupeeRefreshScrollView } from '../../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -9,7 +10,6 @@ import {
   ActivityIndicator,
   Modal,
   Pressable,
-  RefreshControl,
   Image,
   LayoutAnimation,
 } from 'react-native';
@@ -374,11 +374,12 @@ export const AdminUsersTab: React.FC = () => {
         />
       </View>
 
-      <ScrollView
+      <RupeeRefreshScrollView
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 110 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={p.segActive} />}
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
       >
         {loading && !refreshing && (
           <View style={{ paddingVertical: 48, alignItems: 'center' }}>
@@ -550,7 +551,7 @@ export const AdminUsersTab: React.FC = () => {
             </TouchableOpacity>
           </View>
         )}
-      </ScrollView>
+      </RupeeRefreshScrollView>
 
       {/* Filter & sort sheet */}
       <Modal visible={filterModalVisible} transparent animationType="slide" onRequestClose={() => setFilterModalVisible(false)}>

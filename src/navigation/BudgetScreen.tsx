@@ -4,13 +4,13 @@
 // Logic and data are unchanged from the previous version; the UI is new.
 
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { RupeeRefreshScrollView } from '../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   Pressable,
-  RefreshControl,
   TextInput,
   Modal,
   Platform,
@@ -932,6 +932,15 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ AppTopBarComponent }
     };
     const slot = (side: Bucket) =>
       hoverOf(side) ? <View style={[s.dropSlot, { borderColor: side === 'need' ? c.need : side === 'want' ? c.want : c.save }]} /> : null;
+    // With no budgets in a part, say where its spending went: "Food ₹500 · Shopping ₹260"
+    const spentLine = (side: 'need' | 'want') => {
+      const rows = salaryPlan.spentBy[side];
+      if (!rows.length) return null;
+      const name = (cat: string) => getCategoryMeta(cat, false, customCategories.find((c) => c.id === cat)).label;
+      const shown = rows.slice(0, 3).map((r) => `${name(r.category)} ${inr(Math.round(r.amount))}`);
+      if (rows.length > 3) shown.push(`+${rows.length - 3} more`);
+      return shown.join(' · ');
+    };
     const card = (side: 'need' | 'want', used: number, planned: number) => {
       const list = inSide(side);
       return (
@@ -939,7 +948,9 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ AppTopBarComponent }
           <PartHeader bucket={side} used={used} planned={planned} dropHint={hoverOf(side)} />
           {list.map((b) => PlanCategoryRow({ budget: b }))}
           {list.length === 0 && !hoverOf(side) && (
-            <Text style={[s.partEmpty, { color: muted, borderTopColor: line }]}>No category budgets here yet.</Text>
+            <Text style={[s.partEmpty, { color: muted, borderTopColor: line }]}>
+              {spentLine(side) ?? 'No category budgets here yet.'}
+            </Text>
           )}
           {slot(side)}
         </View>
@@ -1326,7 +1337,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ AppTopBarComponent }
 
   return (
     <View style={{ flex: 1, backgroundColor: pageBg }}>
-      <ScrollView
+      <RupeeRefreshScrollView
         ref={scrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={{
@@ -1345,7 +1356,9 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ AppTopBarComponent }
         onScrollBeginDrag={() => {
           if (peekingId.current) stopPeek();
         }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={green} colors={[green]} />}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        indicatorTop={insets.top}
       >
         <View style={s.titleRow}>
           <Text style={[s.pageTitle, { color: ink }, heading]}>Budgets</Text>
@@ -1376,7 +1389,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ AppTopBarComponent }
         ) : (
           renderHistory()
         )}
-      </ScrollView>
+      </RupeeRefreshScrollView>
 
       <SplitSheet
         visible={splitOpen}

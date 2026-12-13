@@ -5,7 +5,9 @@ import { txShards, incShards, migrateBlobToShards } from '../db/shards';
 import { useColorScheme } from 'react-native';
 import { migrateGoalsV1toV2 } from '../features/goals/services/goalsMigration';
 import type { Goal, SavingsEntry } from '../features/goals/services/goalPacingService';
+import { applyPaymentLink } from '../features/goals/goalLink';
 import { registerBudgetCategoryLabels } from '../constants/categories';
+import { isPfProfile } from '../features/pf/pfLogic';
 
 // Ensure one-time partition of legacy single blobs into monthly shards
 migrateBlobToShards();
@@ -122,6 +124,10 @@ export interface IncomeRecordType {
   counterpartyId?: string;
   /** Self transfer: shared with the debit in the other account. */
   transferGroupId?: string;
+  /** Self transfer: the account of the other side (set by the server). */
+  counterAccountId?: string;
+  /** Self transfer: 'mirrored' when the app added this side itself, 'observed' when it was seen. */
+  transferOrigin?: 'observed' | 'mirrored';
   /**
    * 'needs_review': a bank SMS credit the parser wasn't sure was money in (a card repayment,
    * a lender's message...). Left out of Money in until the user answers.
@@ -367,9 +373,11 @@ export interface GoalsState {
   addGoal: (goal: Goal) => void;
   updateGoal: (id: string, updates: Partial<Goal>) => void;
   deleteGoal: (id: string) => void;
-  contributeToGoal: (id: string, amount: number, note?: string) => void;
-  withdrawFromGoal: (id: string, amount: number, note?: string) => void;
+  contributeToGoal: (id: string, amount: number, note?: string, bankId?: string | null) => void;
+  withdrawFromGoal: (id: string, amount: number, note?: string, bankId?: string | null) => void;
   deleteGoalEntry: (goalId: string, entryId: string) => void;
+  /** Tag a payment into a goal, move it, or take it off (`link` null). See features/goals/goalLink.ts. */
+  linkPayment: (txnId: string, link: Parameters<typeof applyPaymentLink>[2]) => void;
 }
 
 export const useGoalsStore = create<GoalsState>((set) => ({
@@ -387,7 +395,11 @@ export const useGoalsStore = create<GoalsState>((set) => ({
           coverPresetKey: incoming.coverPresetKey !== undefined ? incoming.coverPresetKey : local.coverPresetKey,
           coverImageUri: incoming.coverImageUri !== undefined ? incoming.coverImageUri : local.coverImageUri,
           linkedBankId: incoming.linkedBankId !== undefined ? incoming.linkedBankId : (incoming.linked_bank_id !== undefined ? incoming.linked_bank_id : local.linkedBankId),
-          entries: (incoming.entries && incoming.entries.length > 0) ? incoming.entries : (local.entries || []),
+          // A server that doesn't send keptIn (older, or one account) leaves this phone's list alone
+          // only if it still agrees with the server's one account.
+          keptIn: incoming.keptIn !== undefined ? incoming.keptIn : (local.keptIn && (incoming.linkedBankId ?? null) === (local.linkedBankId ?? null) ? local.keptIn : undefined),
+          // This phone's history wins; the server's fills in on a fresh install or login.
+          entries: (local.entries && local.entries.length > 0) ? local.entries : (incoming.entries || []),
           reminder: incoming.reminder ?? local.reminder,
           committedMonthly: incoming.committedMonthly ?? local.committedMonthly,
           adjustForInflation: incoming.adjustForInflation ?? local.adjustForInflation,
@@ -419,6 +431,9 @@ export const useGoalsStore = create<GoalsState>((set) => ({
         if (updates.linkedBankId === undefined && 'linkedBankId' in updates) {
           delete merged.linkedBankId;
         }
+        if (updates.keptIn === undefined && 'keptIn' in updates) {
+          delete merged.keptIn;
+        }
         if (merged.entries) {
           merged.currentAmount = Math.max(0, merged.entries.reduce((sum: number, e: SavingsEntry) => sum + (e.type === 'withdraw' ? -e.amount : e.amount), 0));
         }
@@ -433,7 +448,7 @@ export const useGoalsStore = create<GoalsState>((set) => ({
       mmkvStorage.setObject('cache_goals', updated);
       return { goals: updated };
     }),
-  contributeToGoal: (id, amount, note) =>
+  contributeToGoal: (id, amount, note, bankId) =>
     set((state) => {
       const todayStr = new Date().toISOString().slice(0, 10);
       const updated = state.goals.map((g) => {
@@ -444,6 +459,7 @@ export const useGoalsStore = create<GoalsState>((set) => ({
           at: todayStr,
           type: 'save',
           note: note || 'Logged savings',
+          ...(bankId !== undefined ? { bankId } : {}),
         };
         const entries = [newEntry, ...(g.entries || [])];
         const newCurrent = Math.max(0, entries.reduce((acc, e) => acc + (e.type === 'withdraw' ? -e.amount : e.amount), 0));
@@ -458,7 +474,7 @@ export const useGoalsStore = create<GoalsState>((set) => ({
       mmkvStorage.setObject('cache_goals', updated);
       return { goals: updated };
     }),
-  withdrawFromGoal: (id, amount, note) =>
+  withdrawFromGoal: (id, amount, note, bankId) =>
     set((state) => {
       const todayStr = new Date().toISOString().slice(0, 10);
       const updated = state.goals.map((g) => {
@@ -469,6 +485,7 @@ export const useGoalsStore = create<GoalsState>((set) => ({
           at: todayStr,
           type: 'withdraw',
           note: note || 'Goal withdrawal',
+          ...(bankId !== undefined ? { bankId } : {}),
         };
         const entries = [newEntry, ...(g.entries || [])];
         const newCurrent = Math.max(0, entries.reduce((acc, e) => acc + (e.type === 'withdraw' ? -e.amount : e.amount), 0));
@@ -479,6 +496,12 @@ export const useGoalsStore = create<GoalsState>((set) => ({
           status: newCurrent >= g.targetAmount ? 'completed' : (g.status === 'completed' || g.status === 'achieved' ? 'active' : g.status),
         };
       });
+      mmkvStorage.setObject('cache_goals', updated);
+      return { goals: updated };
+    }),
+  linkPayment: (txnId, link) =>
+    set((state) => {
+      const updated = applyPaymentLink(state.goals, txnId, link);
       mmkvStorage.setObject('cache_goals', updated);
       return { goals: updated };
     }),
@@ -594,6 +617,10 @@ export interface UserProfile {
   privacyVersion?: string | null;
   /** When the person confirmed they are 18 or older. */
   ageConfirmedAt?: number | null;
+  /** False for Google sign-ups that never set a password (Settings offers "Set a password"). */
+  hasPassword?: boolean;
+  /** When the password was last set or changed (ms), or null when unknown. */
+  passwordChangedAt?: number | null;
   role?: 'user' | 'admin' | 'superadmin';
   isBanned?: boolean;
   isScheduledForDeletion?: boolean;
@@ -683,12 +710,16 @@ export const useBankStore = create<BankState>((set) => ({
   bankProfiles: loadCached<BankProfileType[]>('cache_bank_profiles', []),
   activeBankModalId: null,
   setActiveBankModalId: (activeBankModalId) => set({ activeBankModalId }),
-  setBankProfiles: (bankProfiles) => {
+  // The PF account never joins this list (see src/features/pf/pfService.ts): every account
+  // picker, budget and SMS matcher reads it, and none of them may use PF.
+  setBankProfiles: (profiles) => {
+    const bankProfiles = profiles.filter((b) => !isPfProfile(b));
     mmkvStorage.setObject('cache_bank_profiles', bankProfiles);
     set({ bankProfiles });
   },
   addBankProfileState: (profile) =>
     set((state) => {
+      if (isPfProfile(profile)) return {};
       const updated = [profile, ...state.bankProfiles];
       mmkvStorage.setObject('cache_bank_profiles', updated);
       return { bankProfiles: updated };

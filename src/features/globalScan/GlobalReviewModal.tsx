@@ -5,12 +5,14 @@
 import React, { useMemo, useState } from 'react';
 import { Modal, View, Text, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet, Platform, useWindowDimensions, Switch } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import Animated, { FadeIn, FadeInDown, LinearTransition, ZoomIn } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInDown, LinearTransition } from 'react-native-reanimated';
+import { SuccessCheck } from '../../components/SuccessCheck';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useBankStore } from '../../store';
+import { useTheme, useBankStore, useGoalsStore } from '../../store';
+import { goalService } from '../../services/goalService';
 import { syncService } from '../../services/syncService';
 import { CategoryIcon } from '../../components/CategoryIcon';
 import { BankIcon } from '../../components/BankIcon';
@@ -20,7 +22,7 @@ import { getCategory } from '../../constants/categories';
 import { getBankCode, niceName } from '../../constants/bankBrand';
 import { isCashProfile } from '../../services/cashService';
 import { AccountPickerSheet } from './AccountPickerSheet';
-import { saveGlobal, refreshIncomeRecords, type ScanRowResult } from './globalScanService';
+import { saveGlobal, type ScanRowResult } from './globalScanService';
 import {
   balanceFlows,
   buildReviewItems,
@@ -62,6 +64,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
   const heading = { fontFamily: display, fontWeight: display ? undefined : ('800' as const) };
   const storeAccounts = useBankStore((s) => s.bankProfiles);
   const accounts = useMemo(() => storeAccounts || [], [storeAccounts]);
+  const goals = useGoalsStore((s) => s.goals);
 
   // Mounted fresh for each scan (AddTransactionHub renders it only while reviewing)
   const [items, setItems] = useState<ReviewItem[]>(() => buildReviewItems(rows));
@@ -206,8 +209,22 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
     setErrorText('');
     try {
       const res = await saveGlobal(buildSavePayload(items, updateBalance, Object.values(rules)));
-      await syncService.sync();
-      await refreshIncomeRecords();
+      await syncService.syncAfterWrite();
+      // Rows tagged into a goal: link the rows the server just saved
+      await goalService
+        .linkImported(
+          selected
+            .filter((i) => i.kind === 'row' && i.goal)
+            .map((i) => ({
+              type: i.type,
+              accountId: i.accountId,
+              tag: getCategory(i.category).id,
+              amount: parseFloat(i.amount),
+              timestamp: new Date(`${i.date}T${(i.time || '12:00').trim().slice(0, 5)}:00`).getTime(),
+              link: i.goal,
+            })),
+        )
+        .catch(() => 0);
       const names = res.accounts
         .filter((a) => a.addedTransactionsCount + a.addedIncomeCount > 0)
         .map((a) => short(a.bankProfileId))
@@ -487,9 +504,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
 
             {done ? (
               <Animated.View entering={FadeIn.duration(200)} style={s.successWrap}>
-                <Animated.View entering={ZoomIn.springify().damping(12)} style={[s.successCircle, { backgroundColor: FOREST }]}>
-                  <Feather name="check" size={44} color={LIME} />
-                </Animated.View>
+                <SuccessCheck />
                 <Text style={[s.successTitle, { color: ink }, heading]}>
                   {done.count > 0 ? `${done.count} transaction${done.count === 1 ? '' : 's'} added` : 'Import complete'}
                 </Text>
@@ -651,11 +666,13 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
           visible
           onClose={() => setTagFor(null)}
           selectedTag={tagRow.category}
-          onSelectTag={(tag: string) => {
-            update(tagRow.key, { category: tag });
+          onSelectTag={(tag, _rule, extra) => {
+            update(tagRow.key, { category: tag, ...(extra && 'goal' in extra ? { goal: extra.goal ?? null } : {}) });
             setTagFor(null);
           }}
           merchantName={tagRow.merchant || undefined}
+          transactionType={tagRow.type}
+          goal={tagRow.kind === 'row' ? { goals, ownAccountId: tagRow.accountId, amount: parseFloat(tagRow.amount) || 0, initial: tagRow.goal ?? null, counted: false } : undefined}
           isDark={isDark}
           colors={colors}
         />
@@ -742,7 +759,6 @@ const s = StyleSheet.create({
   ctaText: { fontSize: 16, fontWeight: '700' },
 
   successWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },
-  successCircle: { width: 96, height: 96, borderRadius: 48, alignItems: 'center', justifyContent: 'center' },
   successTitle: { fontSize: 24, letterSpacing: -0.5, marginTop: 22, textAlign: 'center' },
   successSub: { fontSize: 14, marginTop: 6, textAlign: 'center' },
   successNote: { fontSize: 13, fontWeight: '600', marginTop: 14, textAlign: 'center' },

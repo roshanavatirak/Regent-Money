@@ -128,6 +128,42 @@ function applyRateLimit(err: any, response: Response, errData: any) {
   err.message = `Too many attempts. Try again in ${Math.ceil(seconds)}s.`;
 }
 
+/** An error from the Set / Change password steps, with what the screen needs to show. */
+export type PasswordStepError = Error & { code?: string; triesLeft?: number; retryAfterSeconds?: number; offline?: boolean };
+
+/** POSTs one Set / Change password step. Throws a PasswordStepError the screen can show as is. */
+async function passwordRequest(path: string, body: object): Promise<any> {
+  let response: Response;
+  try {
+    response = await fetch(`${BACKEND_URL}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenStore.getAccessToken() ?? ''}` },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    const err: PasswordStepError = new Error('No connection. Check your internet and try again.');
+    err.offline = true;
+    throw err;
+  }
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) return data;
+
+  const message = Array.isArray(data?.message) ? data.message[0] : data?.message;
+  const err: PasswordStepError = new Error(
+    typeof message === 'string' && message ? message : 'Something went wrong. Please try again.',
+  );
+  err.code = data?.code;
+  if (typeof data?.triesLeft === 'number') err.triesLeft = data.triesLeft;
+  if (Number(data?.retryAfterSeconds) > 0) err.retryAfterSeconds = Math.ceil(Number(data.retryAfterSeconds));
+  if (response.status === 429 && !data?.code) {
+    // the per-minute throttle, not one of the code limits
+    const fromHeader = Number(response.headers?.get?.('Retry-After'));
+    err.retryAfterSeconds = fromHeader > 0 ? Math.ceil(fromHeader) : 60;
+    err.message = 'Too many tries. Please wait a minute.';
+  }
+  throw err;
+}
+
 /**
  * What the app sends with "I agree": the versions of the Terms and Privacy policy it showed,
  * the language it showed them in, the 18+ confirmation, and the app version (proof of consent,
@@ -670,6 +706,33 @@ export const authService = {
   },
 
   /**
+   * Set or change the password from Settings, step 1: emails a 6-digit code to the account.
+   * Throws an Error with `code` and `retryAfterSeconds` when a limit is hit.
+   */
+  async sendPasswordCode(): Promise<{ sentTo: string; expiresInSeconds: number; retryAfterSeconds: number }> {
+    return passwordRequest('/auth/password/code', {});
+  },
+
+  /** Step 2: checks the code. Gives a one-time ticket, or throws with `code` and `triesLeft`. */
+  async verifyPasswordCode(code: string): Promise<{ ticket: string; expiresInSeconds: number }> {
+    return passwordRequest('/auth/password/code/verify', { code });
+  },
+
+  /**
+   * Step 3: saves the new password. The server signs out other devices and sends this phone a
+   * fresh session, which is saved here so it stays signed in.
+   */
+  async savePassword(ticket: string, newPassword: string): Promise<{ changed: boolean }> {
+    const rememberMe = mmkvStorage.getBoolean?.('auth_remember_me') ?? true;
+    const data = await passwordRequest('/auth/password', { ticket, newPassword, rememberMe });
+    const userId = useAuthStore.getState().user?.id ?? mmkvStorage.getString(SESSION_KEY);
+    if (data.accessToken) saveSession(data, userId);
+    // updateUser also saves the cached profile
+    useAuthStore.getState().updateUser({ hasPassword: true, passwordChangedAt: data.passwordChangedAt ?? Date.now() });
+    return { changed: !!data.changed };
+  },
+
+  /**
    * Update user personal/financial profile
    */
   async updateProfile(fields: {
@@ -897,6 +960,8 @@ export const authService = {
       useTransactionStore.getState().setTransactions([]);
       useIncomeStore.getState().setIncomeRecords([]);
       useBankStore.getState().setBankProfiles([]);
+      // Loaded here, not at the top: pfService uses apiClient, which uses this file
+      require('../features/pf/pfService').usePfStore.getState().clear();
       useBudgetStore.getState().setBudgets([]);
       useGoalsStore.getState().setGoals([]);
       useAnalyticsStore.getState().setSnapshots([]);

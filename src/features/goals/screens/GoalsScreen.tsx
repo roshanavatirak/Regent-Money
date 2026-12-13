@@ -5,7 +5,7 @@
 
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
-import Animated, { FadeIn, FadeInDown, FadeOut, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeInDown, FadeOut } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -13,15 +13,15 @@ import * as Font from 'expo-font';
 import { useTheme, useGoalsStore } from '../../../store';
 import { useSyncDb } from '../../../services/useSyncDb';
 import type { Goal } from '../services/goalPacingService';
-import { getGoalPacing, getSaved, getAccountStreak, getLoggedThisMonth } from '../services/goalPacingService';
+import { getGoalPacing, getSaved, getAccountStreak, getLoggedThisMonth, normalizeTargetYearMonth } from '../services/goalPacingService';
 import { formatIndianCompactRupees, formatIndianFullRupees } from '../services/goalNudgeTemplates';
-import { GoalCoverPreset } from '../services/goalIllustrationMap';
 import { GoalCard } from '../components/GoalCard';
 import { GoalEmptyState } from '../components/GoalEmptyState';
 import { LogSavingsBottomSheet } from '../components/LogSavingsBottomSheet';
 import { GoalImagePickerModal } from '../components/GoalImagePickerModal';
 import { CreateGoalModal } from '../../../navigation/CreateGoalModal';
 import { GoalDetailModal } from '../../../navigation/GoalDetailModal';
+import { GoalHistoryModal } from '../components/GoalHistoryModal';
 import { goalService } from '../../../services/goalService';
 
 const FOREST = '#0B3D2C';
@@ -61,19 +61,6 @@ const useCountUp = (target: number, duration = 800) => {
   return v;
 };
 
-const Bar: React.FC<{ pct: number; color: string; track: string; height?: number }> = ({ pct, color, track, height = 6 }) => {
-  const w = useSharedValue(0);
-  useEffect(() => {
-    w.value = withTiming(Math.max(0, Math.min(100, pct)), { duration: 800, easing: Easing.out(Easing.cubic) });
-  }, [pct]);
-  const style = useAnimatedStyle(() => ({ width: `${w.value}%` }));
-  return (
-    <View style={{ height, borderRadius: height / 2, backgroundColor: track, overflow: 'hidden' }}>
-      <Animated.View style={[{ height, borderRadius: height / 2, backgroundColor: color }, style]} />
-    </View>
-  );
-};
-
 export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) => {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
@@ -85,17 +72,25 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
   const updateGoal = useGoalsStore((s) => s.updateGoal);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [startCat, setStartCat] = useState<string | undefined>(undefined);
   const [selectedGoal, setSelectedGoal] = useState<Goal | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [logGoal, setLogGoal] = useState<Goal | null>(null);
   const [imageGoal, setImageGoal] = useState<Goal | null>(null);
   const [dismissedNudge, setDismissedNudge] = useState<string | null>(null);
   const [filter, setFilter] = useState<'active' | 'attention'>('active');
-  const [completedOpen, setCompletedOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  // A payment opened from a goal's history: coming back reopens that goal
+  const reopenGoal = useRef(false);
 
   useFocusEffect(
     useCallback(() => {
       syncIfStale();
+      if (reopenGoal.current) {
+        reopenGoal.current = false;
+        setDetailOpen(true);
+      }
     }, [syncIfStale])
   );
 
@@ -141,6 +136,25 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
   }, [goals]);
 
   const animatedTotal = useCountUp(summary.totalSaved);
+
+  // Active goals in arrival order: the hero's route stops and the lead ticket
+  const byArrival = useMemo(
+    () => [...active].sort((a, b) => normalizeTargetYearMonth(a.goal.targetDate).localeCompare(normalizeTargetYearMonth(b.goal.targetDate))),
+    [active]
+  );
+  const leadId = byArrival[0]?.goal.id;
+  const stops = useMemo(() => {
+    const thisYear = new Date().getFullYear();
+    return byArrival.slice(0, 4).map(({ goal }, i) => {
+      const ym = normalizeTargetYearMonth(goal.targetDate);
+      const [y, m] = ym.split('-').map(Number);
+      const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1];
+      const when = goal.isMilestoneBased || goal.category === 'wealth_stash' ? 'open' : y <= thisYear + 1 ? mon : `${mon} \u2019${String(y).slice(2)}`;
+      const word = (goal.name || '').split(' ')[0] || 'Goal';
+      const short = word.length > 8 ? `${word.slice(0, 7)}\u2026` : word;
+      return { id: goal.id, label: `${short} · ${when}`, first: i === 0 };
+    });
+  }, [byArrival]);
 
   // One nudge: protect the streak first, then the goal that's furthest behind
   const nudge = useMemo(() => {
@@ -197,8 +211,6 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
   const accent = isDark ? LIME : FOREST;
   const accentFg = isDark ? FOREST : LIME;
   const overallPct = summary.totalTarget > 0 ? Math.round((summary.totalSaved / summary.totalTarget) * 100) : 0;
-  const monthPct = summary.monthNeeded > 0 ? (summary.monthLogged / summary.monthNeeded) * 100 : summary.monthLogged > 0 ? 100 : 0;
-  const monthDone = summary.monthNeeded > 0 && summary.monthLogged >= summary.monthNeeded;
 
   return (
     <View style={{ flex: 1, backgroundColor: pageBg }}>
@@ -213,52 +225,78 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
       >
         <View style={s.titleRow}>
           <Text style={[s.pageTitle, { color: ink }, heading]}>Goals</Text>
-          <Pressable onPress={() => setCreateOpen(true)} style={({ pressed }) => [s.plus, { backgroundColor: accent }, pressed && { transform: [{ scale: 0.94 }] }]} accessibilityLabel="New goal">
+          <View style={s.titleActions}>
+          {completed.length > 0 && (
+            <Pressable onPress={() => setHistoryOpen(true)} style={({ pressed }) => [s.plus, { backgroundColor: surface, borderWidth: 1, borderColor: line }, pressed && { transform: [{ scale: 0.94 }] }]} accessibilityLabel="Goal history">
+              <Feather name="clock" size={17} color={ink} />
+            </Pressable>
+          )}
+          <Pressable onPress={() => { setStartCat(undefined); setCreateOpen(true); }} style={({ pressed }) => [s.plus, { backgroundColor: accent }, pressed && { transform: [{ scale: 0.94 }] }]} accessibilityLabel="New goal">
             <Feather name="plus" size={18} color={accentFg} />
           </Pressable>
+          </View>
         </View>
 
         {goals.length === 0 ? (
           <GoalEmptyState
-            onSelectStarter={(_p: GoalCoverPreset) => setCreateOpen(true)}
-            onCreateCustom={() => setCreateOpen(true)}
+            onPlan={(id) => {
+              setStartCat(id);
+              setCreateOpen(true);
+            }}
           />
         ) : (
           <>
-            {/* Compact Hero Card */}
+            {/* Hero: total saved, then each goal as a stop on one route from today */}
             <Animated.View entering={FadeInDown.duration(380)} style={s.hero}>
               <View pointerEvents="none" style={s.heroRing} />
               <View style={s.heroTop}>
-                <Text style={s.heroLabel}>
-                  Saved for {goals.length} goal{goals.length === 1 ? '' : 's'}
-                </Text>
-                {summary.streak > 0 && (
-                  <View style={s.streakPill}>
-                    <Feather name="zap" size={11} color="#FFB86B" />
-                    <Text style={s.streakText}>{summary.streak} mo streak</Text>
-                  </View>
-                )}
-              </View>
-              <Text style={[s.heroTotal, heading]} numberOfLines={1} adjustsFontSizeToFit>
-                {formatIndianFullRupees(Math.round(animatedTotal))}
-              </Text>
-              <Text style={s.heroSub}>
-                {overallPct}% of {formatIndianCompactRupees(summary.totalTarget)}
-              </Text>
-
-              {/* Compact Month Progress */}
-              <View style={s.monthBarWrap}>
-                <View style={s.monthRow}>
-                  <Text style={s.monthLabel}>
-                    This month: <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{formatIndianFullRupees(summary.monthLogged)}</Text>
-                    {summary.monthNeeded > 0 ? ` of ${formatIndianCompactRupees(summary.monthNeeded)}` : ''}
+                <View style={{ flex: 1 }}>
+                  <Text style={s.heroLabel}>
+                    Saved across {goals.length} goal{goals.length === 1 ? '' : 's'}
                   </Text>
-                  {monthDone && <Text style={s.monthHint}>Plan done</Text>}
+                  <Text style={[s.heroTotal, heading]} numberOfLines={1} adjustsFontSizeToFit>
+                    {formatIndianFullRupees(Math.round(animatedTotal))}
+                  </Text>
                 </View>
-                <View style={{ marginTop: 6 }}>
-                  <Bar pct={monthPct} color={LIME} track="rgba(255,255,255,0.14)" height={5} />
+                <View style={{ alignItems: 'flex-end', paddingBottom: 4 }}>
+                  {summary.streak > 0 && (
+                    <View style={s.streakPill}>
+                      <Feather name="zap" size={11} color="#FFB86B" />
+                      <Text style={s.streakText}>{summary.streak} mo</Text>
+                    </View>
+                  )}
+                  <Text style={[s.monthHint, { marginTop: 6 }]}>
+                    {summary.monthNeeded > 0
+                      ? summary.monthLogged >= summary.monthNeeded
+                        ? 'This month done'
+                        : `${formatIndianCompactRupees(summary.monthNeeded - summary.monthLogged)} left this month`
+                      : `${overallPct}% of ${formatIndianCompactRupees(summary.totalTarget)}`}
+                  </Text>
                 </View>
               </View>
+
+              {stops.length > 0 && (
+                <View style={s.route}>
+                  <View style={s.routeDash} />
+                  <View style={s.todayDot} />
+                  <Text style={[s.stopText, { left: 0, color: LIME }]}>Today</Text>
+                  {stops.map((st, i) => {
+                    const last = i === stops.length - 1;
+                    const left = `${((i + 1) / stops.length) * 100}%` as const;
+                    return (
+                      <React.Fragment key={st.id}>
+                        <View style={[s.stopDot, last ? { right: 0 } : { left, marginLeft: -8 }, { borderColor: st.first ? '#FFFFFF' : '#B5CEC1' }]} />
+                        <Text
+                          style={[s.stopText, last ? { right: 0, textAlign: 'right' } : { left, marginLeft: -40, width: 80, textAlign: 'center' }, { color: st.first ? '#FFFFFF' : '#D9E7DF' }]}
+                          numberOfLines={1}
+                        >
+                          {st.label}
+                        </Text>
+                      </React.Fragment>
+                    );
+                  })}
+                </View>
+              )}
             </Animated.View>
 
             {/* One nudge */}
@@ -312,7 +350,7 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
             <View style={{ gap: 12 }}>
               {shownActive.map(({ goal }, i) => (
                 <Animated.View key={goal.id} entering={FadeInDown.delay(80 + i * 70).duration(400)}>
-                  <GoalCard goal={goal} onPress={() => openDetail(goal)} onLogSavings={setLogGoal} onEditImage={setImageGoal} />
+                  <GoalCard goal={goal} lead={goal.id === leadId} onPress={() => openDetail(goal)} onLogSavings={setLogGoal} onEditImage={setImageGoal} />
                 </Animated.View>
               ))}
               {active.length === 0 && (
@@ -330,10 +368,10 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
             {completed.length > 0 && (
               <View style={{ marginTop: 16 }}>
                 <Pressable
-                  onPress={() => setCompletedOpen((v) => !v)}
+                  onPress={() => setHistoryOpen(true)}
                   style={[s.completedRow, { backgroundColor: surface, borderColor: line }]}
                   accessibilityRole="button"
-                  accessibilityState={{ expanded: completedOpen }}
+                  accessibilityLabel="Goal history"
                 >
                   <View style={[s.trophy, { backgroundColor: isDark ? 'rgba(212,160,23,0.18)' : '#FFF4D6' }]}>
                     <Feather name="award" size={18} color="#B8860B" />
@@ -346,22 +384,23 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
                       {completed.map((g) => g.name).join(', ')}
                     </Text>
                   </View>
-                  <Feather name={completedOpen ? 'chevron-up' : 'chevron-down'} size={18} color={muted} />
+                  <Feather name="chevron-right" size={18} color={muted} />
                 </Pressable>
-                {completedOpen && (
-                  <View style={{ gap: 12, marginTop: 12 }}>
-                    {completed.map((g) => (
-                      <Animated.View key={g.id} entering={FadeIn.duration(250)}>
-                        <GoalCard goal={g} onPress={() => openDetail(g)} onEditImage={setImageGoal} />
-                      </Animated.View>
-                    ))}
-                  </View>
-                )}
               </View>
             )}
           </>
         )}
       </ScrollView>
+
+      <GoalHistoryModal
+        visible={historyOpen}
+        goals={goals}
+        onClose={() => setHistoryOpen(false)}
+        onOpenGoal={(g) => {
+          setHistoryOpen(false);
+          openDetail(g);
+        }}
+      />
 
       <LogSavingsBottomSheet goal={logGoal} visible={Boolean(logGoal)} onClose={() => setLogGoal(null)} />
 
@@ -372,9 +411,21 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
           setDetailOpen(false);
           setSelectedGoal(null);
         }}
+        onOpenPayment={() => {
+          reopenGoal.current = true;
+          setDetailOpen(false);
+        }}
       />
 
-      <CreateGoalModal visible={createOpen} onClose={() => setCreateOpen(false)} />
+      <CreateGoalModal
+        key={startCat ?? 'new'}
+        visible={createOpen}
+        startCategoryId={startCat}
+        onClose={() => {
+          setCreateOpen(false);
+          setStartCat(undefined);
+        }}
+      />
 
       <GoalImagePickerModal
         goal={imageGoal}
@@ -391,20 +442,22 @@ export const GoalsScreen: React.FC<GoalsScreenProps> = ({ AppTopBarComponent }) 
 const s = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 2 },
   pageTitle: { fontSize: 24, letterSpacing: -0.5 },
+  titleActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   plus: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 
-  hero: { marginTop: 10, borderRadius: 20, backgroundColor: FOREST, paddingHorizontal: 16, paddingVertical: 14, overflow: 'hidden' },
+  hero: { marginTop: 14, borderRadius: 26, backgroundColor: FOREST, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 16, overflow: 'hidden' },
   heroRing: { position: 'absolute', width: 180, height: 180, borderRadius: 90, borderWidth: 1, borderColor: 'rgba(184,243,107,0.14)', right: -60, top: -80 },
-  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  heroTop: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12 },
   heroLabel: { color: '#B5CEC1', fontSize: 12 },
   streakPill: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 22, paddingHorizontal: 8, borderRadius: 11, backgroundColor: 'rgba(255,255,255,0.12)' },
   streakText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
-  heroTotal: { color: '#FFFFFF', fontSize: 26, letterSpacing: -0.6, marginTop: 4, fontVariant: ['tabular-nums'] },
-  heroSub: { color: '#D9E7DF', fontSize: 12, marginTop: 1 },
-  monthBarWrap: { marginTop: 10 },
-  monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  monthLabel: { color: '#B5CEC1', fontSize: 11.5 },
-  monthHint: { color: LIME, fontSize: 11, fontWeight: '700' },
+  heroTotal: { color: '#FFFFFF', fontSize: 28, letterSpacing: -0.6, marginTop: 2, fontVariant: ['tabular-nums'] },
+  monthHint: { color: LIME, fontSize: 11.5, fontWeight: '700' },
+  route: { height: 54, marginTop: 16 },
+  routeDash: { position: 'absolute', left: 0, right: 0, top: 9, borderTopWidth: 2, borderStyle: 'dashed', borderColor: 'rgba(181,206,193,0.35)' },
+  todayDot: { position: 'absolute', left: 0, top: 1, width: 18, height: 18, borderRadius: 9, backgroundColor: LIME, borderWidth: 4, borderColor: 'rgba(184,243,107,0.35)' },
+  stopDot: { position: 'absolute', top: 2, width: 16, height: 16, borderRadius: 8, backgroundColor: FOREST, borderWidth: 2 },
+  stopText: { position: 'absolute', top: 30, fontSize: 11, fontWeight: '600' },
 
   nudge: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 18, padding: 12, marginTop: 10 },
   nudgeIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },

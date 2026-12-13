@@ -40,7 +40,7 @@ const HOW_IT_WORKS: { icon: keyof typeof Feather.glyphMap; tone: Tone; title: st
     icon: 'message-square',
     tone: 'green',
     title: 'Only bank messages',
-    detail: 'Regent reads SMS only from known bank senders and any you add. Never personal chats or OTPs.',
+    detail: 'Regent reads SMS only from known bank senders, any you add, and EPFO when you have an EPFO account. Never personal chats or OTPs.',
   },
   {
     icon: 'smartphone',

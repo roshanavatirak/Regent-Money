@@ -1,0 +1,138 @@
+{
+  "_comment": "Bank alert emails for src/services/emailParser.ts and backend/src/sync/email/email-parser.util.ts. Written by hand in the style of real alerts: no real email text, names or numbers. Times are local (no Z). expected: null means the email must be ignored. Only the listed fields are compared.",
+  "cases": [
+    {
+      "name": "Kotak UPI debit, plain paragraph with OTP warning footer",
+      "bankName": "Kotak",
+      "smsSender": "KOTAKB",
+      "senderDomain": "kotak.com",
+      "messageId": "<kotak-1@kotak.com>",
+      "receivedAt": "2026-12-11T14:06:10",
+      "html": "<html><head><style>p{color:red}</style></head><body><p>Dear Customer,</p><p>Rs.400.00 is debited from your Kotak Bank Ac X1234 to VPA swiggy@icici on 11-12-26 at 14:05:22. UPI Ref No 634512345678.</p><p>Not you? Call 18602662666 or SMS BLOCK to 9971056767. Never share your OTP, PIN or password with anyone.</p><p>Regards,<br>Kotak Mahindra Bank</p></body></html>",
+      "expected": {
+        "amount": 400,
+        "type": "debit",
+        "accountSuffix": "1234",
+        "referenceId": "634512345678",
+        "timestamp": "2026-12-11T14:05:22",
+        "timeApprox": false,
+        "counterpartyKey": "vpa:swiggy@icici"
+      }
+    },
+    {
+      "name": "HDFC UPI debit inside a table, date only (same day as received)",
+      "bankName": "HDFC",
+      "smsSender": "HDFCBK",
+      "senderDomain": "hdfcbank.net",
+      "messageId": "<hdfc-1@hdfcbank.net>",
+      "receivedAt": "2026-12-11T09:12:00",
+      "html": "<table><tr><td>Dear Customer,</td></tr><tr><td>Rs.400.00 has been debited from account **1234 to VPA swiggy.stores@axb SWIGGY on 11-12-26. Your UPI transaction reference number is 634512345679.</td></tr><tr><td>If you did not authorize this transaction, please report it immediately by calling 18002586161 or SMS BLOCK UPI to 7308080808.</td></tr><tr><td>Warm Regards,<br/>HDFC Bank</td></tr></table>",
+      "expected": {
+        "amount": 400,
+        "type": "debit",
+        "accountSuffix": "1234",
+        "referenceId": "634512345679",
+        "timestamp": "2026-12-11T09:12:00",
+        "timeApprox": true
+      }
+    },
+    {
+      "name": "HDFC credit card spend with time",
+      "bankName": "HDFC",
+      "smsSender": "HDFCBK",
+      "senderDomain": "hdfcbank.net",
+      "messageId": "<hdfc-2@hdfcbank.net>",
+      "receivedAt": "2026-12-10T20:16:30",
+      "html": "<div>Dear Card Member,</div><div>Thank you for using your HDFC Bank Credit Card ending 5678 for Rs 1,299.00 at AMAZON on 10-12-2026 20:15:43.</div><div>Authorization code:- 012345</div><div>Never share your card number, CVV or OTP with anyone.</div>",
+      "expected": {
+        "amount": 1299,
+        "type": "debit",
+        "accountSuffix": "5678",
+        "timestamp": "2026-12-10T20:15:43",
+        "timeApprox": false,
+        "kind": "card_spend",
+        "merchant": "Amazon"
+      }
+    },
+    {
+      "name": "ICICI NEFT credit with available balance, month-name date",
+      "bankName": "ICICI",
+      "smsSender": "ICICIB",
+      "senderDomain": "icicibank.com",
+      "messageId": "<icici-1@icicibank.com>",
+      "receivedAt": "2026-12-01T11:40:00",
+      "html": "<p>Dear Customer,</p><p>Your ICICI Bank Account XX1234 has been credited with Rs 25,000.00 on 01-Dec-26. Info: NEFT-ACME PVT LTD. The Available Balance is Rs 52,340.10.</p><p>Please call our 24x7 Customer Care if you have not done this transaction.</p>",
+      "expected": {
+        "amount": 25000,
+        "type": "credit",
+        "accountSuffix": "1234",
+        "availableBalance": 52340.1,
+        "timestamp": "2026-12-01T11:40:00",
+        "timeApprox": true
+      }
+    },
+    {
+      "name": "Axis debit, label and value table rows",
+      "bankName": "Axis",
+      "smsSender": "AXISBK",
+      "senderDomain": "axisbank.com",
+      "messageId": "<axis-1@axisbank.com>",
+      "receivedAt": "2026-12-11T09:31:00",
+      "html": "<table><tr><td>Dear Customer,</td></tr><tr><td>Thank you for banking with us. We wish to inform you that INR 250.00 has been debited from your A/c no. XX1234 on 11-12-26, 09:30:11 IST by UPI/P2M/634512345680/ZOMATO.</td></tr><tr><td>Always open to help you.</td></tr><tr><td>Regards, Axis Bank Ltd.</td></tr></table>",
+      "expected": {
+        "amount": 250,
+        "type": "debit",
+        "accountSuffix": "1234",
+        "timestamp": "2026-12-11T09:30:11",
+        "timeApprox": false,
+        "referenceId": "634512345680",
+        "merchant": "Zomato"
+      }
+    },
+    {
+      "name": "SBI debit, plain text body",
+      "bankName": "SBI",
+      "smsSender": "SBIINB",
+      "senderDomain": "alerts.sbi.co.in",
+      "messageId": "<sbi-1@alerts.sbi.co.in>",
+      "receivedAt": "2026-12-09T18:02:00",
+      "text": "Dear Customer,\r\nYour A/C XXXXX1234 has a debit by transfer of Rs 1,500.00 on 09/12/26. Avl Bal Rs 8,240.55.\r\nIf not done by you, call 1800111109.\r\nThis is a system generated mail, please do not reply.",
+      "expected": {
+        "amount": 1500,
+        "type": "debit",
+        "accountSuffix": "1234",
+        "timeApprox": true
+      }
+    },
+    {
+      "name": "Marketing email from a bank domain is ignored",
+      "bankName": "HDFC",
+      "smsSender": "HDFCBK",
+      "senderDomain": "hdfcbank.net",
+      "messageId": "<hdfc-promo@hdfcbank.net>",
+      "receivedAt": "2026-12-11T10:00:00",
+      "html": "<p>Dear Customer,</p><p>Congratulations! You are eligible for a pre-approved loan of Rs 5,00,000. Apply now and get funds in 10 seconds.</p>",
+      "expected": null
+    },
+    {
+      "name": "OTP email is ignored",
+      "bankName": "ICICI",
+      "smsSender": "ICICIB",
+      "senderDomain": "icicibank.com",
+      "messageId": "<icici-otp@icicibank.com>",
+      "receivedAt": "2026-12-11T10:00:00",
+      "html": "<p>Dear Customer,</p><p>123456 is the One Time Password for your transaction of Rs 2,000.00 at FLIPKART. Valid for 10 minutes. Do not share it with anyone.</p>",
+      "expected": null
+    },
+    {
+      "name": "Failed transaction is ignored",
+      "bankName": "Kotak",
+      "smsSender": "KOTAKB",
+      "senderDomain": "kotak.com",
+      "messageId": "<kotak-failed@kotak.com>",
+      "receivedAt": "2026-12-11T10:00:00",
+      "html": "<p>Dear Customer,</p><p>Your UPI transaction of Rs.400.00 to VPA swiggy@icici on 11-12-26 has failed. Any amount debited will be reversed.</p>",
+      "expected": null
+    }
+  ]
+}

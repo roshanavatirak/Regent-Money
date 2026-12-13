@@ -22,6 +22,10 @@ import { AiModule } from '../ai/ai.module';
 import { RedisModule } from '../redis/redis.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { CryptoModule } from '../crypto/crypto.module';
+import { MailboxAdminController, MailboxController } from './email/mailbox.controller';
+import { MailboxService } from './email/mailbox.service';
+import { PfController } from './pf/pf.controller';
+import { PfService } from './pf/pf.service';
 
 @Module({
   imports: [
@@ -44,7 +48,7 @@ import { CryptoModule } from '../crypto/crypto.module';
     NotificationsModule,
     CryptoModule,
   ],
-  providers: [SyncService, GlobalScanService, TombstonePurgeService, SyncVersionInterceptor, SyncCanaryService],
-  controllers: [SyncController],
+  providers: [SyncService, GlobalScanService, TombstonePurgeService, SyncVersionInterceptor, SyncCanaryService, MailboxService, PfService],
+  controllers: [SyncController, MailboxController, MailboxAdminController, PfController],
 })
 export class SyncModule {}

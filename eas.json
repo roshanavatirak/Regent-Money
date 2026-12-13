@@ -18,7 +18,8 @@
         "EXPO_PUBLIC_BACKEND_FALLBACK_URL": "https://regent-money.onrender.com",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "55231273460-epfomp35a43c6d15bhilb92i6btl6jt9.apps.googleusercontent.com",
         "EXPO_PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAFS21ZDrV2b2WG7k",
-        "EXPO_PUBLIC_PAYMENT_NOTIFICATIONS": "1"
+        "EXPO_PUBLIC_PAYMENT_NOTIFICATIONS": "1",
+        "EXPO_PUBLIC_MS_CLIENT_ID": "41a03ad2-409f-4786-b41e-f7fdeb4c93e0"
       },
       "channel": "preview"
     },
@@ -28,7 +29,8 @@
         "EXPO_PUBLIC_BACKEND_FALLBACK_URL": "https://regent-money.onrender.com",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "55231273460-epfomp35a43c6d15bhilb92i6btl6jt9.apps.googleusercontent.com",
         "EXPO_PUBLIC_TURNSTILE_SITE_KEY": "0x4AAAAAAFS21ZDrV2b2WG7k",
-        "EXPO_PUBLIC_PAYMENT_NOTIFICATIONS": "1"
+        "EXPO_PUBLIC_PAYMENT_NOTIFICATIONS": "1",
+        "EXPO_PUBLIC_MS_CLIENT_ID": "41a03ad2-409f-4786-b41e-f7fdeb4c93e0"
       },
       "channel": "production"
     }

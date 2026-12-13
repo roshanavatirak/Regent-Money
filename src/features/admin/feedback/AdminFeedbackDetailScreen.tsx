@@ -2,6 +2,7 @@
 // device details, and the team reply the sender sees in the app.
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { RupeeRefreshScrollView } from '../../../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -10,7 +11,6 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  RefreshControl,
   Platform,
   Image,
   Modal,
@@ -180,10 +180,12 @@ export const AdminFeedbackDetailScreen: React.FC = () => {
   return (
     <View style={[styles.container, { backgroundColor: p.bg }]}>
       {topBar}
-      <KeyboardScreen
+      <RupeeRefreshScrollView
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 40 }}
           showsVerticalScrollIndicator={false}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={accent} />}
+          refreshing={refreshing}
+        onRefresh={() => { setRefreshing(true); load(); }}
+        as={KeyboardScreen}
         >
           {/* Title block */}
           <View style={{ paddingHorizontal: 4, gap: 10, marginTop: 4 }}>
@@ -396,7 +398,7 @@ export const AdminFeedbackDetailScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
           </View>
-      </KeyboardScreen>
+      </RupeeRefreshScrollView>
 
       <FeedbackUpdateSheet key={sheetKey} visible={sheetOpen} item={item} onClose={() => setSheetOpen(false)} onSave={saveUpdate} />
 

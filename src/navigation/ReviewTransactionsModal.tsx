@@ -12,7 +12,9 @@ import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useTransactionStore, useIncomeStore } from '../store';
+import { useTheme, useTransactionStore, useIncomeStore, useGoalsStore } from '../store';
+import { goalService } from '../services/goalService';
+import type { PaymentGoalLink } from '../features/goals/goalLink';
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { getBackendUrl } from '../config/api';
@@ -48,6 +50,8 @@ export interface EditableTransactionItem {
   sourceWhen?: string;
   selected: boolean;
   duplicate: boolean;
+  /** Picked on the tag sheet: add to / take out of a goal kept in this account. */
+  goal?: PaymentGoalLink | null;
 }
 
 export interface ReviewTransactionsModalProps {
@@ -171,6 +175,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
 
   const existing = useTransactionStore((s) => s.transactions);
   const existingIncome = useIncomeStore((s) => s.incomeRecords);
+  const goals = useGoalsStore((s) => s.goals);
   const [items, setItems] = useState<EditableTransactionItem[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [updateBalance, setUpdateBalance] = useState(true);
@@ -323,6 +328,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
     try {
       const token = authService.getAccessToken();
       if (!token) throw new Error('Sign in again to import.');
+      const stamps: number[] = [];
       const payload = {
         bankProfileId: bank.id,
         applyBalanceChange: updateBalance,
@@ -330,6 +336,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
           const p = parseRowDate(it.date, it.time, idx);
           // An SMS keeps its exact second: the server tells two payments apart by it
           const keepTime = fromSms && it.sourceTimestamp && it.sourceWhen === `${it.date} ${it.time}`;
+          stamps[idx] = keepTime ? (it.sourceTimestamp as number) : (p.timestamp ?? p.date.getTime());
           return {
             amount: parseFloat(it.amount),
             type: it.type,
@@ -359,6 +366,19 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
         throw new Error(Array.isArray(raw) ? raw.join('\n') : typeof raw === 'string' ? raw : 'Couldn’t import these transactions.');
       }
       await syncService.sync();
+      // Lines tagged into a goal: link the rows the server just saved
+      await goalService
+        .linkImported(
+          selected.map((it, idx) => ({
+            type: it.type,
+            accountId: bank.id,
+            tag: getCategory(it.category).id,
+            amount: parseFloat(it.amount),
+            timestamp: stamps[idx],
+            link: it.goal,
+          })),
+        )
+        .catch(() => 0);
       onConfirmSuccess({
         addedTransactionsCount: json.addedTransactionsCount || 0,
         addedIncomeCount: json.addedIncomeCount || 0,
@@ -682,11 +702,13 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
           visible
           onClose={() => setTagFor(null)}
           selectedTag={tagRow.category}
-          onSelectTag={(tag: string) => {
-            update(tagRow.id, { category: tag });
+          onSelectTag={(tag, _rule, extra) => {
+            update(tagRow.id, { category: tag, ...(extra && 'goal' in extra ? { goal: extra.goal ?? null } : {}) });
             setTagFor(null);
           }}
           merchantName={tagRow.merchant || undefined}
+          transactionType={tagRow.type}
+          goal={{ goals, ownAccountId: bank?.id ?? null, amount: parseFloat(tagRow.amount) || 0, initial: tagRow.goal ?? null, counted: false }}
           isDark={isDark}
           colors={colors}
         />

@@ -72,7 +72,7 @@ export const DELETE_ACCOUNT_URL = DEFAULT_CONTACT_INFO.deleteAccountUrl;
  * backend/src/privacy/legal-versions.ts. Raise a version only for a material change.
  */
 export const TERMS_VERSION = '2.5';
-export const PRIVACY_VERSION = '2.9';
+export const PRIVACY_VERSION = '2.10';
 
 /** What changed in the current versions, shown when someone who agreed to older ones is asked again. */
 export function legalChanges(lang: LegalLanguage = 'en'): string[] {
@@ -80,6 +80,7 @@ export function legalChanges(lang: LegalLanguage = 'en'): string[] {
 }
 
 export const LEGAL_CHANGES: string[] = [
+  'You can now connect Gmail or Outlook so Regent adds payments from your bank’s emails. Only your bank’s emails are read, on your phone.',
   'We now list every service that handles your data, including where our database is (India) and our nightly encrypted backups.',
   'We explain what we collect at sign-up (including your phone number and date of birth), your Google profile photo, Regent chat history and bug-report screenshots, and how long we keep them.',
   'Payment detection can now also read other UPI apps found on your phone. That check happens on your phone.',
@@ -204,7 +205,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
   version: PRIVACY_VERSION,
   effective: 'December 2026',
   summary: [
-    'We read only bank messages and, if you turn it on, payment app notifications, on your phone. Their text never leaves it.',
+    'We read only bank messages and, if you turn them on, payment app notifications and bank emails, on your phone. Their text never leaves it.',
     'Your accounts and transactions sync to your Regent account.',
     'We never sell your data or show ads.',
   ],
@@ -223,6 +224,10 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
         {
           title: 'Payment app notifications (optional)',
           text: 'If you turn on payment detection, Regent reads notifications from the payment and bank apps you switch on in the app: ones we list, such as Google Pay, PhonePe, Paytm and your bank’s app, and other UPI apps found on your phone. To find them, Regent checks on your phone which installed apps can make UPI payments; that list isn’t sent to us. Notifications are read in the background, including while your phone is locked. Each notification is read on your phone; only the amount, whether money was paid or received, who it was with, the app’s name, the time, the last digits of the account when shown, and the UPI reference number are sent to your account. The notification text never leaves your phone. Notifications from any other app are never read, including WhatsApp and other chat apps, email, and OTP messages. A list of recently detected payments is kept on your phone so you can see what was found.',
+        },
+        {
+          title: 'Bank emails (optional)',
+          text: 'If you connect Gmail or Outlook, Regent reads emails only from your bank’s known addresses, for the accounts you choose. It checks when you open the app and in the background, a few times an hour at most. Each email is read on your phone; only the amount, whether money was paid or received, who it was with, the time, the last digits of the account and the reference number are sent to your account, together with the mailbox address, which is kept encrypted. The email itself never leaves your phone, and no other email is ever opened. Regent never sends, deletes or changes your email. Your Gmail or Outlook sign-in stays on your phone. Regent’s use of information received from Google APIs follows the Google API Services User Data Policy, including the Limited Use requirements: Gmail data is used only to add your bank transactions, never for ads, never sold, never read by a person and never used to train AI.',
         },
         { title: 'Files you import', text: 'Statements and screenshots you choose to upload, to find the transactions in them. If a statement PDF is password protected, the password you enter is sent with it only to open that file; on your phone it is kept in the device’s secure keystore.' },
         {
@@ -249,7 +254,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
       heading: 'How we use it',
       paragraphs: [
         'To track your spending, income and balances; to answer your questions in Regent chat, which uses your balances, budgets and recent transactions; and to send the alerts you turn on.',
-        'When a payment app and your bank both tell us about the same payment, we match the two so it is counted once. Your bank SMS, not the payment app, sets your account balance.',
+        'When a payment app, a bank email and your bank SMS tell us about the same payment, we match them so it is counted once. Your bank SMS or bank email, not the payment app, sets your account balance.',
         'We also email you about your account and Regent: a welcome email, service and policy notices, which go to every user, and product updates and security tips, which you can unsubscribe from with the link in each email. Notices about Regent, such as planned maintenance, are also sent as push notifications to everyone who allows notifications.',
       ],
     },
@@ -257,7 +262,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
       heading: 'Where it’s stored',
       paragraphs: [
         'Your data is kept on your phone and in your Regent account on our servers, so it’s there if you change phones. It travels over encrypted connections, and data on your phone is encrypted with keys held in the Android Keystore.',
-        'We keep your data while your account is active. Transactions you delete are permanently erased from our servers after 30 days. Ones that came from a bank message or payment app notification may be kept for up to 60 days, so the same message isn’t added again. Screenshots in bug reports are deleted 30 days after the report is closed.',
+        'We keep your data while your account is active. Transactions you delete are permanently erased from our servers after 30 days. Ones that came from a bank message, bank email or payment app notification may be kept for up to 60 days, so the same message isn’t added again. Screenshots in bug reports are deleted 30 days after the report is closed.',
         'Our database is backed up every night. Each backup is encrypted so only we can open it, and is deleted after 14 days, so data you delete can stay in a backup for up to 14 days more.',
         'We keep a security log of sign-ins, consent and account changes for one year, as the law asks, to detect and investigate misuse. It holds no email or IP address, only coded versions of them that can’t be turned back into the originals, and it is not deleted with your account.',
         'We also keep a record of when you agreed to these terms and this policy, and which versions, for as long as your account is open.',
@@ -279,6 +284,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
         { title: 'Brevo and Gmail', text: 'Emails: verification, password reset, notices and updates' },
         { title: 'Expo and Firebase Cloud Messaging', text: 'Push notifications' },
         { title: 'Google Sign-In', text: 'If you choose to sign in with Google' },
+        { title: 'Gmail and Outlook', text: 'If you connect a mailbox: your phone reads your bank’s emails from it' },
         { title: 'Google Play', text: 'The install referrer and the Play Integrity check described above' },
         { title: 'Cloudflare Turnstile', text: 'Bot protection at sign-in' },
       ],
@@ -291,6 +297,10 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
         {
           title: 'Payment app notifications',
           text: 'Off unless you turn it on. Turn it off, switch off single apps, or clear the list kept on your phone in Settings, then Payment apps. You can also remove Notification access in your phone’s settings. Transactions already added stay in your account until you delete them.',
+        },
+        {
+          title: 'Bank emails',
+          text: 'Off unless you connect a mailbox. Pause or disconnect it in Settings, then Bank emails. Disconnecting removes Regent’s access on your phone; you can also remove Regent in your Google or Microsoft account settings. Transactions already added stay in your account until you delete them.',
         },
         { title: 'Microphone', text: 'Allow it only if you want to speak instead of type. Revoke it any time in your phone’s settings; everything still works by typing.' },
         { title: 'Regent chat', text: 'Clear your conversation from Privacy in the app.' },
@@ -305,7 +315,7 @@ export function buildPrivacy(c: ContactInfo = DEFAULT_CONTACT_INFO, lang: LegalL
         },
         {
           title: 'Withdrawing consent',
-          text: 'Withdrawing is as easy as agreeing: turn off SMS or notification access, or delete your account. Withdrawing doesn’t affect what was done before, and some features stop working without the data they need.',
+          text: 'Withdrawing is as easy as agreeing: turn off SMS or notification access, disconnect a mailbox, or delete your account. Withdrawing doesn’t affect what was done before, and some features stop working without the data they need.',
         },
       ],
     },

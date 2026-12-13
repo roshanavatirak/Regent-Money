@@ -19,7 +19,8 @@ const CONSENT_KEY = 'payment_notif_consent_v1';
  * Play Store only once the Play Data safety form lists notification access.
  * The Android listener itself stays off until the person taps "Agree and continue".
  */
-export const PAYMENT_NOTIF_FEATURE_VISIBLE = __DEV__ || process.env.EXPO_PUBLIC_PAYMENT_NOTIFICATIONS === '1';
+// Always shown: Data safety form lists notification access (Dec 2026). Env flag no longer needed.
+export const PAYMENT_NOTIF_FEATURE_VISIBLE = true;
 
 /**
  * Send detected payments to the account. Needs the backend with /sync/direct-notification

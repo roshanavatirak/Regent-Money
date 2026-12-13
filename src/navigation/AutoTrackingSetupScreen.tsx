@@ -21,14 +21,13 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, {
   FadeIn,
   FadeInDown,
-  FadeInUp,
-  ZoomIn,
-  useSharedValue,
+  FadeInUp,  useSharedValue,
   useAnimatedStyle,
   withRepeat,
   withTiming,
   Easing,
 } from 'react-native-reanimated';
+import { SuccessCheck } from '../components/SuccessCheck';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
@@ -684,11 +683,9 @@ export const AutoTrackingSetupScreen: React.FC<AutoTrackingSetupScreenProps> = (
       {phase === 'done' && (
         <>
           <View style={s.center}>
-            <Animated.View entering={ZoomIn.springify().damping(12)} style={s.hero}>
+            <Animated.View entering={FadeIn.duration(200)} style={s.hero}>
               <View style={[s.ring, { borderColor: isDark ? 'rgba(184,243,107,0.2)' : 'rgba(11,61,44,0.14)' }]} />
-              <View style={[s.heroCore, { backgroundColor: FOREST }]}>
-                <Feather name="check" size={38} color={LIME} />
-              </View>
+              <SuccessCheck />
             </Animated.View>
             {found > 0 ? (
               <>

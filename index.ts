@@ -2,6 +2,8 @@ import { registerRootComponent } from 'expo';
 import { Platform } from 'react-native';
 import App from './App';
 import { installAuthFetch } from './src/services/sessionRefresh';
+// Background email checks: the task must be defined at the top level of the bundle
+import './src/services/mail/emailBackgroundTask';
 
 // Every request to the Regent backend refreshes the 15-minute access token silently when needed.
 // Installed here so it also covers headless background tasks.

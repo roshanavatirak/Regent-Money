@@ -5,7 +5,6 @@
 import { authService } from '../../services/authService';
 import { getBackendUrl } from '../../config/api';
 import { uploadFiles, UploadError } from '../../services/uploadFile';
-import { useIncomeStore } from '../../store';
 
 const BACKEND_URL = getBackendUrl();
 
@@ -139,30 +138,4 @@ export async function saveGlobal(payload: GlobalSavePayload): Promise<GlobalSave
     throw new Error(Array.isArray(raw) ? raw.join('\n') : typeof raw === 'string' ? raw : 'Couldn’t import these transactions.');
   }
   return json;
-}
-
-/** Income records live in their own store; refresh them after an import (same as the bank screen). */
-export async function refreshIncomeRecords() {
-  try {
-    const res = await fetch(`${BACKEND_URL}/sync/income-records`, {
-      headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    useIncomeStore.getState().setIncomeRecords(
-      (data || []).map((inc: any) => ({
-        id: inc.id,
-        amount: parseFloat(inc.amount || 0),
-        category: inc.category && inc.category !== 'income' ? inc.category : 'money_received',
-        merchant: inc.source || inc.merchant || 'Income',
-        source: inc.source || inc.merchant || 'Income',
-        timestamp: Number(inc.timestamp || Date.now()),
-        bankProfileId: inc.bankProfileId ?? inc.bank_profile_id ?? null,
-        updatedAt: inc.updatedAt ? Number(inc.updatedAt) : undefined,
-        type: 'credit' as const,
-      })),
-    );
-  } catch {
-    // the next full sync brings them
-  }
 }

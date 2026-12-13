@@ -19,10 +19,13 @@ import { Transaction } from '../sync/entities/transaction.entity';
 import { BudgetDeclaration } from '../sync/entities/budget-declaration.entity';
 import { SavingsGoal } from '../sync/entities/savings-goal.entity';
 import { BankProfile } from '../sync/entities/bank-profile.entity';
+import { isPfAccount } from '../sync/pf/pf.util';
 import { IncomeRecord } from '../sync/entities/income-record.entity';
 import { NotificationLog } from './entities/notification-log.entity';
 import { UserSignals } from './entities/user-signals.entity';
 import { Notification } from './entities/notification.entity';
+import { FieldCipherService } from '../crypto/field-cipher.service';
+import { openLog, sealLog, sealNotification } from './notification-cipher';
 import {
   SignalType,
   SignalTone,
@@ -138,8 +141,10 @@ export function upcomingEmiRisks(
     const s = [...xs].sort((a, b) => a - b);
     return s[Math.floor(s.length / 2)];
   };
-  const spendable = (b: { currentBalance?: number | string | null; accountType?: string | null }) => {
+  const spendable = (b: { id?: string; currentBalance?: number | string | null; accountType?: string | null }) => {
     const type = String(b.accountType || '').toLowerCase();
+    // A PF balance can't be spent this month
+    if (isPfAccount(b)) return 0;
     return type.includes('credit') || type.includes('overdraft') ? 0 : Number(b.currentBalance) || 0;
   };
   const totalBalance = banks.reduce((s, b) => s + spendable(b), 0);
@@ -202,7 +207,12 @@ export class SignalsService {
     private readonly signalsRepository: Repository<UserSignals>,
     @InjectRepository(Notification)
     private readonly notificationRepository: Repository<Notification>,
+    private readonly cipher: FieldCipherService,
   ) {}
+
+  private openLogs(logs: NotificationLog[]): Promise<NotificationLog[]> {
+    return Promise.all(logs.map((l) => openLog(this.cipher, l)));
+  }
 
   /**
    * Evaluates all 6 core financial signals for a specific user from existing data.
@@ -351,7 +361,7 @@ export class SignalsService {
       const banks = await this.bankRepository.find({
         where: { userId: user.id },
       });
-      const totalLiquid = banks.reduce((sum, b) => sum + (Number(b.currentBalance) || 0), 0);
+      const totalLiquid = banks.reduce((sum, b) => sum + (isPfAccount(b) ? 0 : Number(b.currentBalance) || 0), 0);
       // Days to the user's payday when they've set one, otherwise to month end.
       const schedule = parsePaySchedule(user.paySchedule);
       const scheduleDays = daysToNextPayoutIST(schedule, nowMs);
@@ -624,12 +634,15 @@ export class SignalsService {
 
     // 3. Guardrail: Cooldowns & Deduplication
     const threeDaysAgo = Date.now() - 3 * 24 * 60 * 60 * 1000;
-    const recentLogs = await this.logRepository.find({
-      where: {
-        userId,
-        sentAt: MoreThanOrEqual(threeDaysAgo),
-      },
-    });
+    // Stored encrypted (notification-cipher.ts): decrypted here only to avoid repeats
+    const recentLogs = await this.openLogs(
+      await this.logRepository.find({
+        where: {
+          userId,
+          sentAt: MoreThanOrEqual(threeDaysAgo),
+        },
+      }),
+    );
 
     const recentTypes = new Set(recentLogs.map((l) => l.signalType));
     const recentNumbers = recentLogs.map((l) => JSON.stringify(l.numbersUsed || {}));
@@ -694,11 +707,13 @@ export class SignalsService {
     }
 
     // Select non-repeating template respecting safety guardrails
-    const recentLogs = await this.logRepository.find({
-      where: { userId: user.id },
-      order: { sentAt: 'DESC' },
-      take: 15,
-    });
+    const recentLogs = await this.openLogs(
+      await this.logRepository.find({
+        where: { userId: user.id },
+        order: { sentAt: 'DESC' },
+        take: 15,
+      }),
+    );
     const recentBodies = recentLogs.map((l) => l.body);
 
     const templateResult = selectTemplate(winner.type, winner.tone, winner.facts, recentBodies);
@@ -738,7 +753,7 @@ export class SignalsService {
         updatedAt: now,
         isDeleted: false,
       });
-      await this.notificationRepository.save(inAppNotif);
+      await this.notificationRepository.save(await sealNotification(this.cipher, inAppNotif));
 
       // 3. Log in core.notification_log (Open & analytics tracking)
       const logEntry = this.logRepository.create({
@@ -753,7 +768,7 @@ export class SignalsService {
         sentAt: now,
         isOpened: false,
       });
-      await this.logRepository.save(logEntry);
+      await this.logRepository.save(await sealLog(this.cipher, logEntry));
 
       // 4. Send Expo Push
       const pushRes = await fetch(EXPO_PUSH_SEND_URL, {

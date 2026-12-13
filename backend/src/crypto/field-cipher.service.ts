@@ -58,6 +58,8 @@ export class FieldCipherService implements OnModuleDestroy {
   private readonly defaultKmsArn = process.env.AWS_KMS_KEY_ARN || 'arn:aws:kms:ap-south-1:000000000000:key/regent-default';
   private readonly keyCache = new Map<string, UserKeySession>();
   private readonly activeVersionCache = new Map<string, number>();
+  /** First-key creation in progress, per user (see provisionFirstKey). */
+  private readonly provisioning = new Map<string, Promise<UserKeySession>>();
 
   private readonly cacheTtlMs = 5 * 60 * 1000; // 5-minute TTL
   private readonly maxKeyUses = 1000;           // 1,000-use cap per Section 5.3
@@ -128,7 +130,22 @@ export class FieldCipherService implements OnModuleDestroy {
       return this.getKeySession(userId, existing.keyVersion, existing);
     }
 
-    // Provision new active key (key_version = 1)
+    // Requests for the same user in this process share one provisioning
+    let pending = this.provisioning.get(userId);
+    if (!pending) {
+      pending = this.provisionFirstKey(userId).finally(() => this.provisioning.delete(userId));
+      this.provisioning.set(userId, pending);
+    }
+    return pending;
+  }
+
+  /**
+   * Creates a user's first key (key_version = 1). Insert only, never save(): save() would turn
+   * into an UPDATE when another request or server got there first and replace their key,
+   * leaving every row already written under it unreadable. If the insert loses, the key that
+   * won is read back and used instead.
+   */
+  private async provisionFirstKey(userId: string): Promise<UserKeySession> {
     const { plaintextDek, wrappedDek } = await this.kmsService.generateDataKey(userId, this.defaultKmsArn);
     const newKey = this.userKeyRepo.create({
       userId,
@@ -138,7 +155,18 @@ export class FieldCipherService implements OnModuleDestroy {
       kmsKeyArn: this.defaultKmsArn,
     });
 
-    await this.userKeyRepo.save(newKey);
+    try {
+      await this.userKeyRepo.insert(newKey);
+    } catch (err) {
+      plaintextDek.fill(0);
+      const winner = await this.userKeyRepo.findOne({
+        where: { userId, status: 'active' },
+        order: { keyVersion: 'DESC' },
+      });
+      if (!winner) throw err;
+      this.activeVersionCache.set(userId, winner.keyVersion);
+      return this.getKeySession(userId, winner.keyVersion, winner);
+    }
     this.activeVersionCache.set(userId, 1);
 
     const session: UserKeySession = {

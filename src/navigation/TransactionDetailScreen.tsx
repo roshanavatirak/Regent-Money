@@ -16,6 +16,7 @@ import {
   BackHandler,
   Modal,
   ScrollView,
+  Keyboard,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, {
@@ -33,7 +34,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, showGlobalConfirm, useBankStore, useTransactionStore, useIncomeStore, usePeerStore, useAuthStore } from '../store';
+import { useTheme, showGlobalConfirm, useBankStore, useTransactionStore, useIncomeStore, usePeerStore, useAuthStore, useGoalsStore } from '../store';
+import { goalService } from '../services/goalService';
+import { currentLink, sameGoalLink, type PaymentGoalLink } from '../features/goals/goalLink';
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { outbox, isOutboxEnabled } from '../db/outbox';
@@ -46,14 +49,22 @@ import { BankIcon } from '../components/BankIcon';
 import { getCashProfile } from '../services/cashService';
 import { getCategory } from '../constants/categories';
 import { tagLearningService } from '../services/tagLearningService';
-import { newTransferGroupId } from '../features/transfers/selfTransfer';
 import { SplitBillSheet } from '../features/split/SplitBillSheet';
 import { ForgotSplitSheet, type ForgotBill } from '../features/split/ForgotSplitSheet';
 import { billCandidates } from '../features/split/forgotSplit';
 import { splitOwedIndex } from '../features/split/splitModel';
 import { computeContactSummary } from '../services/peerLedgerSelectors';
 import { myShareRupees } from '../features/split/splitModel';
-import { connectOtherSide, previewOtherSide } from '../features/transfers/linkSelfTransfer';
+import {
+  deleteTransfer,
+  markPickedAccount,
+  otherAccountId,
+  pairWithCash,
+  previewOtherSide,
+  transferChoice,
+} from '../features/transfers/linkSelfTransfer';
+import { DeleteTransferSheet, OtherSideRow, TransferRoute } from '../features/transfers/TransferParts';
+import { accountLabel } from '../features/transfers/selfTransfer';
 import { AddBankModal } from './AddBankModal';
 import { PersonPickerSheet, Avatar } from '../components/PersonPickerSheet';
 import { LinkSimilarSheet, type SimilarItem } from '../components/LinkSimilarSheet';
@@ -212,14 +223,19 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   // Optional return date picked when tagging Lent or Borrowed (undefined = not touched).
   const [loanDue, setLoanDue] = useState<string | null | undefined>(undefined);
   // Self transfer: the other account. A linked transfer starts on the account it's linked to.
-  const linkedGroupId: string | undefined = (transaction as any).transferGroupId || undefined;
-  const linkedOtherId = useMemo(() => {
-    if (!linkedGroupId) return null;
+  // The stored row (not the route copy) carries the server's link: group, other account, origin
+  const storedRow: any = useMemo(() => {
     const pool: any[] =
-      transaction.type === 'credit' ? useTransactionStore.getState().transactions : useIncomeStore.getState().incomeRecords;
-    return pool.find((r) => r.transferGroupId === linkedGroupId && r.id !== transaction.id)?.bankProfileId ?? null;
-  }, [linkedGroupId, transaction.id, transaction.type]);
+      transaction?.type === 'credit' ? useIncomeStore.getState().incomeRecords : useTransactionStore.getState().transactions;
+    return { ...transaction, ...(pool.find((r) => r.id === transaction?.id) || {}), type: transaction?.type };
+  }, [transaction?.id, transaction?.type]);
+  const linkedGroupId: string | undefined = storedRow.transferGroupId || undefined;
+  const linkedOtherId = useMemo(() => otherAccountId(storedRow), [storedRow]);
   const [transferTo, setTransferTo] = useState<string | null>(linkedOtherId);
+  // Goal: the goal this payment added to or took out of (docs/plans/payment-to-goal.md)
+  const goals = useGoalsStore((s) => s.goals);
+  const [initialGoalLink] = useState(() => currentLink(useGoalsStore.getState().goals, transaction?.id));
+  const [goalLink, setGoalLink] = useState<PaymentGoalLink | null>(initialGoalLink);
   // Split bill: friends' shares of this payment live in Borrow & Lend (source 'split')
   const [splitOpen, setSplitOpen] = useState(false);
   // "Was this for a shared bill?" after tagging money in as Friend repaid
@@ -300,6 +316,16 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   const ledger: 'transaction' | 'income' = transaction?.type === 'credit' ? 'income' : 'transaction';
   const storedTx = useTransactionStore((s) => (ledger === 'transaction' ? s.transactions.find((t: any) => t.id === transaction?.id) : undefined));
   const storedInc = useIncomeStore((s) => (ledger === 'income' ? s.incomeRecords.find((r) => r.id === transaction?.id) : undefined));
+  // Self transfer, live: the group and the other side as sync brings them in
+  const liveGroupId: string | undefined = (storedTx as any)?.transferGroupId ?? storedInc?.transferGroupId ?? linkedGroupId;
+  const otherTx = useTransactionStore((s) =>
+    ledger === 'income' && liveGroupId ? s.transactions.find((r: any) => r.transferGroupId === liveGroupId) : undefined,
+  );
+  const otherInc = useIncomeStore((s) =>
+    ledger === 'transaction' && liveGroupId ? s.incomeRecords.find((r) => r.transferGroupId === liveGroupId) : undefined,
+  );
+  const otherSide: any = otherTx ?? otherInc ?? null;
+  const [deleteSheet, setDeleteSheet] = useState(false);
   // Needs review: apply the answer to every SMS of the same template (on unless unticked)
   const [rememberTemplate, setRememberTemplate] = useState(true);
   const reviewRow: any = ledger === 'income' ? (storedInc ? { ...storedInc, type: 'credit' } : null) : storedTx ? { ...storedTx, type: 'debit' } : null;
@@ -328,6 +354,19 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   const isCredit = transaction.type === 'credit';
   const parsedAmount = parseFloat(amountStr) || 0;
   const diff = parsedAmount - originalAmount;
+  // A smaller amount also shrinks what it put in (or took out of) the goal
+  const goalToSave: PaymentGoalLink | null = goalLink ? { ...goalLink, amount: Math.min(goalLink.amount, parsedAmount) } : null;
+  const goalChanged = !sameGoalLink(goalToSave, initialGoalLink);
+  const saveGoalLink = (payeeName: string) => {
+    if (!goalChanged || !transaction.id) return;
+    goalService
+      .linkPayment(transaction.id, isCredit ? 'income' : 'transaction', goalToSave ? { ...goalToSave, at: format(new Date(timestamp), 'yyyy-MM-dd'), note: payeeName } : null)
+      .catch(() => {});
+  };
+  const linkedGoalName = goalToSave ? goals.find((g) => g.id === goalToSave.goalId)?.name : undefined;
+  const dropGoalLink = () => {
+    if (initialGoalLink && transaction.id) useGoalsStore.getState().linkPayment(transaction.id, null);
+  };
   const dirty =
     Math.abs(diff) > 0.001 ||
     getCategory(category).id !== getCategory(originalCategory).id ||
@@ -335,6 +374,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
     Math.abs(timestamp - originalTimestamp) > 60000 ||
     rememberRule !== initialHasActiveRule ||
     selectedBankProfileId !== initialBankProfileId ||
+    goalChanged ||
     (getCategory(category).id === 'self_transfer' && transferTo !== linkedOtherId);
 
   const payee = niceName(note.trim() || transaction.merchant) || (isCredit ? 'Money received' : 'Payment');
@@ -375,6 +415,15 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   // Only shown: the stored name stays as the bank printed it, so "Not Kartik" can still undo a
   // wrong match (the bank's spelling is how the payment is told apart).
   const shownName = whoContact?.displayName || niceName(note.trim() || transaction.merchant);
+
+  // Self transfer: route chips, the Other side row and the delete sheet
+  const isTransferNow = catId === 'self_transfer';
+  const liveOtherId: string | null = row.counterAccountId ?? otherSide?.bankProfileId ?? null;
+  const shownOtherId = transferTo ?? liveOtherId;
+  const otherAccount = shownOtherId ? bankProfiles.find((b) => b.id === shownOtherId) ?? null : null;
+  const transferPalette = { ink, muted, chip, line, isDark };
+  // The app's own "From SBI ••4020" label is not a note: the route says it already
+  const noteName = isTransferNow && !whoContact && /^(from|to) .+|^self transfer$/i.test(shownName.trim()) ? '' : shownName;
 
   /** Link this payment, then offer other payments that look like the same person. */
   const linkTo = (contactId: string) => {
@@ -466,6 +515,8 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
       setErrorText('Enter an amount above ₹0.');
       return;
     }
+    // Close the keyboard now, so it doesn't sit over the "Saved" tick
+    Keyboard.dismiss();
     setSaving(true);
     setErrorText('');
     try {
@@ -476,16 +527,15 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         const idemKey = `op_edit_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         const payeeName = note.trim() || transaction.merchant || (transaction as any).source || (category.startsWith('peer_') ? 'Friend' : category);
 
-        // Self transfer: keep the link, connect a newly picked account, or unlink when the tag changes
+        // Self transfer: a newly picked account goes to the server, which links the entry saved
+        // there or adds that side (the cash wallet is paired here). Changing the amount, date or
+        // tag of a linked transfer needs nothing extra: the server keeps the other side in line.
         const isTransfer = getCategory(category).id === 'self_transfer';
-        const transferOther =
-          isTransfer && transferTo && transferTo !== selectedBankProfileId
-            ? bankProfiles.find((b) => b.id === transferTo)
-            : undefined;
-        const connectNew = !!transferOther && transferTo !== linkedOtherId;
-        const groupId = connectNew ? newTransferGroupId() : isTransfer && transferOther ? linkedGroupId : undefined;
-        const groupPatch =
-          groupId !== linkedGroupId ? { transferGroupId: groupId ?? null } : {};
+        const choice = isTransfer
+          ? transferChoice({ pickedAccountId: transferTo, ownAccountId: selectedBankProfileId, currentOtherId: liveOtherId })
+          : ({ kind: 'none' } as const);
+        const groupPatch = choice.kind === 'cash' ? { transferGroupId: choice.groupId } : {};
+        const accountPatch = choice.kind === 'server' ? choice.payload : {};
 
         outbox.enqueue({
           idemKey,
@@ -500,6 +550,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             timestamp,
             bankProfileId: selectedBankProfileId || null,
             ...groupPatch,
+            ...accountPatch,
             updatedAt: Date.now(),
           },
         });
@@ -526,22 +577,22 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           });
         }
 
-        if ('transferGroupId' in groupPatch) {
-          const patch = { transferGroupId: groupPatch.transferGroupId ?? undefined };
+        if (choice.kind === 'cash') {
+          const patch = { transferGroupId: choice.groupId };
           if (isCredit) useIncomeStore.getState().updateIncomeRecordState(transaction.id, patch);
           else useTransactionStore.getState().updateTransactionState(transaction.id, patch);
-        }
-        if (connectNew && transferOther && groupId) {
-          connectOtherSide({
+          pairWithCash({
             userId: user.id,
-            groupId,
+            groupId: choice.groupId,
             direction: isCredit ? 'in' : 'out',
             sourceId: transaction.id,
             amount: parsedAmount,
             timestamp,
             own: bankProfiles.find((b) => b.id === selectedBankProfileId) || null,
-            other: transferOther,
+            other: choice.other,
           });
+        } else if (choice.kind === 'server') {
+          markPickedAccount(ledger, transaction.id, choice.payload.transferAccountId);
         }
 
         const dateStr = format(new Date(timestamp), 'yyyy-MM-dd');
@@ -554,7 +605,15 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           tagLearningService.removeLearnedTag(payeeName).catch(() => {});
         }
 
-        syncService.flushOutbox().catch(() => {});
+        // A transfer's other side changes on the server: fetch it once the edit is in
+        if (isTransfer || linkedGroupId) {
+          syncService
+            .flushOutbox()
+            .then(() => syncService.syncAfterWrite())
+            .catch(() => {});
+        } else {
+          syncService.flushOutbox().catch(() => {});
+        }
 
         const payload = {
           id: transaction.id,
@@ -565,6 +624,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           timestamp,
           bankProfileId: selectedBankProfileId || null,
         };
+        saveGoalLink(payeeName);
         if (typeof props.onSuccess === 'function') props.onSuccess('updated', payload);
         else if (typeof route?.params?.onSuccess === 'function') route.params.onSuccess('updated', payload);
 
@@ -634,6 +694,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         await tagLearningService.removeLearnedTag(payeeName).catch(() => {});
       }
 
+      saveGoalLink(payeeName);
       const payload = {
         ...res,
         id: transaction.id,
@@ -655,7 +716,30 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
     }
   };
 
+  /** Linked self transfer: "Delete both sides" or "Only this side" (queued; the server does the same). */
+  const removeTransfer = (scope: 'both' | 'this') => {
+    const user = useAuthStore.getState().user;
+    if (!user) {
+      setErrorText('Sign in again to delete transactions.');
+      return;
+    }
+    setDeleteSheet(false);
+    deleteTransfer({ userId: user.id, ledger, row: { ...row, transferGroupId: liveGroupId, amount: originalAmount }, scope });
+    syncService
+      .flushOutbox()
+      .then(() => syncService.syncAfterWrite())
+      .catch(() => {});
+    const payload = { id: transaction.id, type: transaction.type, amount: originalAmount };
+    if (typeof props.onSuccess === 'function') props.onSuccess('deleted', payload);
+    else if (typeof route?.params?.onSuccess === 'function') route.params.onSuccess('deleted', payload);
+    handleGoBack();
+  };
+
   const remove = () => {
+    if (liveGroupId && isOutboxEnabled()) {
+      setDeleteSheet(true);
+      return;
+    }
     showGlobalConfirm({
       title: `Delete this ${inr(originalAmount)} ${isCredit ? 'income' : 'expense'}?`,
       message: isCredit
@@ -694,6 +778,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
 
           if (isCredit) useIncomeStore.getState().removeIncomeRecordState(transaction.id);
           else useTransactionStore.getState().removeTransactionState(transaction.id);
+          dropGoalLink();
 
           const payload = { id: transaction.id, type: transaction.type, amount: originalAmount };
           if (typeof props.onSuccess === 'function') props.onSuccess('deleted', payload);
@@ -720,6 +805,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         }
         if (isCredit) useIncomeStore.getState().removeIncomeRecordState(transaction.id);
         else useTransactionStore.getState().removeTransactionState(transaction.id);
+        dropGoalLink();
 
         const payload = { id: transaction.id, type: transaction.type, amount: originalAmount, updatedBalance: res.updatedBalance };
         if (typeof props.onSuccess === 'function') props.onSuccess('deleted', payload);
@@ -731,6 +817,30 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   };
 
   /* ---------------- Render ---------------- */
+
+  const dateChip = when ? (
+    <Pressable
+      onPress={() => setDatePickerOpen(true)}
+      style={({ pressed }) => [
+        styles.metaChip,
+        { backgroundColor: chip },
+        pressed && { opacity: 0.75 },
+      ]}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={`Date and time ${when}. Tap to edit`}
+    >
+      <Feather name="calendar" size={13} color={ink} />
+      <Text style={[styles.metaText, { color: ink }]}>{when}</Text>
+      <Feather name="edit-2" size={11} color={muted} style={{ marginLeft: 3 }} />
+    </Pressable>
+  ) : null;
+
+  // The two sides as the route shows them: from → to
+  const ownAccount = selectedBank;
+  const routeFrom = isCredit ? otherAccount : ownAccount;
+  const routeTo = isCredit ? ownAccount : otherAccount;
+  const otherSideAccount = otherSide ? bankProfiles.find((b) => b.id === otherSide.bankProfileId) ?? null : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: pageBg }}>
@@ -761,7 +871,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           </Animated.View>
 
           <Text style={[styles.payee, { color: ink }]} numberOfLines={1}>
-            {shownName || payee}
+            {isTransferNow ? 'Self transfer' : shownName || payee}
           </Text>
 
           {/* Amount, tap to edit */}
@@ -823,24 +933,21 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             </Pressable>
           ) : null}
 
+          {isTransferNow ? (
+            <>
+              <TransferRoute
+                own={selectedBank}
+                other={otherAccount}
+                direction={isCredit ? 'in' : 'out'}
+                onOwnPress={() => setBankModalOpen(true)}
+                onLinkPress={() => setTagSheet(true)}
+                p={transferPalette}
+              />
+              <View style={[styles.metaRow, { marginTop: 8 }]}>{dateChip}</View>
+            </>
+          ) : (
           <View style={styles.metaRow}>
-            {when ? (
-              <Pressable
-                onPress={() => setDatePickerOpen(true)}
-                style={({ pressed }) => [
-                  styles.metaChip,
-                  { backgroundColor: chip },
-                  pressed && { opacity: 0.75 },
-                ]}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={`Date and time ${when}. Tap to edit`}
-              >
-                <Feather name="calendar" size={13} color={ink} />
-                <Text style={[styles.metaText, { color: ink }]}>{when}</Text>
-                <Feather name="edit-2" size={11} color={muted} style={{ marginLeft: 3 }} />
-              </Pressable>
-            ) : null}
+            {dateChip}
             {bankName ? (
               <Pressable
                 onPress={() => setBankModalOpen(true)}
@@ -883,6 +990,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
               </Pressable>
             )}
           </View>
+          )}
         </Animated.View>
 
         {/* A payment we weren't sure about (money in, or an older spend): not counted until answered */}
@@ -973,6 +1081,20 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           entering={FadeInDown.delay(120).duration(380)}
           style={[styles.group, { backgroundColor: colors.card, borderColor: line }]}
         >
+          {isTransferNow && otherSide ? (
+            <OtherSideRow
+              account={otherSideAccount}
+              direction={isCredit ? 'out' : 'in'}
+              amountText={`${isCredit ? '−' : '+'}${inr(Number(otherSide.amount) || 0)}`}
+              when={formatWhen(Number(otherSide.timestamp)) || ''}
+              onPress={() => {
+                const next = { ...otherSide, type: isCredit ? 'debit' : 'credit' };
+                if (typeof navigation?.push === 'function') navigation.push('TransactionDetail', { transaction: next });
+                else navigation?.navigate?.('TransactionDetail', { transaction: next });
+              }}
+              p={transferPalette}
+            />
+          ) : null}
           <Pressable
             onPress={() => setTagSheet(true)}
             style={({ pressed }) => [styles.row, { borderBottomColor: line, borderBottomWidth: StyleSheet.hairlineWidth }, pressed && { opacity: 0.7 }]}
@@ -983,6 +1105,12 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             <View style={{ flex: 1 }}>
               <Text style={[styles.rowLabel, { color: muted }]}>Category</Text>
               <Text style={[styles.rowValue, { color: ink }]} numberOfLines={1}>{catLabel}</Text>
+              {linkedGoalName && goalToSave ? (
+                <Text style={[styles.rowLabel, { color: goalToSave.direction === 'take' ? '#C92A2A' : isDark ? LIME : '#16753F', marginTop: 2, fontWeight: '600' }]} numberOfLines={1}>
+                  {goalToSave.direction === 'take' ? `−${inr(goalToSave.amount)} from ` : `+${inr(goalToSave.amount)} to `}
+                  {linkedGoalName}
+                </Text>
+              ) : null}
             </View>
             <Text style={[styles.rowAction, { color: muted }]}>Change</Text>
             <Feather name="chevron-right" size={16} color={muted} />
@@ -1015,7 +1143,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             onPress={() => setWhoSheet(true)}
             style={({ pressed }) => [styles.row, { borderBottomColor: line, borderBottomWidth: StyleSheet.hairlineWidth }, pressed && { opacity: 0.7 }]}
             accessibilityRole="button"
-            accessibilityLabel={shownName ? `Note: ${shownName}. Change` : 'Add a note'}
+            accessibilityLabel={noteName ? `Note: ${noteName}. Change` : 'Add a note'}
           >
             {whoContact ? (
               <Avatar name={whoContact.displayName} kind={whoContact.kind} size={38} />
@@ -1026,8 +1154,8 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             )}
             <View style={{ flex: 1 }}>
               <Text style={[styles.rowLabel, { color: muted }]}>Note</Text>
-              <Text style={[styles.rowValue, { color: shownName ? ink : muted }]} numberOfLines={1}>
-                {shownName || (isCredit ? 'Who sent it' : 'Where you paid')}
+              <Text style={[styles.rowValue, { color: noteName ? ink : muted }]} numberOfLines={1}>
+                {noteName || (isTransferNow ? 'Add a note' : isCredit ? 'Who sent it' : 'Where you paid')}
               </Text>
             </View>
             <Text style={[styles.rowAction, { color: muted }]}>Change</Text>
@@ -1065,7 +1193,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             </Pressable>
           ) : null}
 
-          {shownName ? (
+          {shownName && !isTransferNow ? (
             <View style={styles.row}>
               <Text style={[styles.ruleText, { color: ink }]} numberOfLines={2}>
                 Always tag {firstWord(shownName)} as {catLabel}
@@ -1140,6 +1268,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           setLoanDue(extra ? extra.dueDate : undefined);
           setCategory(tag);
           setTransferTo(tag === 'self_transfer' ? extra?.transferAccountId ?? null : null);
+          if (extra && 'goal' in extra) setGoalLink(extra.goal ?? null);
           if (updateRule !== undefined) {
             setRememberRule(Boolean(updateRule));
           } else {
@@ -1149,20 +1278,36 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
             setRememberRule(Boolean(matchesRule));
           }
         }}
-        merchantName={shownName || undefined}
+        merchantName={
+          (isTransferNow ? noteName || (otherAccount ? accountLabel(otherAccount) : '') : shownName) || undefined
+        }
         transactionType={transaction.type}
         isDark={isDark}
         colors={colors}
+        goal={{ goals, ownAccountId: selectedBankProfileId || null, amount: parsedAmount, initial: goalLink, txnId: transaction.id }}
         transfer={{
           accounts: bankProfiles,
           ownAccountId: selectedBankProfileId || null,
-          initialOtherId: transferTo,
+          initialOtherId: shownOtherId,
           describe: (otherId) => {
-            if (linkedGroupId && otherId === linkedOtherId) return 'Already connected.';
+            if (liveGroupId && otherId === liveOtherId) return 'Already connected.';
             const other = bankProfiles.find((b) => b.id === otherId);
             return other ? previewOtherSide(isCredit ? 'in' : 'out', other, parsedAmount, timestamp, transaction.id) : '';
           },
         }}
+      />
+
+      <DeleteTransferSheet
+        visible={deleteSheet}
+        from={routeFrom}
+        to={routeTo}
+        detail={`${inr(originalAmount)}${when ? ` · ${when}` : ''}`}
+        onBoth={() => removeTransfer('both')}
+        onThis={() => removeTransfer('this')}
+        onClose={() => setDeleteSheet(false)}
+        p={transferPalette}
+        cardBg={pageBg}
+        titleFont={display}
       />
 
       {forgot ? (

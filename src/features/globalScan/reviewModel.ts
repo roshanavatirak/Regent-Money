@@ -8,6 +8,7 @@
 //   saved by SMS is linked, not added again.
 // - An ATM withdrawal stays an ordinary bank row: the server's ATM top-up adds the Cash side.
 
+import type { PaymentGoalLink } from '../goals/goalLink';
 import type { GlobalSavePayload, ScanRowResult } from './globalScanService';
 
 export interface ReviewAccount {
@@ -47,6 +48,8 @@ export interface ReviewItem {
   existingDebitId: string | null;
   existingCreditId: string | null;
   evidence: string[];
+  /** Row picked into a goal on the tag sheet (docs/plans/payment-to-goal.md). */
+  goal?: PaymentGoalLink | null;
 }
 
 export const isCashAccount = (a?: { id?: string; accountType?: string } | null) =>

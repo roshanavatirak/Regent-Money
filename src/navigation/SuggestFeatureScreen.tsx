@@ -6,7 +6,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import Animated, { FadeIn, ZoomIn } from 'react-native-reanimated';
+import Animated, { FadeIn } from 'react-native-reanimated';
+import { SuccessCheck } from '../components/SuccessCheck';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -101,9 +102,7 @@ export const SuggestFeatureScreen: React.FC = () => {
         ]}
       >
         <View style={k.doneBody}>
-          <Animated.View entering={ZoomIn.springify().damping(12)} style={[k.doneCircle, { backgroundColor: FOREST }]}>
-            <Feather name="check" size={40} color={LIME} />
-          </Animated.View>
+          <SuccessCheck />
           <Animated.Text entering={FadeIn.delay(150)} style={[k.doneTitle, { color: p.ink }, ff(font.display, '800')]}>
             Idea sent. Thank you.
           </Animated.Text>

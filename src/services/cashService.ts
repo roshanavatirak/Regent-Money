@@ -28,6 +28,12 @@ export const getCashProfile = (profiles?: BankProfileType[]): BankProfileType | 
 /** Bank accounts only (the cash wallet left out), for screens that are about banks. */
 export const bankAccountsOnly = (profiles: BankProfileType[]) => profiles.filter((b) => !isCashProfile(b));
 
+/** Bank accounts, then the cash wallet (if there is one): the places a goal's money can be kept. */
+export const banksThenCash = (profiles: BankProfileType[]) => {
+  const cash = getCashProfile(profiles);
+  return cash ? [...bankAccountsOnly(profiles), cash] : bankAccountsOnly(profiles);
+};
+
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
 async function saveCashProfile(profile: BankProfileType): Promise<void> {

@@ -6,6 +6,7 @@ import { getCashProfile } from '../services/cashService';
 import { isExcludedFromBudget } from '../utils/budget';
 import { toMinor } from '../utils/money';
 import { buildFlows, buildPeerDeltas, createNetWorthModel } from '../utils/netWorth';
+import { usePfStore } from '../features/pf/pfService';
 
 const EMPTY: any[] = [];
 
@@ -27,6 +28,8 @@ export const useNetWorth = () => {
   const contacts = usePeerStore((s) => s.contacts) ?? EMPTY;
   const entries = usePeerStore((s) => s.entries) ?? EMPTY;
   const storedAllocations = usePeerStore((s) => s.storedAllocations) ?? EMPTY;
+  // The PF account is kept out of the bank store; its savings still count in net worth
+  const pfProfile = usePfStore((s) => s.profile);
 
   // The clock moves once a minute; that is fine-grained enough for a daily curve.
   const [clock, setClock] = useState(() => Date.now());
@@ -36,7 +39,7 @@ export const useNetWorth = () => {
   }, []);
 
   return useMemo(() => {
-    const accounts = bankProfiles
+    const accounts = (pfProfile ? [...bankProfiles, pfProfile] : bankProfiles)
       .map((bank) => ({ id: bank.id, bank, balanceMinor: toMinor(bank.currentBalance) }))
       .sort((a, b) => b.balanceMinor - a.balanceMinor);
 
@@ -76,7 +79,7 @@ export const useNetWorth = () => {
     });
 
     return { model, flows, accounts, lentMinor, borrowedMinor };
-  }, [clock, bankProfiles, transactions, incomeRecords, snapshots, contacts, entries, storedAllocations]);
+  }, [clock, bankProfiles, pfProfile, transactions, incomeRecords, snapshots, contacts, entries, storedAllocations]);
 };
 
 export type NetWorthData = ReturnType<typeof useNetWorth>;

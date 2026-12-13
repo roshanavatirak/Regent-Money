@@ -45,7 +45,7 @@ object TransactionAlert {
 
             val builder = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setColor(0xFF10B981.toInt())
+                .setColor(0xFF0B3D2C.toInt()) // same as app.json notification.color (pushes)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -64,7 +64,7 @@ object TransactionAlert {
      * Clips the notification large icon to a rounded square (like Zomato / OLX / Rapido),
      * instead of Android showing the raw square bitmap.
      */
-    private fun roundCorners(src: Bitmap, radiusFraction: Float = 0.24f): Bitmap {
+    private fun roundCorners(src: Bitmap, radiusFraction: Float = 0.34f): Bitmap {
         val size = minOf(src.width, src.height)
         val left = (src.width - size) / 2
         val top = (src.height - size) / 2

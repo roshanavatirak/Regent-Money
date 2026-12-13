@@ -17,11 +17,13 @@ import Animated, {
   FadeInDown,
   ZoomIn,
 } from 'react-native-reanimated';
+import { SuccessCheck } from '../../components/SuccessCheck';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useBankStore } from '../../store';
+import { useTheme, useBankStore, useGoalsStore } from '../../store';
+import { validGoalLink, type PaymentGoalLink } from '../goals/goalLink';
 import { TagPaymentModal } from '../../components/TagPaymentModal';
 import { DateTimePickerSheet } from '../../components/DateTimePickerSheet';
 import { CategoryIcon } from '../../components/CategoryIcon';
@@ -128,6 +130,9 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const bankProfiles = useBankStore((s) => s.bankProfiles);
+  // Tagged into a goal kept in the account (docs/plans/payment-to-goal.md)
+  const goals = useGoalsStore((s) => s.goals);
+  const [goalLink, setGoalLink] = useState<PaymentGoalLink | null>(null);
 
   const [type, setType] = useState<'debit' | 'credit'>(draft.type);
   const [amountStr, setAmountStr] = useState(draft.amount ? String(draft.amount) : '');
@@ -298,6 +303,9 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
         category,
         note: note.trim(),
         timestamp,
+        goal: validGoalLink(goals, { type, accountId: selectedBank.id, tag: getCategory(category).id, amount: parsedAmount }, goalLink, {
+          balanceOf: (id) => (Number(bankProfiles.find((b) => b.id === id)?.currentBalance) || 0) + parsedAmount,
+        }),
       });
       // A category the person changed is remembered for this payee ("Always tag"), unless they
       // switched that off in the tag sheet
@@ -602,9 +610,7 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
 
       {saved && (
         <Animated.View entering={FadeIn.duration(150)} style={[StyleSheet.absoluteFill, styles.savedWrap, { backgroundColor: pageBg }]}>
-          <Animated.View entering={ZoomIn.springify().damping(12)} style={[styles.savedCircle, { backgroundColor: FOREST }]}>
-            <Feather name="check" size={40} color={LIME} />
-          </Animated.View>
+          <SuccessCheck />
           <Text style={[styles.savedText, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}>
             {inr(parsedAmount)} added
           </Text>
@@ -615,13 +621,15 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
         visible={tagSheet}
         onClose={() => setTagSheet(false)}
         selectedTag={category}
-        onSelectTag={(tag, updateRule) => {
+        onSelectTag={(tag, updateRule, extra) => {
           pickCategory(tag);
           if (updateRule !== undefined) setRememberRule(Boolean(updateRule));
+          if (extra && 'goal' in extra) setGoalLink(extra.goal ?? null);
         }}
         merchantName={niceName(note.trim()) || undefined}
         rememberByDefault
         transactionType={type}
+        goal={{ goals, ownAccountId: selectedBank?.id ?? null, amount: parsedAmount, initial: goalLink, counted: false }}
         isDark={isDark}
         colors={colors}
       />
@@ -770,7 +778,6 @@ const styles = StyleSheet.create({
   ctaText: { fontSize: 16, fontWeight: '700' },
 
   savedWrap: { alignItems: 'center', justifyContent: 'center' },
-  savedCircle: { width: 88, height: 88, borderRadius: 44, alignItems: 'center', justifyContent: 'center' },
   savedText: { fontSize: 24, marginTop: 18 },
 
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },

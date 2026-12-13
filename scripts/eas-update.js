@@ -52,7 +52,9 @@ const env = { ...process.env, ...profileEnv };
 console.log(`Publishing to channel "${channel}" for runtime ${app.version}: ${message}`);
 const result = spawnSync(
   'npx',
-  ['eas-cli', 'update', '--channel', channel, '--environment', channel, '--platform', 'android', '--message', message],
+  ['eas-cli', 'update', '--channel', channel, '--environment', channel, '--platform', 'android', '--message',
+    // On Windows the args go through the shell, so a message with spaces must be quoted.
+    process.platform === 'win32' ? `"${message.replace(/"/g, '')}"` : message],
   { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' }
 );
 process.exit(result.status ?? 1);

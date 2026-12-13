@@ -218,6 +218,35 @@ export function bucketTotals(args: {
   return { needs: r(needs), wants: r(wants), savings: r(savings) };
 }
 
+/**
+ * What this cycle's Needs or Wants spending is made of, by category, largest first.
+ * Same rules as bucketTotals, so the amounts add up to its needs / wants.
+ */
+export function bucketCategorySpend(args: {
+  transactions: readonly any[];
+  start: number;
+  end: number;
+  overrides?: Record<string, Bucket>;
+  spend: (tx: any) => number;
+  excluded: (tx: any) => boolean;
+  side: 'need' | 'want';
+}): { category: string; amount: number }[] {
+  const { transactions, start, end, overrides = {}, spend, excluded, side } = args;
+  const by = new Map<string, number>();
+  for (const tx of transactions) {
+    if (!tx || tx.isDeleted || tx.type === 'credit') continue;
+    const ts = Number(tx.timestamp);
+    if (!(ts >= start && ts <= end)) continue;
+    const cat = planCategory(tx.category);
+    if (!isPlannedSpending(cat) || bucketOf(cat, overrides) !== side || excluded(tx)) continue;
+    by.set(cat, (by.get(cat) ?? 0) + spend(tx));
+  }
+  return [...by.entries()]
+    .map(([category, amount]) => ({ category, amount: Math.round(amount * 100) / 100 }))
+    .filter((x) => x.amount > 0)
+    .sort((x, y) => y.amount - x.amount);
+}
+
 /* ---------------- monthly budget limit ---------------- */
 
 const rupees = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`;

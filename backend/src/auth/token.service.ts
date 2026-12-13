@@ -217,9 +217,9 @@ export class TokenService implements OnModuleInit {
   }
 
   /** Ban, account deletion or "log out everywhere": every session of the user stops now. */
-  async revokeAllForUser(userId: string) {
+  async revokeAllForUser(userId: string, sinceSeconds = Math.floor(Date.now() / 1000)) {
     await this.repo.update({ userId, revokedAt: IsNull() }, { revokedAt: Date.now() });
-    await this.denyUser(userId);
+    await this.denyUser(userId, sinceSeconds);
   }
 
   async denyUser(userId: string, sinceSeconds = Math.floor(Date.now() / 1000)) {

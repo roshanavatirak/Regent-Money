@@ -15,8 +15,49 @@ permissions:
   contents: write
 
 jobs:
+  # One version = one APK. If GitHub already has a release for app.json's version, a push does
+  # not build again: replacing the APK under the same version would give users two different
+  # native builds called the same thing, and an OTA update made for one could crash the other.
+  # To ship a new APK, raise "version" in app.json (and strings.xml). JS-only fixes go out as OTA updates.
+  # A manual run (workflow_dispatch) still builds, but only uploads the APK as a workflow artifact.
+  check-version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      released: ${{ steps.v.outputs.released }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::v$VERSION is already released. Raise the version in app.json to publish a new APK."
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The APK is built only when the app's unit tests and type check pass.
+  test:
+    name: Test app
+    needs: check-version
+    if: needs.check-version.outputs.released == 'false' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:unit
+      - run: npx tsc --noEmit
+
   build-apk:
     name: Build APK
+    needs: [check-version, test]
     runs-on: ubuntu-latest
 
     steps:
@@ -26,7 +67,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Set up JDK 17
@@ -66,13 +107,26 @@ jobs:
           find node_modules/ -name ".cxx" -type d -exec rm -rf {} + 2>/dev/null || true
           rm -rf android/app/.cxx android/.cxx
 
+      # Same EXPO_PUBLIC_* settings as the EAS production build and OTA updates (eas.json
+      # build.production.env), so a fresh GitHub install behaves like the app after an OTA update.
+      # A repository secret with the same name, if set, still wins.
       - name: Create .env for APK Bundling
+        env:
+          SECRET_BACKEND_URL: ${{ secrets.EXPO_PUBLIC_BACKEND_URL }}
+          SECRET_GOOGLE_WEB_CLIENT_ID: ${{ secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID }}
+          SECRET_TURNSTILE_SITE_KEY: ${{ secrets.EXPO_PUBLIC_TURNSTILE_SITE_KEY }}
         run: |
-          cat << 'EOF' > .env
-          EXPO_PUBLIC_BACKEND_URL=${{ secrets.EXPO_PUBLIC_BACKEND_URL || 'https://regent-money.onrender.com' }}
-          EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=${{ secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '55231273460-epfomp35a43c6d15bhilb92i6btl6jt9.apps.googleusercontent.com' }}
-          EXPO_PUBLIC_TURNSTILE_SITE_KEY=${{ secrets.EXPO_PUBLIC_TURNSTILE_SITE_KEY || '0x4AAAAAAFS21ZDrV2b2WG7k' }}
-          EOF
+          node -e "
+            const env = { ...require('./eas.json').build.production.env };
+            const overrides = {
+              EXPO_PUBLIC_BACKEND_URL: process.env.SECRET_BACKEND_URL,
+              EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: process.env.SECRET_GOOGLE_WEB_CLIENT_ID,
+              EXPO_PUBLIC_TURNSTILE_SITE_KEY: process.env.SECRET_TURNSTILE_SITE_KEY,
+            };
+            for (const [k, v] of Object.entries(overrides)) if (v) env[k] = v;
+            require('fs').writeFileSync('.env', Object.entries(env).map(([k, v]) => k + '=' + v).join('\n') + '\n');
+            console.log('APK settings:', Object.keys(env).join(', '));
+          "
 
       - name: Restore Release Keystore
         env:
@@ -105,9 +159,6 @@ jobs:
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
           ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
-          EXPO_PUBLIC_BACKEND_URL: ${{ secrets.EXPO_PUBLIC_BACKEND_URL || 'https://regent-money.onrender.com' }}
-          EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ secrets.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '55231273460-epfomp35a43c6d15bhilb92i6btl6jt9.apps.googleusercontent.com' }}
-          EXPO_PUBLIC_TURNSTILE_SITE_KEY: ${{ secrets.EXPO_PUBLIC_TURNSTILE_SITE_KEY || '0x4AAAAAAFS21ZDrV2b2WG7k' }}
           REGENT_RELEASE_STORE_PASSWORD: ${{ secrets.REGENT_RELEASE_STORE_PASSWORD }}
           REGENT_RELEASE_KEY_ALIAS: ${{ secrets.REGENT_RELEASE_KEY_ALIAS }}
           REGENT_RELEASE_KEY_PASSWORD: ${{ secrets.REGENT_RELEASE_KEY_PASSWORD }}
@@ -152,7 +203,7 @@ jobs:
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/heads/main') || startsWith(github.ref, 'refs/heads/master')
+        if: (startsWith(github.ref, 'refs/heads/main') || startsWith(github.ref, 'refs/heads/master')) && needs.check-version.outputs.released == 'false'
         with:
           tag_name: "v${{ env.APP_VERSION }}"
           name: "Regent Money v${{ env.APP_VERSION }}"

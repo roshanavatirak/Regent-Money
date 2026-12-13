@@ -2,6 +2,7 @@
 // Tapping an item opens AdminFeedbackDetail.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RupeeRefreshFlatList } from '../../../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -10,7 +11,6 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  RefreshControl,
   Modal,
   Pressable,
   ScrollView,
@@ -340,7 +340,7 @@ export const AdminFeedbackScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      <FlatList
+      <RupeeRefreshFlatList
         data={items}
         keyExtractor={(it) => it.id}
         ListHeaderComponent={header}
@@ -348,7 +348,8 @@ export const AdminFeedbackScreen: React.FC = () => {
         ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={p.segActive} />}
+        refreshing={refreshing}
+        onRefresh={refresh}
         onEndReached={loadMore}
         onEndReachedThreshold={0.4}
         renderItem={({ item }) => (

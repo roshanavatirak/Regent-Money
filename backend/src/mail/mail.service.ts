@@ -76,7 +76,7 @@ export class MailService implements OnModuleInit {
 
   async logEmailSent(
     email: string,
-    type: 'verification' | 'password_reset' | 'test' | 'welcome',
+    type: 'verification' | 'password_reset' | 'password_code' | 'password_set' | 'password_changed' | 'test' | 'welcome',
     status: 'sent' | 'failed',
     messageId?: string,
     errorMessage?: string,
@@ -295,6 +295,102 @@ export class MailService implements OnModuleInit {
     // 3. Fallback warning if no mail service succeeds (never log the secret link)
     this.logger.warn(`No email transport succeeded for password reset email to: ${email}`);
     return resetLink;
+  }
+
+  /**
+   * Sends a security email through Brevo, falling back to SMTP. True when one of them took it.
+   * `type` is what the auth email log records.
+   */
+  private async sendSecurityEmail(opts: {
+    email: string;
+    name: string;
+    subject: string;
+    htmlContent: string;
+    textContent: string;
+    type: 'password_code' | 'password_set' | 'password_changed';
+  }): Promise<boolean> {
+    const brevoRes = await this.accounts.sendAuthEmail({
+      toEmail: opts.email,
+      toName: opts.name,
+      subject: opts.subject,
+      htmlContent: opts.htmlContent,
+      textContent: opts.textContent,
+    });
+    if (brevoRes.success) {
+      await this.logEmailSent(opts.email, opts.type, 'sent', brevoRes.messageId, undefined, brevoRes.account);
+      return true;
+    }
+    if (this.transporter) {
+      try {
+        const info = await this.transporter.sendMail({
+          from: `"Regent Money Security" <${this.configService.get<string>('SMTP_USER')}>`,
+          to: opts.email,
+          subject: opts.subject,
+          html: opts.htmlContent,
+          text: opts.textContent,
+        });
+        await this.logEmailSent(opts.email, opts.type, 'sent', info?.messageId);
+        return true;
+      } catch (err: any) {
+        this.logger.error(`SMTP fallback failed for ${opts.type} email: ${err.message}`);
+        await this.logEmailSent(opts.email, opts.type, 'failed', undefined, err.message);
+        return false;
+      }
+    }
+    await this.logEmailSent(opts.email, opts.type, 'failed', undefined, brevoRes.errorMessage);
+    return false;
+  }
+
+  /** The 6-digit code for setting or changing a password from Settings. Never logs the code. */
+  async sendPasswordCodeEmail(email: string, name: string, code: string, purpose: 'set' | 'change'): Promise<boolean> {
+    const env = this.emailEnv();
+    const first = (name || '').trim().split(/\s+/)[0] || 'there';
+    const action = purpose === 'set' ? 'set a password' : 'change your password';
+    const spaced = `${code.slice(0, 3)} ${code.slice(3)}`;
+    const subject = `${code} is your Regent Money code`;
+    const htmlContent = renderEmail({
+      logoUrl: env.logoUrl,
+      preheader: `Your code to ${action}. It works for 10 minutes.`,
+      title: purpose === 'set' ? 'Your code to set a password' : 'Your code to change your password',
+      bodyHtml:
+        paragraph(`Hi ${escapeHtml(first)}, use this code in the Regent Money app to ${action}.`) +
+        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px;"><tr><td align="center" style="background:#F7FAF8;border:1px solid #E1E9E4;border-radius:10px;padding:18px;">` +
+        `<div style="font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:34px;line-height:40px;font-weight:700;letter-spacing:10px;color:#0B3D2C;">${escapeHtml(spaced)}</div>` +
+        `<div style="font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:#5B6B63;margin-top:4px;">Works for 10 minutes</div>` +
+        `</td></tr></table>` +
+        noteBox(`Never share this code. Regent Money will never call or message you to ask for it. Didn't ask for it? Ignore this email: nothing changes without the code.`),
+      footerReason: "You're receiving this because a password code was requested for your Regent Money account.",
+      ...(await this.accounts.getLegalLinks()),
+    });
+    const textContent = `Hi ${first},\n\nYour Regent Money code to ${action}: ${spaced}\nIt works for 10 minutes.\n\nNever share this code. Didn't ask for it? Ignore this email: nothing changes without the code.`;
+    this.logger.log(`Dispatching password code email (${purpose})`);
+    return this.sendSecurityEmail({ email, name, subject, htmlContent, textContent, type: 'password_code' });
+  }
+
+  /** Tells the person their password was just set or changed, with a way out if it wasn't them. */
+  async sendPasswordChangedEmail(email: string, name: string, what: 'set' | 'changed'): Promise<boolean> {
+    const env = this.emailEnv();
+    const first = (name || '').trim().split(/\s+/)[0] || 'there';
+    const subject = what === 'set' ? 'Your Regent Money password was set' : 'Your Regent Money password was changed';
+    const htmlContent = renderEmail({
+      logoUrl: env.logoUrl,
+      preheader: what === 'set' ? 'You can now log in with your email and password.' : 'Your new password is now in use.',
+      title: what === 'set' ? 'Password set' : 'Password changed',
+      bodyHtml:
+        paragraph(`Hi ${escapeHtml(first)},`) +
+        paragraph(
+          what === 'set'
+            ? `A password was just set for <strong style="font-weight:600;color:#0E1F17;">${escapeHtml(email)}</strong>. You can now log in with your email and password, or with Google.`
+            : `The password for <strong style="font-weight:600;color:#0E1F17;">${escapeHtml(email)}</strong> was just changed. Other devices were signed out.`,
+        ) +
+        noteBox(`<strong style="font-weight:600;color:#0E1F17;">Wasn't you?</strong> Open the app, tap "Forgot password" on the login screen and reset it with this email address.`),
+      footerReason: "You're receiving this because the password on your Regent Money account changed.",
+      ...(await this.accounts.getLegalLinks()),
+    });
+    const textContent = `Hi ${first},\n\n${
+      what === 'set' ? 'A password was just set for your Regent Money account.' : 'Your Regent Money password was just changed. Other devices were signed out.'
+    }\n\nWasn't you? Open the app, tap "Forgot password" on the login screen and reset it.`;
+    return this.sendSecurityEmail({ email, name, subject, htmlContent, textContent, type: what === 'set' ? 'password_set' : 'password_changed' });
   }
 
   async getPrimaryEmailStats(): Promise<{

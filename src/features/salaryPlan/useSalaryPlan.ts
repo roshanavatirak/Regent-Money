@@ -8,7 +8,7 @@ import { useMoneyCycleStore } from '../../store/moneyCycleStore';
 import { useMoneyCycle } from '../../hooks/useMoneyCycle';
 import { salaryCreditsFrom } from '../../services/moneyCycleService';
 import { isExcludedFromBudget, spendAmount } from '../../utils/budget';
-import { bucketBudgetError, budgetLimit, bucketTotals, emptyPlan, movedBuckets, planAmounts, plannedSalary, type Bucket, type SalaryPlan } from './salaryPlanModel';
+import { bucketBudgetError, budgetLimit, bucketTotals, bucketCategorySpend, emptyPlan, movedBuckets, planAmounts, plannedSalary, type Bucket, type SalaryPlan } from './salaryPlanModel';
 
 /** Bucket colours: dark green, amber, blue (lighter shades on dark backgrounds). */
 export const bucketColors = (isDark: boolean) => ({
@@ -90,6 +90,13 @@ export function useSalaryPlan() {
     [transactions, goals, cycle.start, cycle.end, working.buckets, peerEntries]
   );
 
+  // The categories behind each part's spending, for a part with no category budgets
+  const spentBy = useMemo(() => {
+    const args = { transactions, start: cycle.start, end: cycle.end, overrides: working.buckets, spend: spendAmount, excluded: (tx: any) => isExcludedFromBudget(tx) };
+    return { need: bucketCategorySpend({ ...args, side: 'need' }), want: bucketCategorySpend({ ...args, side: 'want' }) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, cycle.start, cycle.end, working.buckets, peerEntries]);
+
   const save = (next: SalaryPlan) => useMoneyCycleStore.getState().saveSalaryPlan(next);
   /** Save a salary the user typed to their profile (shown there as Monthly income). */
   const saveSalary = (amount: number) => {
@@ -111,5 +118,5 @@ export function useSalaryPlan() {
     return null;
   };
 
-  return { moveCategory, plan, working, cycle, salary, fromProfile: profileIncome > 0, seenFrom, amounts, totals, goals, save, saveSalary, limit, currentBudget, currentBudgetId: currentOverall?.id ?? null, currentCategoryBudgets };
+  return { moveCategory, plan, working, cycle, salary, fromProfile: profileIncome > 0, seenFrom, amounts, totals, spentBy, goals, save, saveSalary, limit, currentBudget, currentBudgetId: currentOverall?.id ?? null, currentCategoryBudgets };
 }

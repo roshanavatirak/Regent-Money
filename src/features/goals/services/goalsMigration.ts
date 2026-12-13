@@ -49,7 +49,10 @@ export function migrateGoalsV1toV2(rawGoals: any[], today: Date = new Date()): G
 
     const savedBalance = existingEntries.reduce((sum, e) => sum + (e.type === 'withdraw' ? -e.amount : e.amount), 0);
 
+    // Start from the goal as stored so fields this migration doesn't normalise
+    // (linked account, milestones, status, colour…) survive every app start and sync.
     const migratedGoal: Goal = {
+      ...g,
       id: String(g.id || `goal_${Date.now()}`),
       name: String(g.name || 'My Savings Goal'),
       category: g.category || 'custom',

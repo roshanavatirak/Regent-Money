@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl } from 'react-native';
+import { RupeeRefreshScrollView } from '../../components/RupeeRefreshScrollView';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
@@ -97,10 +98,11 @@ export const AdminLogsTab: React.FC = () => {
         refreshing={refreshing}
       />
 
-      <ScrollView
+      <RupeeRefreshScrollView
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: insets.bottom + 110 }}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={p.segActive} />}
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
       >
         {/* Trust card */}
         <View style={styles.trust}>
@@ -249,7 +251,7 @@ export const AdminLogsTab: React.FC = () => {
             </TouchableOpacity>
           </View>
         )}
-      </ScrollView>
+      </RupeeRefreshScrollView>
     </View>
   );
 };

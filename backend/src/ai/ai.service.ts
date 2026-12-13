@@ -822,6 +822,70 @@ ${txsSummary}
     };
   }
 
+  /**
+   * EPFO passbook rows the fixed rules couldn't read (docs/plans/pf-account.md, Phase 3 fallback).
+   * The caller sends only the rows, with the header and every long number already removed; this
+   * redacts again. Returns the AI's JSON (checked against the passbook's own totals by the
+   * caller), or null.
+   */
+  async parsePassbookText(rows: string): Promise<any | null> {
+    if (!rows?.trim()) return null;
+    const system = `
+You read the transaction rows of an Indian EPFO member passbook (text from a PDF, personal details removed).
+Columns, left to right: wage month (e.g. Nov-2026), posting date (DD-MM-YYYY), type (CR = contribution,
+DR = withdrawal, other codes such as transfers), EPF wages, EPS wages, then Employee, Employer and Pension
+amounts. A contribution's "Due-Month" is a YYYYMM number on the row or the line after it.
+"OB" is the opening balance, "Int. Updated upto 31/03/YYYY" (not OB) is interest credited for the year,
+"Closing Balance" closes the year. "Financial Year - 2026-2027" starts a year (startYear 2026).
+A transfer-in from an earlier job counts like a contribution for its month (Employee and Employer amounts).
+
+Return ONLY JSON:
+{"years":[{"startYear":2026,
+  "opening":{"you":0,"company":0,"pension":0},
+  "months":[{"dueMonth":"YYYY-MM","date":"YYYY-MM-DD","salary":0,"you":0,"company":0,"pension":0}],
+  "withdrawals":[{"date":"YYYY-MM-DD","amount":0}],
+  "interest":{"you":0,"company":0},
+  "closing":{"you":0,"company":0,"pension":0}}]}
+"you" = Employee column, "company" = Employer column, "pension" = Pension column, "salary" = EPF wages.
+Use plain numbers without commas. Copy figures exactly; never estimate or fill in missing ones.`;
+    const prompt = `Passbook rows:\n${redactFinancialPii(rows).slice(0, 20000)}\n\nReturn the JSON:`;
+    try {
+      return await this.scanWithFallback({ kind: 'text', system, prompt }, SCAN_STATEMENT_BUDGET_MS);
+    } catch (e: any) {
+      this.logger.warn(`[AiService] parsePassbookText failed: ${e?.message || e}`);
+      return null;
+    }
+  }
+
+  /**
+   * A salary slip the label reader couldn't read: PDF text (personal lines already removed by
+   * the caller, redacted again here) or a photo. Only the month and PF figures are asked for;
+   * the caller keeps them only if they check out (PF = 12% of Basic + DA).
+   */
+  async parseSalarySlip(input: { text: string } | { imageBase64: string; mimeType: string }): Promise<any | null> {
+    const system = `
+You read an Indian salary slip (pay slip). Return ONLY JSON with the month the salary is for and its PF figures:
+{"month":"YYYY-MM" or null,"basic":number or null,"da":number or null,"pfSalary":number or null,"you":number or null,"companyTotal":number or null}
+basic = Basic pay; da = Dearness Allowance (null if none); pfSalary = the wage PF is worked out on if the slip states it
+(else null); you = the employee's PF / EPF / Provident Fund deduction (not VPF, not arrears, not year-to-date);
+companyTotal = the employer's PF contribution if shown (else null). Use plain numbers without commas.
+Copy figures exactly; never estimate. Do not return names, IDs, account numbers or anything else.`;
+    try {
+      if ('text' in input) {
+        if (!input.text?.trim()) return null;
+        const prompt = `Salary slip text (personal details removed):\n${redactFinancialPii(input.text).slice(0, 12000)}\n\nReturn the JSON:`;
+        return await this.scanWithFallback({ kind: 'text', system, prompt }, SCAN_IMAGE_BUDGET_MS);
+      }
+      return await this.scanWithFallback(
+        { kind: 'image', system, prompt: 'Return the JSON for this salary slip:', base64: input.imageBase64, mimeType: input.mimeType },
+        SCAN_IMAGE_BUDGET_MS,
+      );
+    } catch (e: any) {
+      this.logger.warn(`[AiService] parseSalarySlip failed: ${e?.message || e}`);
+      return null;
+    }
+  }
+
   async parseStatementText(text: string, opts: ScanOptions = {}): Promise<StatementValidationResult> {
     if (!text || text.trim().length === 0) {
       return {

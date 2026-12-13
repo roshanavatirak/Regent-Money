@@ -10,6 +10,9 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Path } from 'react-native-svg';
 
+const FOREST = '#0B3D2C';
+const LIME = '#B8F36B';
+
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
 // Tick on a 24×24 grid; its length (~13.2) is rounded up so the dash fully hides it.
@@ -18,15 +21,16 @@ const CHECK_LENGTH = 14;
 
 interface SuccessCheckProps {
   size?: number;
-  circleColor: string;
-  checkColor: string;
+  circleColor?: string;
+  checkColor?: string;
 }
 
 /**
- * Calm "payment done" style confirmation: the disc eases in (no bounce),
+ * The app's one success tick. Use it on every "done" screen instead of a
+ * springy pop: the disc eases in (no bounce),
  * then the tick draws itself in one stroke.
  */
-export const SuccessCheck: React.FC<SuccessCheckProps> = ({ size = 88, circleColor, checkColor }) => {
+export const SuccessCheck: React.FC<SuccessCheckProps> = ({ size = 88, circleColor = FOREST, checkColor = LIME }) => {
   const reduceMotion = useReducedMotion();
   const disc = useSharedValue(reduceMotion ? 1 : 0);
   const draw = useSharedValue(reduceMotion ? 1 : 0);

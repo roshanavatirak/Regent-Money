@@ -30,7 +30,7 @@ export const ProfileQuickSheet: React.FC<ProfileQuickSheetProps> = ({ visible, o
   const user = useAuthStore((s) => s.user);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const sheetBg = isDark ? '#0F1E18' : '#FFFFFF';
+  const sheetBg = isDark ? '#2b3137' : '#FFFFFF';
   const border = isDark ? '#1E3329' : '#E1E9E4';
   const rowBg = isDark ? '#152821' : '#F6F8F7';
   const red = isDark ? '#F87171' : '#C0362C';

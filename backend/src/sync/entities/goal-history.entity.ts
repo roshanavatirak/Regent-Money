@@ -29,6 +29,17 @@ export class GoalHistory {
   @Column({ type: 'text' })
   at: string; // YYYY-MM-DD or ISO string
 
+  /** The payment this entry came from (a transaction or income record id), if any. */
+  @Column({ name: 'source_txn_id', type: 'text', nullable: true })
+  sourceTxnId?: string | null;
+
+  @Column({ name: 'source_kind', type: 'text', nullable: true })
+  sourceKind?: string | null; // 'transaction' | 'income'
+
+  /** The account this money is in ('none' = not linked; null on older entries). See sync/goal-places.ts. */
+  @Column({ name: 'bank_id', type: 'text', nullable: true })
+  bankId?: string | null;
+
   @Column({
     name: 'created_at',
     type: 'bigint',

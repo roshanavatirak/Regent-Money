@@ -2,6 +2,7 @@
 // plus a test-send to check that delivery works.
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { RupeeRefreshScrollView } from '../../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -10,7 +11,6 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  RefreshControl,
   Platform,
   Switch,
 } from 'react-native';
@@ -138,9 +138,10 @@ export const AdminEmailConfigScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      <ScrollView
+      <RupeeRefreshScrollView
         contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + 32 }]}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={p.text} colors={[FOREST]} />}
+        refreshing={refreshing}
+        onRefresh={refresh}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -365,7 +366,7 @@ export const AdminEmailConfigScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
         </View>
-      </ScrollView>
+      </RupeeRefreshScrollView>
     </KeyboardAvoidingView>
   );
 };

@@ -5,7 +5,9 @@
 // Used by voice entry.
 
 import { format } from 'date-fns';
-import { useBankStore, useTransactionStore, useIncomeStore, usePeerStore, useAuthStore } from '../store';
+import { useBankStore, useTransactionStore, useIncomeStore, usePeerStore, useAuthStore, useGoalsStore } from '../store';
+import { goalService } from './goalService';
+import { linkedEntryFor, newGoalEntryId, type PaymentGoalLink } from '../features/goals/goalLink';
 import { authService } from './authService';
 import { syncService } from './syncService';
 import { outbox, isOutboxEnabled } from '../db/outbox';
@@ -20,6 +22,8 @@ export interface NewTransactionInput {
   /** Merchant or person. Falls back to the category name. */
   note?: string;
   timestamp: number;
+  /** Tagged into a goal kept in this account (docs/plans/payment-to-goal.md). */
+  goal?: PaymentGoalLink | null;
 }
 
 export interface NewTransactionResult {
@@ -54,6 +58,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
     if (!user) throw new Error('Sign in again to add transactions.');
 
     const entityId = `${type === 'credit' ? 'inc_manual_' : 'tx_manual_'}${Date.now()}_${randomPart()}`;
+    const goal = input.goal ? { ...input.goal, entryId: newGoalEntryId(), kind: (type === 'credit' ? 'income' : 'transaction') as 'income' | 'transaction', at: dateStr, note: label } : null;
 
     // 1. Persistent outbox first, so the entry survives being offline or the app closing
     outbox.enqueue({
@@ -69,9 +74,13 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
         timestamp,
         bankProfileId,
         status: 'cleared',
+        ...(goal
+          ? { goalLink: { goalId: goal.goalId, amount: goal.amount, type: goal.direction === 'take' ? 'withdraw' : 'save', entryId: goal.entryId, at: goal.at, note: goal.note } }
+          : {}),
         updatedAt: Date.now(),
       },
     });
+    if (goal) useGoalsStore.getState().linkPayment(entityId, goal);
 
     // 2. Show it straight away; the server applies the same change when the outbox reaches it
     useBankStore.getState().updateBankBalance(bankProfileId, newBal);
@@ -150,6 +159,11 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
     format(new Date(recordTs), 'yyyy-MM-dd'),
     note || (isPeer ? 'Friend' : undefined),
   );
+  if (input.goal) {
+    goalService
+      .linkPayment(result.record.id, type === 'credit' ? 'income' : 'transaction', { ...input.goal, at: format(new Date(recordTs), 'yyyy-MM-dd'), note: label })
+      .catch(() => {});
+  }
   // Typed payments count toward offering SMS (see features/tour/useHomeTour)
   if (type === 'debit') countTypedPayment();
   return { id: result.record.id, updatedBalance };
@@ -186,6 +200,7 @@ export async function deleteTransaction(input: { id: string; type: 'credit' | 'd
     }
     if (isCredit) useIncomeStore.getState().removeIncomeRecordState(id);
     else useTransactionStore.getState().removeTransactionState(id);
+    dropGoalEntry(id);
     return;
   }
 
@@ -203,4 +218,10 @@ export async function deleteTransaction(input: { id: string; type: 'credit' | 'd
   if (bankProfileId && res.updatedBalance !== undefined) useBankStore.getState().updateBankBalance(bankProfileId, res.updatedBalance);
   if (isCredit) useIncomeStore.getState().removeIncomeRecordState(id);
   else useTransactionStore.getState().removeTransactionState(id);
+  dropGoalEntry(id);
+}
+
+/** A deleted payment leaves the goal it was tagged into (the server does the same). */
+function dropGoalEntry(id: string) {
+  if (linkedEntryFor(useGoalsStore.getState().goals, id)) useGoalsStore.getState().linkPayment(id, null);
 }

@@ -13,11 +13,13 @@ export class AppController {
 
   /** Data-integrity problems since this server started: kinds and counts only, no user data. */
   @Get('health/data')
-  getDataHealth() {
+  async getDataHealth() {
     const problems = this.dataHealth?.summary() ?? [];
     return {
       status: problems.length === 0 ? 'clean' : 'problems',
       problems: problems.map(({ kind, count, users, lastAt }) => ({ kind, count, users, lastAt })),
+      // Self transfers: what the linker did each day, and how many are still unlinked
+      transfers: (await this.dataHealth?.transferHealth()) ?? null,
     };
   }
 

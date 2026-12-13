@@ -65,6 +65,13 @@ function makeService() {
     encryptCounterparty: jest.fn(async () => Buffer.from('enc')),
   };
   svc.withUserLock = (_u: string, fn: () => any) => fn();
+  // Row changes go through updateLedgerRow (row_version guard); here it edits the in-memory row
+  svc.updateLedgerRow = jest.fn(async (_u: string, ledger: 'transactions' | 'income', id: string, changes: any) => {
+    const row = ledgers[ledger].get(id);
+    if (!row) return false;
+    Object.assign(row, changes);
+    return true;
+  });
   svc.invalidateUserSyncCache = jest.fn(async () => undefined);
   svc.sendSmsDuplicateReview = jest.fn(async () => undefined);
   svc.applySmsBalance = jest.fn(

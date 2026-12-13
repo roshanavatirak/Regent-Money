@@ -4,6 +4,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { parse, SvgAst, type JsxAST } from 'react-native-svg';
 import { BANK_LOGO_SVGS } from '../constants/bankLogoSvgs';
 import { resolveBankCode } from '../constants/bankBrand';
+import { PfLogo } from '../features/pf/PfLogo';
 
 export const LOCAL_SVG_MAP: { [key: string]: any } = {
   'AIRP': require('../../assets/Banks logo/airp.svg'),
@@ -91,6 +92,10 @@ const LocalSvgIcon = ({ code, source, size }: { code: string; source: any; size:
   return <NativeSvgIcon code={code} size={size} />;
 };
 
+/** True when this bank has its own logo (not the generic bank symbol or the cash icon). */
+export const hasBankLogo = (code: string, name: string): boolean =>
+  code !== 'CASH' && (name || '').trim().toLowerCase() !== 'cash' && !!LOCAL_SVG_MAP[resolveBankCode(name, undefined, code)];
+
 export const BankIcon = ({
   code,
   name,
@@ -120,6 +125,15 @@ export const BankIcon = ({
         ]}
       >
         <MaterialCommunityIcons name="cash" size={Math.round(size * 0.58)} color="#0B3D2C" />
+      </View>
+    );
+  }
+
+  // The EPFO account (bank name "EPF"), where goals list it
+  if ((name || '').trim().toUpperCase() === 'EPF') {
+    return (
+      <View style={[{ flexShrink: 0 }, style]}>
+        <PfLogo size={size} />
       </View>
     );
   }

@@ -32,7 +32,7 @@ test('both documents carry their contact cards, in English and Hindi', () => {
     const t = buildTerms(DEFAULT_CONTACT_INFO, lang);
     assert.ok(p.sections.at(-1)?.contact?.officer, `privacy ${lang}`);
     assert.ok(t.sections.at(-1)?.contact, `terms ${lang}`);
-    assert.equal(p.sections.find((s) => s.list)?.list?.length, 12, `providers ${lang}`);
+    assert.equal(p.sections.find((s) => s.list)?.list?.length, 13, `providers ${lang}`);
   }
   // The Hindi documents have the same sections as the English ones.
   assert.equal(buildPrivacy(DEFAULT_CONTACT_INFO, 'hi').sections.length, buildPrivacy(DEFAULT_CONTACT_INFO, 'en').sections.length);

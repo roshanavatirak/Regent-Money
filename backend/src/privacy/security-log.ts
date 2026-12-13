@@ -17,6 +17,9 @@ export const LOGGED_ROUTES: RouteRule[] = [
   { method: 'POST', path: 'auth/google/complete', event: 'signup_google' },
   { method: 'POST', path: 'auth/forgot-password', event: 'password_reset_request' },
   { method: 'POST', path: 'auth/reset-password', event: 'password_reset' },
+  { method: 'POST', path: 'auth/password/code', event: 'password_code_request' },
+  { method: 'POST', path: 'auth/password/code/verify', event: 'password_code_check' },
+  { method: 'POST', path: 'auth/password', event: 'password_set' },
   { method: 'PATCH', path: 'auth/accept-terms', event: 'consent_given' },
   { method: 'PATCH', path: 'auth/profile', event: 'profile_change' },
   { method: 'POST', path: 'auth/logout-all', event: 'logout_all' },
@@ -25,6 +28,10 @@ export const LOGGED_ROUTES: RouteRule[] = [
   { method: 'POST', path: 'privacy/requests', event: 'rights_request' },
   { method: 'PUT', path: 'privacy/nominee', event: 'nominee_set' },
   { method: 'DELETE', path: 'privacy/nominee', event: 'nominee_removed' },
+  // Bank emails: consent to read a mailbox, changes to it, and withdrawal (the address isn't logged)
+  { method: 'POST', path: 'mail/connections', event: 'mailbox_connected' },
+  { method: 'PATCH', path: 'mail/connections/:id', event: 'mailbox_changed' },
+  { method: 'DELETE', path: 'mail/connections/:id', event: 'mailbox_disconnected' },
   { method: 'POST', path: 'admin/privacy/breaches', event: 'admin_breach_notice' },
   { method: 'PATCH', path: 'admin/privacy/requests/:id', event: 'admin_rights_request_update' },
 ];

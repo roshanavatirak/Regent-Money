@@ -164,6 +164,7 @@ import { MaintenanceScreen } from '../components/MaintenanceScreen';
 import { installMaintenanceWatch, checkMaintenance, MAINTENANCE_POLL_MS } from '../services/maintenanceService';
 import { BankDetailsModal } from './BankDetailsModal';
 import { BanksScreen } from './BanksScreen';
+import { MoneyScreen } from '../features/money/MoneyScreen';
 import { AddBankModal } from './AddBankModal';
 import { ProfileScreen } from './ProfileScreen';
 import { EditProfileScreen } from './EditProfileScreen';
@@ -183,7 +184,11 @@ import { TourOverlay } from '../features/tour/TourOverlay';
 import { AdminTourScreen } from '../features/admin/AdminTourScreen';
 import { TransactionDetailScreen } from './TransactionDetailScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { PasswordScreen } from './PasswordScreen';
 import { PaymentNotificationScreen } from './PaymentNotificationScreen';
+import { EmailReadingScreen } from './EmailReadingScreen';
+import { ChooseAccountSheet } from '../features/emailAccounts/ChooseAccountSheet';
+import { emailSyncService } from '../services/mail/emailSyncService';
 import { PrivacyCenterScreen } from './PrivacyCenterScreen';
 import { DataRightsScreen } from './DataRightsScreen';
 import { SuggestFeatureScreen } from './SuggestFeatureScreen';
@@ -196,6 +201,8 @@ import { CreateBudgetScreen } from './CreateBudgetScreen';
 import { HomeDashboard, DashboardCategory } from './HomeDashboard';
 import { AllTransactionsScreen } from './AllTransactionsScreen';
 import { CashWalletScreen } from './CashWalletScreen';
+import { PfAccountScreen } from '../features/pf/PfAccountScreen';
+import { epfoCatchup } from '../features/pf/epfoCatchup';
 import { bankAccountsOnly, getCashProfile } from '../services/cashService';
 import { useActivityFeed } from '../hooks/useActivityFeed';
 import { smsCatchupService } from '../services/smsCatchupService';
@@ -798,6 +805,10 @@ const NotificationsModal = ({ visible, onClose }: NotificationsModalProps) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [resolvedIds, setResolvedIds] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** "Which account?" sheet open for this notification (bank emails). */
+  const [chooseFor, setChooseFor] = useState<{ notification: any; rows: any[] } | null>(null);
+  const transactionsForAsk = useTransactionStore((state) => state.transactions);
+  const incomeForAsk = useIncomeStore((state) => state.incomeRecords);
   // Remember which items were unread when the sheet opened, so they stay
   // highlighted while the user reads, even after they're marked read.
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
@@ -991,7 +1002,16 @@ const NotificationsModal = ({ visible, onClose }: NotificationsModalProps) => {
     const cardLinked =
       payload?.action === 'link_debit_card' &&
       bankProfiles.some((b) => (b.debitCardSuffixes || []).includes(payload?.cardSuffix));
-    const resolved = resolvedIds.has(item.id) || !!payload?.resolved || cardLinked;
+    // "Which account?" is done once every row has an account (chosen, or filled in by an SMS)
+    const accountsChosen =
+      payload?.action === 'choose_account' &&
+      Array.isArray(payload?.rows) &&
+      payload.rows.every((r: any) => {
+        const list: any[] = r.ledger === 'income' ? incomeForAsk : transactionsForAsk;
+        const row = list.find((x: any) => x.id === r.id);
+        return !!row && (!!row.bankProfileId || !!row.isDeleted);
+      });
+    const resolved = resolvedIds.has(item.id) || !!payload?.resolved || cardLinked || accountsChosen;
     const showActions =
       item.kind === 'review' && !resolved && !!payload;
 
@@ -1059,7 +1079,9 @@ const NotificationsModal = ({ visible, onClose }: NotificationsModalProps) => {
                     ? payload?.decision === 'ignore'
                       ? 'Duplicate dismissed'
                       : 'Transaction added'
-                    : payload?.action === 'link_debit_card'
+                    : payload?.action === 'choose_account'
+                      ? 'Account chosen'
+                      : payload?.action === 'link_debit_card'
                       ? cardLinked
                         ? `Card ••${payload?.cardSuffix} linked`
                         : 'Dismissed'
@@ -1074,6 +1096,24 @@ const NotificationsModal = ({ visible, onClose }: NotificationsModalProps) => {
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
             {busyId === item.id ? (
               <ActivityIndicator size="small" color={colors.accent} style={{ paddingVertical: 8 }} />
+            ) : payload?.action === 'choose_account' ? (
+              <TouchableOpacity
+                onPress={() => setChooseFor({ notification: item.raw, rows: Array.isArray(payload?.rows) ? payload.rows : [] })}
+                activeOpacity={0.8}
+                style={{
+                  flex: 1,
+                  backgroundColor: isDark ? LIME : FOREST,
+                  borderRadius: 999,
+                  height: 38,
+                  paddingHorizontal: 8,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text numberOfLines={1} style={{ color: isDark ? FOREST : LIME, fontSize: 13, fontWeight: '700' }}>
+                  Choose account
+                </Text>
+              </TouchableOpacity>
             ) : payload?.action === 'link_debit_card' ? (
               <>
                 <TouchableOpacity
@@ -1381,6 +1421,23 @@ const NotificationsModal = ({ visible, onClose }: NotificationsModalProps) => {
           )}
         </View>
       </View>
+      {chooseFor && (
+        <ChooseAccountSheet
+          visible
+          rows={chooseFor.rows}
+          notificationId={chooseFor.notification.id}
+          onClose={() => setChooseFor(null)}
+          onSaved={() => {
+            syncService.sync().catch(() => {});
+          }}
+          onAllDone={() => {
+            const id = chooseFor.notification.id;
+            notificationService.markAsRead(id).catch(() => {});
+            useNotificationStore.getState().resolveNotificationState?.(id, 'assigned');
+            setResolvedIds((prev) => new Set(prev).add(id));
+          }}
+        />
+      )}
     </Modal>
   );
 };
@@ -2216,8 +2273,8 @@ const TAB_CONFIG: { [key: string]: TabItemConfig } = {
     inactiveIcon: 'trophy-outline',
     size: 19,
   },
-  Banks: {
-    label: 'Banks',
+  Money: {
+    label: 'Money',
     activeIcon: 'wallet',
     inactiveIcon: 'wallet-outline',
     size: 20,
@@ -2505,9 +2562,9 @@ const CustomBottomTabBar = ({ state, navigation, position }: MaterialTopTabBarPr
           width: barWidth,
           height: barHeight,
           borderRadius: 32,
-          backgroundColor: isDark ? '#0F1E18' : '#FFFFFF',
+          backgroundColor: isDark ? '#2b3137' : '#FFFFFF',
           borderWidth: BORDER,
-          borderColor: isDark ? '#1E3329' : '#DCE5E0',
+          borderColor: isDark ? 'rgba(250, 251, 252, 0.14)' : '#DCE5E0',
           padding: BAR_PADDING,
           shadowColor: '#0B1F17',
           shadowOffset: { width: 0, height: 6 },
@@ -2649,9 +2706,8 @@ function TabNavigator() {
       <Tab.Screen name="Budgets" component={BudgetTabScreen} />
       {/* Regent sits third so the thumb reaches it: tap for chat, hold to add by voice */}
       <Tab.Screen name="Regent" component={RegentChatScreen} />
-      <Tab.Screen name="Banks">
-        {() => <BanksScreen AppTopBarComponent={AppTopBar} />}
-      </Tab.Screen>
+      {/* Money: every place money is kept, as cards; the Banks card opens the Banks screen */}
+      <Tab.Screen name="Money" component={MoneyScreen} />
       <Tab.Screen name="Goals" component={GoalsTabScreen} />
       <Tab.Screen name="Settings" component={TabProfileScreen} />
     </Tab.Navigator>
@@ -3165,6 +3221,10 @@ export default function AppNavigator() {
               // Then, once per parser update, ask about older SMS income the parser now doubts
               .then(() => recheckOldRows())
               .catch(() => {});
+            // Bank alert emails from a mailbox connected on this phone
+            emailSyncService.checkOnOpen();
+            // EPFO credit SMS, only when an EPFO account exists
+            epfoCatchup.run().catch(() => {});
           });
         }, 1500);
       }
@@ -3189,6 +3249,8 @@ export default function AppNavigator() {
           // Automatic catch-up scan dynamically calculated from last active time
           const dynamicHours = smsCatchupService.getDynamicStartupLookback();
           smsCatchupService.reconcile(false, dynamicHours).catch(() => { });
+          emailSyncService.checkOnOpen();
+          epfoCatchup.run().catch(() => {});
         }
       }
 
@@ -3374,6 +3436,11 @@ export default function AppNavigator() {
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
+                    name="Password"
+                    component={PasswordScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
                     name="PrivacyCenter"
                     component={PrivacyCenterScreen}
                     options={sidebarAwareOptions('slide_from_right')}
@@ -3386,6 +3453,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="PaymentNotifications"
                     component={PaymentNotificationScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="EmailReading"
+                    component={EmailReadingScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                 </>
@@ -3451,8 +3523,27 @@ export default function AppNavigator() {
                     }}
                   />
                   <Stack.Screen
+                    name="Banks"
+                    options={{
+                      presentation: 'card',
+                      animation: 'slide_from_right',
+                      headerShown: false,
+                    }}
+                  >
+                    {() => <BanksScreen AppTopBarComponent={AppTopBar} showBack />}
+                  </Stack.Screen>
+                  <Stack.Screen
                     name="CashWallet"
                     component={CashWalletScreen}
+                    options={{
+                      presentation: 'card',
+                      animation: 'slide_from_right',
+                      headerShown: false,
+                    }}
+                  />
+                  <Stack.Screen
+                    name="PfAccount"
+                    component={PfAccountScreen}
                     options={{
                       presentation: 'card',
                       animation: 'slide_from_right',
@@ -3492,8 +3583,18 @@ export default function AppNavigator() {
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
+                    name="Password"
+                    component={PasswordScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
                     name="PaymentNotifications"
                     component={PaymentNotificationScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="EmailReading"
+                    component={EmailReadingScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen

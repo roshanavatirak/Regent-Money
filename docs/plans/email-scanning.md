@@ -1,6 +1,6 @@
 # Email scanning: bank, card and payment emails as a second automatic source
 
-Status: decided not to build (2026-12-04). Kept for reference.
+Status: decided not to build (2026-12-04). Kept for reference. Superseded by [email-reading.md](email-reading.md) (2026-12-11).
 
 ## The idea
 

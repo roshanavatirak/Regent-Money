@@ -469,7 +469,6 @@ export const k = StyleSheet.create({
 
   doneWrap: { flex: 1, paddingHorizontal: 24 },
   doneBody: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  doneCircle: { width: 96, height: 96, borderRadius: 48, alignItems: 'center', justifyContent: 'center' },
   doneTitle: { fontSize: 26, letterSpacing: -0.5, marginTop: 22, textAlign: 'center' },
   doneText: { fontSize: 15, lineHeight: 22, marginTop: 8, textAlign: 'center', maxWidth: 300 },
   doneCta: { height: 54, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },

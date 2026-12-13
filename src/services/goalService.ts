@@ -1,6 +1,10 @@
 import { BACKEND_URL } from '../config/api';
 import { authService } from './authService';
-import { useGoalsStore, Goal } from '../store';
+import { useGoalsStore, Goal, useIncomeStore, useTransactionStore, useBankStore } from '../store';
+import { toGoalPatchBody } from '../features/goals/services/goalSync';
+import { finishMonth } from '../features/goals/milestones';
+import { primaryAccount } from '../features/goals/goalAccounts';
+import { findSavedPayment, linkedEntryFor, newGoalEntryId, validGoalLink, type GoalLinkKind, type PaymentGoalLink } from '../features/goals/goalLink';
 
 export interface GoalCategoryOption {
   id:
@@ -313,6 +317,20 @@ export function calculateRequiredMonthly(
 /**
  * Solves for target date (in months) given monthly contribution
  */
+/** Longest plan we'll ever work out (100 years): only a safety stop for the maths. */
+export const PLAN_MONTHS_CAP = 1200;
+
+/**
+ * The longest a goal can take while still asking at least ₹1 a month: past that, money
+ * already saved (growing) covers the target and there's nothing left to put in each month.
+ */
+export function longestPlanMonths(targetAmount: number, currentAmount: number, annualReturnPercent: number): number {
+  if (currentAmount >= targetAmount) return 1;
+  let months = 1;
+  while (months < PLAN_MONTHS_CAP && calculateRequiredMonthly(targetAmount, currentAmount, months + 1, annualReturnPercent) >= 1) months++;
+  return months;
+}
+
 export function calculateRequiredMonths(
   targetAmount: number,
   currentAmount: number,
@@ -330,7 +348,7 @@ export function calculateRequiredMonths(
   // Iterate to find exact month count
   let balance = currentAmount;
   let months = 0;
-  const maxMonths = 360; // 30 years cap
+  const maxMonths = PLAN_MONTHS_CAP; // no fixed length: the only floor is ₹1 a month
 
   while (balance < targetAmount && months < maxMonths) {
     months++;
@@ -447,6 +465,8 @@ export const goalService = {
     isMilestoneBased?: boolean;
     milestoneStep?: number;
     linkedBankId?: string;
+    /** Several places (accounts and/or 'none'); the starting amount is in the first. */
+    keptIn?: string[];
   }): Promise<Goal> {
     const id = 'goal_' + Math.random().toString(36).substr(2, 9);
     const months = Math.max(1, Math.ceil((data.targetDate - Date.now()) / (1000 * 60 * 60 * 24 * 30)));
@@ -470,7 +490,8 @@ export const goalService = {
       isMilestoneBased: data.isMilestoneBased ?? (data.category === 'wealth_stash'),
       milestoneStep: data.milestoneStep ?? 1,
       committedMonthly: data.monthlyContribution,
-      linkedBankId: data.linkedBankId,
+      linkedBankId: data.keptIn ? primaryAccount(data.keptIn) : data.linkedBankId,
+      ...(data.keptIn && data.keptIn.length > 1 ? { keptIn: data.keptIn } : {}),
       createdAt: new Date().toISOString().slice(0, 10),
       entries:
         data.currentAmount > 0
@@ -554,7 +575,8 @@ export const goalService = {
 
     // 2. Create target goal funded with the deployed amount
     const targetMonths = newGoalPayload.targetMonths || 12;
-    const targetDate = Date.now() + targetMonths * 30 * 24 * 60 * 60 * 1000;
+    const finish = finishMonth(targetMonths);
+    const targetDate = new Date(finish.getFullYear(), finish.getMonth(), Math.min(new Date().getDate(), 28), 12).getTime();
     const strategyObj = getStrategyRecommendation(targetMonths, newGoalPayload.category);
 
     const createdGoal = await this.createGoal({
@@ -575,49 +597,115 @@ export const goalService = {
   },
 
   /**
-   * Contribute funds to a goal
+   * Add money to a goal, into one of its places (`bankId`; the goal's first place if left out).
+   * If the server refuses (say the account hasn't that much free), this phone goes back and the
+   * call throws the reason.
    */
-  async contribute(id: string, amount: number, note?: string): Promise<void> {
-    useGoalsStore.getState().contributeToGoal(id, amount, note);
+  async contribute(id: string, amount: number, note?: string, bankId?: string | null): Promise<void> {
+    await this.moveMoney('contribute', id, amount, note, bankId);
+  },
+
+  /** Shared by contribute and withdraw. */
+  async moveMoney(kind: 'contribute' | 'withdraw', id: string, amount: number, note?: string, bankId?: string | null): Promise<void> {
+    const before = useGoalsStore.getState().goals.find((g) => g.id === id)?.entries;
+    if (kind === 'contribute') useGoalsStore.getState().contributeToGoal(id, amount, note, bankId);
+    else useGoalsStore.getState().withdrawFromGoal(id, amount, note, bankId);
 
     const token = authService.getAccessToken();
-    if (token) {
-      try {
-        await fetch(`${BACKEND_URL}/sync/goal/${id}/contribute`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ amount, note }),
-        });
-      } catch (err) {
-        console.warn('[GoalService] Failed to sync contribution to backend:', err);
+    if (!token) return;
+    const undo = (message: string) => {
+      if (before) useGoalsStore.getState().updateGoal(id, { entries: before });
+      throw new Error(message);
+    };
+    let res: Response;
+    try {
+      res = await fetch(`${BACKEND_URL}/sync/goal/${id}/${kind}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ amount, note, ...(bankId !== undefined ? { bankId } : {}) }),
+      });
+    } catch (err) {
+      console.warn(`[GoalService] Failed to sync ${kind} to backend:`, err);
+      return undo('Couldn’t reach Regent. Check your connection and try again.');
+    }
+    if (!res.ok) {
+      let message = 'That didn’t go through. Try again.';
+      if (res.status === 400) {
+        const body = await res.json().catch(() => null);
+        const m = Array.isArray(body?.message) ? body.message[0] : body?.message;
+        if (typeof m === 'string' && m.trim()) message = m;
       }
+      return undo(message);
     }
   },
 
   /**
-   * Withdraw funds from a goal
+   * Tag a payment into a goal (money in adds, money out takes out), move it to another goal,
+   * change its amount, or take it off (`link` null). The phone updates at once; the server
+   * keeps the same entry id (PUT /sync/goal-link).
    */
-  async withdraw(id: string, amount: number, note?: string): Promise<void> {
-    useGoalsStore.getState().withdrawFromGoal(id, amount, note);
+  async linkPayment(
+    txnId: string,
+    kind: GoalLinkKind,
+    link: (PaymentGoalLink & { at?: string; note?: string }) | null,
+  ): Promise<void> {
+    const entryId = newGoalEntryId();
+    const at = (link?.at || new Date().toISOString()).slice(0, 10);
+    useGoalsStore.getState().linkPayment(txnId, link ? { ...link, entryId, kind, at } : null);
 
     const token = authService.getAccessToken();
-    if (token) {
-      try {
-        await fetch(`${BACKEND_URL}/sync/goal/${id}/withdraw`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ amount, note }),
-        });
-      } catch (err) {
-        console.warn('[GoalService] Failed to sync withdrawal to backend:', err);
-      }
+    if (!token) return;
+    try {
+      const res = await fetch(`${BACKEND_URL}/sync/goal-link`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(
+          link
+            ? { txnId, kind, goalId: link.goalId, amount: link.amount, type: link.direction === 'take' ? 'withdraw' : 'save', entryId, at, note: link.note, ...(link.accountId ? { bankId: link.accountId } : {}) }
+            : { txnId, kind, goalId: null },
+        ),
+      });
+      if (!res.ok) console.warn('[GoalService] Goal link refused:', res.status);
+    } catch (err) {
+      console.warn('[GoalService] Failed to sync goal link:', err);
     }
+  },
+
+  /**
+   * After a batch import the server gave the rows their ids: finds each imported line's saved
+   * row (same account and amount, closest in time) and links it to the goal picked for it.
+   * Call after the sync that brought the new rows in.
+   */
+  async linkImported(
+    lines: Array<{ type: 'credit' | 'debit'; accountId: string | null; tag: string; amount: number; timestamp: number; link?: PaymentGoalLink | null }>,
+  ): Promise<number> {
+    const goals = useGoalsStore.getState().goals;
+    const taken = new Set<string>();
+    let linked = 0;
+    for (const line of lines) {
+      if (!line.accountId || !line.link) continue;
+      const link = validGoalLink(
+        useGoalsStore.getState().goals,
+        { type: line.type, accountId: line.accountId, tag: line.tag, amount: line.amount },
+        line.link,
+        // The import's sync already brought the new balances in
+        { balanceOf: (id) => Number(useBankStore.getState().bankProfiles.find((b) => b.id === id)?.currentBalance) || 0 },
+      );
+      if (!link) continue;
+      const rows: any[] = line.type === 'credit' ? useIncomeStore.getState().incomeRecords : useTransactionStore.getState().transactions;
+      const free = rows.filter((r) => !linkedEntryFor(goals, r.id));
+      const id = findSavedPayment(free, { accountId: line.accountId, amount: line.amount, timestamp: line.timestamp }, taken);
+      if (!id) continue;
+      taken.add(id);
+      await this.linkPayment(id, line.type === 'credit' ? 'income' : 'transaction', { ...link, at: new Date(line.timestamp).toISOString().slice(0, 10) });
+      linked += 1;
+    }
+    return linked;
+  },
+
+  /** Take money out of a goal, from one of its places (see contribute). */
+  async withdraw(id: string, amount: number, note?: string, bankId?: string | null): Promise<void> {
+    await this.moveMoney('withdraw', id, amount, note, bankId);
   },
 
   /**
@@ -665,23 +753,48 @@ export const goalService = {
   /**
    * Update goal details
    */
-  async updateGoal(id: string, updates: Partial<Goal>): Promise<void> {
+  /**
+   * `mustSave`: the change only counts once the server has it. If the server refuses or can't be
+   * reached, this phone goes back to what it had and the call throws a message to show.
+   */
+  async updateGoal(id: string, updates: Partial<Goal>, opts: { mustSave?: boolean } = {}): Promise<void> {
+    const before = useGoalsStore.getState().goals.find((g) => g.id === id);
+    const previous: Partial<Goal> = {};
+    if (before) for (const k of Object.keys(updates) as (keyof Goal)[]) (previous as any)[k] = before[k];
     useGoalsStore.getState().updateGoal(id, updates);
 
+    const fail = (message: string) => {
+      if (!opts.mustSave) return;
+      if (before) useGoalsStore.getState().updateGoal(id, previous);
+      throw new Error(message);
+    };
+
     const token = authService.getAccessToken();
-    if (token) {
-      try {
-        await fetch(`${BACKEND_URL}/sync/goal/${id}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(updates),
-        });
-      } catch (err) {
-        console.warn('[GoalService] Failed to sync goal update to backend:', err);
+    if (!token) return;
+    let res: Response;
+    try {
+      res = await fetch(`${BACKEND_URL}/sync/goal/${id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(toGoalPatchBody(updates as Record<string, any>)),
+      });
+    } catch (err) {
+      console.warn('[GoalService] Failed to sync goal update to backend:', err);
+      return fail('Couldn’t reach Regent. Check your connection and try again.');
+    }
+    if (!res.ok) {
+      console.warn(`[GoalService] Goal update not saved on server (HTTP ${res.status})`);
+      // A 400 carries a message written for people (e.g. "Enter a valid target date"); anything else gets ours.
+      let message = 'Couldn’t save this change. Try again.';
+      if (res.status === 400) {
+        const body = await res.json().catch(() => null);
+        const m = Array.isArray(body?.message) ? body.message[0] : body?.message;
+        if (typeof m === 'string' && m.trim()) message = m;
       }
+      return fail(message);
     }
   },
 

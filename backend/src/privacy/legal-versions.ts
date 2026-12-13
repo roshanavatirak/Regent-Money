@@ -6,7 +6,7 @@
  * the record says which text they saw.
  */
 export const CURRENT_TERMS_VERSION = '2.5';
-export const CURRENT_PRIVACY_VERSION = '2.9';
+export const CURRENT_PRIVACY_VERSION = '2.10';
 
 /**
  * Languages a notice may be shown in: English and the 22 of the Eighth Schedule (DPDP Act s.5(3)).

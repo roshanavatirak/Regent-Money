@@ -39,6 +39,10 @@ describe('security log routes', () => {
     expect(eventFor('PUT', '/privacy/nominee')).toBe('nominee_set');
     expect(eventFor('PATCH', '/admin/privacy/requests/abc')).toBe('admin_rights_request_update');
     expect(eventFor('POST', '/admin/users/1/ban')).toBe('admin_action');
+    expect(eventFor('POST', '/api/v1/mail/connections')).toBe('mailbox_connected');
+    expect(eventFor('PATCH', '/mail/connections/mbx_1')).toBe('mailbox_changed');
+    expect(eventFor('DELETE', '/mail/connections/mbx_1')).toBe('mailbox_disconnected');
+    expect(eventFor('POST', '/mail/ingest')).toBeNull();
     expect(eventFor('GET', '/admin/users')).toBeNull();
     expect(eventFor('GET', '/sync/pull')).toBeNull();
   });

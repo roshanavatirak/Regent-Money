@@ -10,6 +10,20 @@ import {
   resetTokenKey,
 } from './password-reset-limit';
 import { TokenService } from './token.service';
+import {
+  claimCodeSlot,
+  checkCode,
+  hashCode,
+  issueTicket,
+  maskEmail,
+  newCode,
+  passwordProblem,
+  storeCode,
+  useTicket,
+  CODE_GAP_SECONDS,
+  CODE_TTL_SECONDS,
+  TICKET_TTL_SECONDS,
+} from './password-code';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -732,6 +746,7 @@ export class AuthService implements OnModuleInit {
       phone: user.phone,
       name: user.name,
       authProvider: 'email',
+      hasPassword: !!user.passwordHash,
       avatarUrl: user.avatarUrl,
       createdAt: user.createdAt,
       isVerified: user.isVerified,
@@ -821,6 +836,18 @@ export class AuthService implements OnModuleInit {
     await this.revokeSessions(user.id).catch(() => undefined);
 
     // 5. Clear every lock on this account (all addresses) and the failed-attempt counter
+    await this.clearLoginLocks(user);
+
+    console.log(`[AuthService] Password reset successful. Account unlocked for user ${user.id} (${user.email}).`);
+
+    return {
+      success: true,
+      message: 'Password successfully updated! Your account is now active and unlocked.',
+    };
+  }
+
+  /** Clears every login lock on this account (all addresses) and the failed-attempt counter. */
+  private async clearLoginLocks(user: User): Promise<void> {
     await this.redisService.set(this.getUnlockKey(user.id), String(Date.now()), 25 * 3600);
     await this.redisService.del(this.getFailCountKey(user.id));
     await this.redisService.del(this.getLockKeyForUser(user.id));
@@ -830,13 +857,177 @@ export class AuthService implements OnModuleInit {
     if (user.phone) {
       await this.redisService.del(this.getLockKeyForAnon(user.phone));
     }
+  }
 
-    console.log(`[AuthService] Password reset successful. Account unlocked for user ${user.id} (${user.email}).`);
+  /* ------------------------------------------------------------------ */
+  /* Set or change password from Settings (email code, password-code.ts) */
+  /* ------------------------------------------------------------------ */
+
+  private passwordCodeSecret(): string {
+    return `${this.configService?.get<string>('JWT_SECRET') || process.env.JWT_SECRET}:password-code`;
+  }
+
+  /** When the password was last set, changed or reset (from the security log), or null. */
+  private async lastPasswordChange(userId: string): Promise<number | null> {
+    try {
+      const rows = await this.userRepository.query(
+        `SELECT MAX(created_at) AS at FROM core.security_events
+          WHERE user_id = $1 AND ok = true AND event IN ('password_set', 'password_reset')`,
+        [userId],
+      );
+      const at = Number(rows?.[0]?.at);
+      return Number.isFinite(at) && at > 0 ? at : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async activeUser(userId: string): Promise<User> {
+    const user = await this.userRepository.findOne({ where: { id: userId, isDeleted: false } });
+    if (!user) throw new UnauthorizedException('User not found.');
+    return user;
+  }
+
+  /** Emails a 6-digit code to the signed-in person, within the per-account limits. */
+  async sendPasswordCode(userId: string) {
+    const user = await this.activeUser(userId);
+    if (!user.email) {
+      throw new BadRequestException('Add an email address to your account first.');
+    }
+
+    const slot = await claimCodeSlot(this.redisService, user.id);
+    if (!slot.allowed) {
+      if (slot.reason === 'unavailable') {
+        throw new HttpException(
+          { statusCode: 503, code: 'TRY_LATER', message: 'We couldn’t send a code right now. Try again in a minute.' },
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      throw new HttpException(
+        {
+          statusCode: 429,
+          code: slot.reason === 'daily_cap' ? 'CODE_DAILY_LIMIT' : 'CODE_TOO_SOON',
+          message:
+            slot.reason === 'daily_cap'
+              ? 'You’ve asked for too many codes today. Try again tomorrow.'
+              : `Wait ${slot.retryAfterSeconds} seconds before asking for a new code.`,
+          retryAfterSeconds: slot.retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const code = newCode();
+    const stored = await storeCode(this.redisService, user.id, hashCode(code, user.id, this.passwordCodeSecret()));
+    if (!stored) {
+      throw new HttpException(
+        { statusCode: 503, code: 'TRY_LATER', message: 'We couldn’t send a code right now. Try again in a minute.' },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    const sent = await this.mailService.sendPasswordCodeEmail(
+      user.email,
+      user.name || '',
+      code,
+      user.passwordHash ? 'change' : 'set',
+    );
+    if (!sent) {
+      throw new HttpException(
+        { statusCode: 503, code: 'EMAIL_FAILED', message: 'We couldn’t send the email. Try again in a minute.', retryAfterSeconds: CODE_GAP_SECONDS },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    return { sentTo: maskEmail(user.email), expiresInSeconds: CODE_TTL_SECONDS, retryAfterSeconds: CODE_GAP_SECONDS };
+  }
+
+  /** Checks the emailed code; a right one returns a one-time ticket for savePassword. */
+  async verifyPasswordCode(userId: string, code: unknown) {
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+      throw new BadRequestException({ statusCode: 400, code: 'CODE_FORMAT', message: 'Enter the 6-digit code from the email.' });
+    }
+    const user = await this.activeUser(userId);
+    const result = await checkCode(this.redisService, user.id, hashCode(code, user.id, this.passwordCodeSecret()));
+    if (!result.ok) {
+      if (result.reason === 'unavailable') {
+        throw new HttpException(
+          { statusCode: 503, code: 'TRY_LATER', message: 'We couldn’t check the code right now. Try again in a minute.' },
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      if (result.reason === 'expired') {
+        throw new BadRequestException({ statusCode: 400, code: 'CODE_EXPIRED', message: 'This code has expired. Ask for a new one.' });
+      }
+      const left = 'triesLeft' in result ? result.triesLeft : 0;
+      throw new BadRequestException({
+        statusCode: 400,
+        code: left > 0 ? 'CODE_WRONG' : 'CODE_BURNT',
+        triesLeft: left,
+        message: left > 0 ? `Wrong code. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong tries. Ask for a new code.',
+      });
+    }
+
+    const ticket = await issueTicket(this.redisService, user.id);
+    if (!ticket) {
+      throw new HttpException(
+        { statusCode: 503, code: 'TRY_LATER', message: 'Something went wrong. Ask for a new code in a minute.' },
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+    return { ticket, expiresInSeconds: TICKET_TTL_SECONDS };
+  }
+
+  /**
+   * Sets or changes the password with a ticket from verifyPasswordCode. Every other device is
+   * signed out; the caller gives this device a fresh session (AuthController.savePassword).
+   */
+  async savePassword(userId: string, ticket: unknown, newPassword: unknown) {
+    const user = await this.activeUser(userId);
+    const problem = passwordProblem(newPassword, user.email);
+    if (problem) throw new BadRequestException({ statusCode: 400, code: 'PASSWORD_WEAK', message: problem });
+
+    // Checked after the password, so a typo in the password doesn't use up the ticket
+    if (!(await useTicket(this.redisService, user.id, ticket))) {
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'TICKET_INVALID',
+        message: 'Your code check ran out. Ask for a new code.',
+      });
+    }
+
+    const wasSet = !!user.passwordHash;
+    const now = Date.now();
+    user.passwordHash = await bcrypt.hash(newPassword as string, 10);
+    user.updatedAt = now;
+    await this.userRepository.save(user);
+
+    await this.signOutOtherDevices(user.id);
+    await this.clearLoginLocks(user).catch(() => undefined);
+
+    if (user.email) {
+      this.mailService
+        .sendPasswordChangedEmail(user.email, user.name || '', wasSet ? 'changed' : 'set')
+        .catch((e) => this.logger.warn(`Password ${wasSet ? 'changed' : 'set'} notice failed: ${e?.message}`));
+    }
 
     return {
-      success: true,
-      message: 'Password successfully updated! Your account is now active and unlocked.',
+      user: { id: user.id, email: user.email, role: user.role || 'user', termsPending: user.termsAccepted !== true },
+      changed: wasSet,
+      passwordChangedAt: now,
     };
+  }
+
+  /**
+   * Signs out every session of the user, like revokeSessions, but leaves room for a session
+   * issued right after (in the same second) for the device that made the change.
+   */
+  private async signOutOtherDevices(userId: string): Promise<void> {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    await this.userRepository.query(`UPDATE core.users SET tokens_valid_after = $1 WHERE id = $2`, [nowSeconds, userId]);
+    await this.redisService.del(`user:status:${userId}`).catch(() => false);
+    // Access tokens are refused when iat <= since: one second back lets this second's new session through
+    await this.tokenService.revokeAllForUser(userId, nowSeconds - 1).catch(() => undefined);
   }
 
   private googleClient: OAuth2Client;
@@ -1076,6 +1267,7 @@ export class AuthService implements OnModuleInit {
       phone: user.phone,
       name: user.name,
       authProvider: user.authProvider,
+      hasPassword: !!user.passwordHash,
       avatarUrl: user.avatarUrl,
       createdAt: user.createdAt,
       isVerified: user.isVerified,
@@ -1209,6 +1401,9 @@ export class AuthService implements OnModuleInit {
       paySchedule: parsePaySchedule(user.paySchedule),
       moneyCycleData: parseMoneyCycleData(user.moneyCycleData),
       authProvider: user.authProvider,
+      // Whether email + password login works for this account (Google sign-ups start without one)
+      hasPassword: !!user.passwordHash,
+      passwordChangedAt: user.passwordHash ? await this.lastPasswordChange(user.id) : null,
       role: user.role || 'user',
       isBanned: user.isBanned ?? false,
       biometricsEnabled: user.biometricsEnabled ?? false,

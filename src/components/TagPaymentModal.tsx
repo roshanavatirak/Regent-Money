@@ -12,7 +12,7 @@ import {
   Platform,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CATEGORIES,
@@ -24,10 +24,20 @@ import {
 import { CategoryIcon } from './CategoryIcon';
 import { DateTimePickerSheet } from './DateTimePickerSheet';
 import { tagLearningService } from '../services/tagLearningService';
-import { usePeerStore, useBudgetStore, budgetCustomCategoriesOf } from '../store';
+import { usePeerStore, useBudgetStore, budgetCustomCategoriesOf, useBankStore } from '../store';
 import { BankIcon } from './BankIcon';
 import { getBankCode } from '../constants/bankBrand';
 import { accountLabel, isCashAccount, type TransferAccount } from '../features/transfers/selfTransfer';
+import type { Goal } from '../features/goals/services/goalPacingService';
+import { GoalIcon } from '../features/goals/components/GoalIcon';
+import {
+  defaultGoalAmount,
+  goalLinkTarget,
+  offeredGoals,
+  freeInAccount,
+  type PaymentGoalLink,
+} from '../features/goals/goalLink';
+import { heldByPlace, placesOf } from '../features/goals/goalAccounts';
 
 /** What the sheet needs to offer "Moved to / Came from" when Self transfer is picked. */
 export interface TagTransferContext {
@@ -40,11 +50,28 @@ export interface TagTransferContext {
   describe?: (otherId: string) => string;
 }
 
+/** What the sheet needs to offer the goal pill (docs/plans/payment-to-goal.md). */
+export interface TagGoalContext {
+  goals: Goal[];
+  /** The payment's own account: money in goes to its goals, money out comes off them. */
+  ownAccountId: string | null;
+  /** The payment's amount. */
+  amount: number;
+  /** The payment's link today (editing a tagged payment). */
+  initial?: PaymentGoalLink | null;
+  /** The payment's id, when saved (its own goal entry doesn't count against the free balance). */
+  txnId?: string | null;
+  /** False for a payment not saved yet: its account's balance doesn't include it. Default true. */
+  counted?: boolean;
+}
+
 export interface TagExtra {
   /** Lent or Borrowed: the optional date it's expected back (YYYY-MM-DD) or null. */
   dueDate?: string | null;
   /** Self transfer: the other account (null = not connected). */
   transferAccountId?: string | null;
+  /** Only when the sheet had a goal context: the goal link to save (null = none). */
+  goal?: PaymentGoalLink | null;
 }
 
 interface TagPaymentModalProps {
@@ -58,6 +85,8 @@ interface TagPaymentModalProps {
   rememberByDefault?: boolean;
   /** Offer the other account for a self transfer, so both sides get connected. */
   transfer?: TagTransferContext;
+  /** Offer "add to / take out of goal" when the account keeps a goal's money. */
+  goal?: TagGoalContext;
   transactionType?: 'credit' | 'debit';
   isDark: boolean;
   colors: any;
@@ -92,6 +121,7 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
   isDark,
   colors,
   transfer,
+  goal,
 }) => {
   const insets = useSafeAreaInsets();
 
@@ -108,6 +138,13 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
   // Self transfer: the other account
   const [transferTo, setTransferTo] = useState<string | null>(null);
   const [transferOpen, setTransferOpen] = useState(false);
+  // Goal pill: the picked goal (null = not to a goal) and its amount
+  const [goalPick, setGoalPick] = useState<string | null>(null);
+  const [goalAmount, setGoalAmount] = useState(0);
+  const [goalAmountText, setGoalAmountText] = useState<string | null>(null);
+  // A goal that couldn't be picked: its account has nothing free for goals
+  const [goalBlocked, setGoalBlocked] = useState<string | null>(null);
+  const bankProfiles = useBankStore((s) => s.bankProfiles);
 
   // Categories made in Budgets. Tagging with one (its id, e.g. custom_haircut_…) is what makes
   // that budget count the payment.
@@ -144,6 +181,10 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
       setDueDate(null);
       setTransferTo(transfer?.initialOtherId ?? null);
       setTransferOpen(false);
+      setGoalPick(goal?.initial?.goalId ?? null);
+      setGoalAmount(goal?.initial?.amount ?? 0);
+      setGoalAmountText(null);
+      setGoalBlocked(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, selectedTag]);
@@ -202,12 +243,13 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
       usePeerStore.getState().findOrCreateContact(merchantName);
     }
     const due = isNewLoanTag && dueDate ? toDateString(dueDate) : null;
-    const extra: TagExtra | undefined = isNewLoanTag
+    const base: TagExtra | undefined = isNewLoanTag
       ? { dueDate: due }
       : isSelfTransfer && transfer
         ? { transferAccountId: transferTo }
         : undefined;
-    onSelectTag(current, merchantName ? rememberForPayee : undefined, extra);
+    const extra: TagExtra | undefined = goal ? { ...(base || {}), goal: goalLink } : base;
+    onSelectTag(current, merchantName && current !== 'self_transfer' ? rememberForPayee : undefined, extra);
     onClose();
   };
 
@@ -217,6 +259,65 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
   const pickedAccount = transferChoices.find((a) => a.id === transferTo) || null;
   // A self transfer needs its other account before it can be tagged
   const needsAccount = showTransfer && !pickedAccount;
+
+  // Goal pill: offered only when the account keeps a goal's money (goalLink.ts)
+  const goalTarget = goal
+    ? goalLinkTarget({ type: transactionType, ownAccountId: goal.ownAccountId, tag: current, transferTo: isSelfTransfer ? transferTo : null, goals: goal.goals })
+    : null;
+  const goalChoices = goal && goalTarget ? offeredGoals(goal.goals, goalTarget.accountId, goalTarget.direction) : [];
+  const pickedGoal = goalChoices.find((g) => g.id === goalPick) || null;
+  const goalAccount = goalTarget ? bankProfiles.find((b) => b.id === goalTarget.accountId) || null : null;
+  /** What the goals kept in the account can still take: its balance once this payment is in, minus what they hold. */
+  const goalFree = (() => {
+    if (!goal || !goalTarget || goalTarget.direction !== 'add') return Infinity;
+    const pay = Math.abs(goal.amount);
+    const balance = Number(goalAccount?.currentBalance) || 0;
+    // Its own account already has it unless it's new; the other account of a transfer gets it on save
+    const pending = goalTarget.accountId === goal.ownAccountId ? (goal.counted === false ? pay : 0) : pay;
+    return freeInAccount(goal.goals, goalTarget.accountId, balance + pending, goal.txnId);
+  })();
+  /** Most this payment can move: the payment, and what's free in the account; taking out, what the goal holds (plus this payment's own entry). */
+  const goalMax = (g: Goal) => {
+    if (!goal || !goalTarget) return 0;
+    const pay = Math.abs(goal.amount);
+    if (goalTarget.direction === 'add') return Math.min(pay, goalFree);
+    // What the goal keeps in this account, not counting this payment's own entry
+    return Math.min(pay, heldByPlace(g, placesOf(g), goal.txnId)[goalTarget.accountId] || 0);
+  };
+  const goalLink: PaymentGoalLink | null =
+    pickedGoal && goalTarget && goalAmount > 0
+      ? { goalId: pickedGoal.id, amount: Math.min(goalAmount, goalMax(pickedGoal)), direction: goalTarget.direction, accountId: goalTarget.accountId }
+      : null;
+  const pickGoal = (g: Goal) => {
+    setGoalAmountText(null);
+    setGoalBlocked(null);
+    if (goalPick === g.id) {
+      setGoalPick(null);
+      return;
+    }
+    if (goalMax(g) <= 0) {
+      setGoalBlocked(g.id);
+      return;
+    }
+    setGoalPick(g.id);
+    const keep = goal?.initial && goal.initial.goalId === g.id ? goal.initial.amount : 0;
+    setGoalAmount(Math.min(keep || defaultGoalAmount(goal?.amount || 0, g, goalTarget?.direction || 'add'), goalMax(g)));
+  };
+  const commitGoalAmount = () => {
+    if (goalAmountText === null || !pickedGoal) return;
+    const n = Math.round(parseFloat(goalAmountText.replace(/[^0-9.]/g, '')) * 100) / 100;
+    if (Number.isFinite(n) && n > 0) setGoalAmount(Math.min(n, goalMax(pickedGoal)));
+    setGoalAmountText(null);
+  };
+  const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+  // Only when it blocks: the account can't cover the whole payment for its goals
+  const goalAccountName = goalAccount ? accountLabel(goalAccount as TransferAccount) : 'this account';
+  const goalLimitText =
+    goalTarget?.direction === 'add' && goal && (goalBlocked || pickedGoal) && goalFree < Math.abs(goal.amount)
+      ? goalFree <= 0
+        ? `Nothing free for goals in ${goalAccountName}`
+        : `Only ${inr(goalFree)} free for goals in ${goalAccountName}`
+      : null;
 
   const renderTile = (value: string, label: string) => {
     const selected = isSelected(value);
@@ -275,7 +376,8 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
                     </Text>
                   </View>
                   <Text style={{ color: muted, fontSize: 14 }} numberOfLines={1}>
-                    Paid to <Text style={{ color: ink, fontWeight: '700' }}>{merchantName}</Text>
+                    {transactionType === 'credit' ? 'Received from' : 'Paid to'}{' '}
+                    <Text style={{ color: ink, fontWeight: '700' }}>{merchantName}</Text>
                   </Text>
                 </View>
               ) : null}
@@ -485,8 +587,8 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
               </View>
             )}
 
-            {/* Remember for this payee */}
-            {merchantName ? (
+            {/* Remember for this payee (not for a self transfer: the "payee" is the user's own account) */}
+            {merchantName && !isSelfTransfer ? (
               <View style={[styles.rememberCard, { backgroundColor: cardBg, borderColor: line }]}>
                 <View style={{ flex: 1, marginRight: 12 }}>
                   <Text style={{ color: ink, fontSize: 14, fontWeight: '700' }} numberOfLines={2}>
@@ -581,6 +683,73 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
                       : 'Select the account to connect both sides.'}
                   </Text>
                 )}
+              </View>
+            ) : null}
+            {/* Goal pill: one per goal kept in the account; tap to pick, tap the amount to change it */}
+            {goalChoices.length > 0 ? (
+              <View style={styles.goalList}>
+                {goalChoices.map((g) => {
+                  const on = pickedGoal?.id === g.id;
+                  const take = goalTarget?.direction === 'take';
+                  const editing = on && goalAmountText !== null;
+                  return (
+                    <Pressable
+                      key={g.id}
+                      onPress={() => pickGoal(g)}
+                      style={({ pressed }) => [
+                        styles.goalPill,
+                        { backgroundColor: cardBg, borderColor: on ? (isDark ? LIME : FOREST) : line },
+                        pressed && { opacity: 0.85 },
+                      ]}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: on }}
+                      accessibilityLabel={`${take ? 'Take out of' : 'Add to'} ${g.name}`}
+                    >
+                      <View style={[styles.goalIcon, { backgroundColor: isDark ? LIME : FOREST }]}>
+                        <GoalIcon category={g.category} size={19} tone={isDark ? 'lime' : 'forest'} />
+                      </View>
+                      <Text style={[styles.goalName, { color: ink }]} numberOfLines={1}>
+                        {g.name}
+                      </Text>
+                      {on ? (
+                        editing ? (
+                          <TextInput
+                            value={goalAmountText ?? ''}
+                            onChangeText={setGoalAmountText}
+                            onBlur={commitGoalAmount}
+                            onSubmitEditing={commitGoalAmount}
+                            keyboardType="decimal-pad"
+                            returnKeyType="done"
+                            autoFocus
+                            selectTextOnFocus
+                            style={[styles.goalAmountInput, { color: ink, borderColor: line }]}
+                            accessibilityLabel="Amount for the goal"
+                          />
+                        ) : (
+                          <Pressable
+                            onPress={() => setGoalAmountText(String(goalLink?.amount ?? goalAmount))}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Amount ${inr(goalLink?.amount ?? goalAmount)}. Change`}
+                          >
+                            <Text style={[styles.goalAmount, { color: take ? '#C92A2A' : isDark ? LIME : '#16753F' }]}>
+                              {take ? '−' : '+'}
+                              {inr(goalLink?.amount ?? goalAmount)}
+                            </Text>
+                          </Pressable>
+                        )
+                      ) : null}
+                      {on ? (
+                        <View style={[styles.goalTick, { backgroundColor: LIME }]}>
+                          <Feather name="check" size={14} color={FOREST} />
+                        </View>
+                      ) : (
+                        <View style={[styles.goalTick, styles.goalTickOff, { borderColor: isDark ? 'rgba(255,255,255,0.3)' : '#9DB2A7' }]} />
+                      )}
+                    </Pressable>
+                  );
+                })}
+                {goalLimitText ? <Text style={[styles.goalLimit, { color: isDark ? '#FFA8A8' : '#E03131' }]}>{goalLimitText}</Text> : null}
               </View>
             ) : null}
             <TouchableOpacity
@@ -805,6 +974,26 @@ const styles = StyleSheet.create({
   transferOptionName: { fontSize: 14, fontWeight: '600' },
   transferOptionSub: { fontSize: 12, marginTop: 1 },
   transferNote: { fontSize: 12, fontWeight: '600', marginTop: 8 },
+  goalList: { gap: 8, marginBottom: 12 },
+  goalPill: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 52, borderRadius: 26, borderWidth: 1, paddingLeft: 8, paddingRight: 10 },
+  goalIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  goalName: { flex: 1, fontSize: 15, fontWeight: '600' },
+  goalAmount: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  goalAmountInput: {
+    minWidth: 84,
+    height: 34,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 0,
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'right',
+    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+  },
+  goalTick: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  goalTickOff: { borderWidth: 1.5, borderStyle: 'dashed' },
+  goalLimit: { fontSize: 12, fontWeight: '600', paddingHorizontal: 4 },
   primaryBtn: {
     height: 54,
     borderRadius: 27,

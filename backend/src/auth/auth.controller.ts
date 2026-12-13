@@ -373,6 +373,52 @@ export class AuthController {
     return this.withTokenPair(req, await this.authService.completeGoogleSignup(body), true);
   }
 
+  /*
+   * Set or change the password from Settings (Google sign-ups have none). Three steps:
+   * email a 6-digit code -> check it (returns a one-time ticket) -> save the password with
+   * the ticket. Limits per account live in password-code.ts; these throttles are per address.
+   */
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard)
+  @Post('password/code')
+  @HttpCode(HttpStatus.OK)
+  async sendPasswordCode(@Req() req: any) {
+    return this.authService.sendPasswordCode(req.user.id);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard)
+  @Post('password/code/verify')
+  @HttpCode(HttpStatus.OK)
+  async verifyPasswordCode(@Req() req: any, @Body('code') code: string) {
+    return this.authService.verifyPasswordCode(req.user.id, code);
+  }
+
+  /** Saves the password, signs out every other device and gives this one a fresh session. */
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard)
+  @Post('password')
+  @HttpCode(HttpStatus.OK)
+  async savePassword(
+    @Req() req: any,
+    @Body('ticket') ticket: string,
+    @Body('newPassword') newPassword: string,
+    @Body('rememberMe') rememberMe?: boolean,
+  ) {
+    const saved = await this.authService.savePassword(req.user.id, ticket, newPassword);
+    const pair = await this.tokenService.issuePair(saved.user, {
+      remember: rememberMe !== false,
+      deviceName: (req.headers?.['x-device-name'] as string) || null,
+    });
+    return {
+      success: true,
+      changed: saved.changed,
+      hasPassword: true,
+      passwordChangedAt: saved.passwordChangedAt,
+      ...pair,
+    };
+  }
+
   @UseGuards(JwtAuthGuard)
   @Get('security-settings')
   async getSecuritySettings(@Req() req: any) {

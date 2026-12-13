@@ -7,7 +7,7 @@
 import { spendAmount } from '../utils/budget';
 import { cycleSummaryForAI } from '../utils/cycleLabels';
 import { getCurrentCycle } from '../services/moneyCycleService';
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -92,26 +92,27 @@ const makePalette = (dark: boolean) =>
   dark
     ? {
         dark: true,
-        bg: '#07110D',
-        surface: '#0F1E18',
-        line: '#1E3329',
-        lineStrong: '#2B4A3B',
-        text: '#EAF2EE',
-        body: '#DCE7E1',
-        muted: '#93AA9E',
-        faint: '#7F978B',
+        // The app's dark theme (store getThemeColors), so chat matches every other screen
+        bg: '#24292e',
+        surface: '#2b3137',
+        line: 'rgba(250, 251, 252, 0.14)',
+        lineStrong: 'rgba(250, 251, 252, 0.24)',
+        text: '#ffffff',
+        body: 'rgba(250, 251, 252, 0.88)',
+        muted: 'rgba(250, 251, 252, 0.75)',
+        faint: 'rgba(250, 251, 252, 0.6)',
         ringRgb: '184, 243, 107',
         glow: 0.1,
         dot: '#B8F36B',
         userBg: '#B8F36B',
         userFg: '#07110D',
         sugBg: 'transparent',
-        sugBorder: '#2B4A3B',
+        sugBorder: 'rgba(250, 251, 252, 0.24)',
         arrow: '#B8F36B',
         sendBg: '#B8F36B',
         sendFg: '#07110D',
-        idleBg: '#1E3329',
-        idleFg: '#5E7A6C',
+        idleBg: 'rgba(250, 251, 252, 0.10)',
+        idleFg: 'rgba(250, 251, 252, 0.45)',
         link: '#B8F36B',
       }
     : {
@@ -333,22 +334,36 @@ const SwipeDeck: React.FC<{
     pan.setValue(0);
   }, [cards]);
 
+  // After a swipe the new index has drawn but the deck is still off to the side: centre it
+  // before the screen paints, so the card underneath never shows the card just swiped away.
+  useLayoutEffect(() => {
+    pan.setValue(0);
+  }, [index, pan]);
+
+  // Which card sits underneath: the next one while you drag left, the previous one while you
+  // drag right, so the card you're about to see is already there, not a blank.
+  const [under, setUnder] = useState<1 | -1>(1);
+  useEffect(() => {
+    const id = pan.addListener(({ value }) => {
+      if (value < -2) setUnder(1);
+      else if (value > 2) setUnder(-1);
+    });
+    return () => pan.removeListener(id);
+  }, [pan]);
+
   const fling = (dir: 1 | -1) => {
     RNAnimated.timing(pan, {
       toValue: dir === 1 ? -420 : 420,
       duration: 170,
       useNativeDriver: false,
     }).start(() => {
+      // The card underneath is already full size in place: it simply becomes the top card,
+      // rather than a new card flying back in from the other side.
+      // Bring the card back to the middle only once the new card has drawn (see below);
+      // resetting here showed the old card's text again for a moment.
       setIndex((i) => (i + dir + count) % count);
-      pan.setValue(dir === 1 ? 420 : -420);
-      RNAnimated.spring(pan, {
-        toValue: 0,
-        friction: 7,
-        tension: 65,
-        useNativeDriver: false,
-      }).start(() => {
-        isDraggingRef.current = false;
-      });
+      if (count < 2) pan.setValue(0); // one card: the index doesn't change, so centre it here
+      isDraggingRef.current = false;
     });
   };
 
@@ -384,6 +399,36 @@ const SwipeDeck: React.FC<{
 
   if (count === 0) return null;
   const card = cards[index];
+  const underCard = cards[(index + under + count) % count];
+
+  // A card's face: its topic, title, question and the ask arrow.
+  const face = (c: any) => (
+    <>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 11,
+            backgroundColor: P.dark ? 'rgba(184, 243, 107, 0.14)' : '#E3F2E8',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Feather name={c.icon as any} size={16} color={P.arrow} />
+        </View>
+        <Text style={{ color: P.muted, fontSize: 12, fontWeight: '600' }}>{topic}</Text>
+      </View>
+      <View>
+        <Text style={{ color: P.text, fontSize: 17, fontWeight: '700' }} numberOfLines={1}>
+          {sentenceCase(c.title)}
+        </Text>
+        <Text style={{ color: P.muted, fontSize: 13, lineHeight: 18, marginTop: 3 }} numberOfLines={2}>
+          {c.query}
+        </Text>
+      </View>
+    </>
+  );
 
   const rotate = pan.interpolate({ inputRange: [-220, 0, 220], outputRange: ['-7deg', '0deg', '7deg'], extrapolate: 'clamp' });
   const nextScale = pan.interpolate({ inputRange: [-220, 0, 220], outputRange: [1, 0.95, 1], extrapolate: 'clamp' });
@@ -409,8 +454,12 @@ const SwipeDeck: React.FC<{
         )}
         {count > 1 && (
           <RNAnimated.View
-            style={[cardBase, { opacity: 0.8, transform: [{ translateY: nextLift }, { scale: nextScale }] }]}
-          />
+            style={[cardBase, { transform: [{ translateY: nextLift }, { scale: nextScale }] }]}
+            pointerEvents="none"
+            importantForAccessibility="no-hide-descendants"
+          >
+            <View style={{ flex: 1, padding: 18, justifyContent: 'space-between' }}>{face(underCard)}</View>
+          </RNAnimated.View>
         )}
         <GestureDetector gesture={swipeGesture}>
         <RNAnimated.View
@@ -429,120 +478,12 @@ const SwipeDeck: React.FC<{
             accessibilityLabel={`Ask: ${card.query}`}
             accessibilityHint="Swipe left or right for other ideas"
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 11,
-                  backgroundColor: P.dark ? 'rgba(184, 243, 107, 0.14)' : '#E3F2E8',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Feather name={card.icon as any} size={16} color={P.arrow} />
-              </View>
-              <Text style={{ color: P.muted, fontSize: 12, fontWeight: '600' }}>{topic}</Text>
-            </View>
-            <View>
-              <Text style={{ color: P.text, fontSize: 17, fontWeight: '700' }} numberOfLines={1}>
-                {sentenceCase(card.title)}
-              </Text>
-              <Text style={{ color: P.muted, fontSize: 13, lineHeight: 18, marginTop: 3 }} numberOfLines={2}>
-                {card.query}
-              </Text>
-            </View>
-            <View style={{ position: 'absolute', right: 16, top: 16 }}>
-              <View
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 17,
-                  backgroundColor: P.sendBg,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Feather name="arrow-up-right" size={16} color={P.sendFg} />
-              </View>
-            </View>
+            {face(card)}
           </Pressable>
         </RNAnimated.View>
         </GestureDetector>
       </View>
 
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <View style={{ flexDirection: 'row', gap: 4 }}>
-            {cards.slice(0, Math.min(count, 11)).map((_, i) => (
-              <Pressable
-                key={i}
-                onPress={() => {
-                  setIndex(i);
-                  pan.setValue(0);
-                }}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={`Go to card ${i + 1}`}
-                style={{
-                  width: i === index ? 16 : 5,
-                  height: 5,
-                  borderRadius: 3,
-                  backgroundColor: i === index ? P.dot : P.line,
-                }}
-              />
-            ))}
-          </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            <Pressable
-              onPress={() => fling(-1)}
-              hitSlop={8}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 14,
-                borderWidth: 1,
-                borderColor: P.line,
-                backgroundColor: P.surface,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              accessibilityRole="button"
-              accessibilityLabel="Previous idea"
-            >
-              <Feather name="chevron-left" size={15} color={P.muted} />
-            </Pressable>
-            <Pressable
-              onPress={() => fling(1)}
-              hitSlop={8}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 14,
-                borderWidth: 1,
-                borderColor: P.line,
-                backgroundColor: P.surface,
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              accessibilityRole="button"
-              accessibilityLabel="Next idea"
-            >
-              <Feather name="chevron-right" size={15} color={P.muted} />
-            </Pressable>
-          </View>
-        </View>
-        <Pressable
-          onPress={onNextTopic}
-          hitSlop={8}
-          style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 36, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1, borderColor: P.line, backgroundColor: P.surface }}
-          accessibilityRole="button"
-          accessibilityLabel="Show a different topic"
-        >
-          <Feather name="shuffle" size={13} color={P.text} />
-          <Text style={{ color: P.text, fontSize: 12, fontWeight: '600' }}>New topic</Text>
-        </Pressable>
-      </View>
     </View>
   );
 };

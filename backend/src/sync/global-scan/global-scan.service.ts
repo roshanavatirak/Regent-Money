@@ -27,6 +27,7 @@ import {
   rowEpoch,
 } from './account-matcher';
 import { TransferInfo, pairTransfers } from './transfer-pairing';
+import { isPfAccount } from '../pf/pf.util';
 
 export type GlobalScanKind = 'screenshot' | 'statement' | 'diary';
 export const MAX_GLOBAL_FILES = 5;
@@ -253,7 +254,8 @@ export class GlobalScanService implements OnModuleInit {
 
   private async loadAccounts(userId: string): Promise<MatchAccount[]> {
     const banks = await this.bankRepo.find({ where: { userId, isDeleted: false } });
-    return banks.map((b) => ({
+    // The PF account never receives scanned payments
+    return banks.filter((b) => !isPfAccount(b)).map((b) => ({
       id: b.id,
       bankName: b.bankName || 'Bank',
       accountType: b.accountType,

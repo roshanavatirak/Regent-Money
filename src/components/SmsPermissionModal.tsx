@@ -81,7 +81,7 @@ export const SmsPermissionModal: React.FC<SmsPermissionModalProps> = ({
           <Text style={styles.kicker}>PROMINENT DISCLOSURE</Text>
           <Text style={styles.title}>Automatic expense tracking from bank SMS</Text>
           <Text style={styles.subtitle}>
-            Regent Money reads SMS messages from your banks to record transactions automatically, including recent messages already in your inbox.
+            Regent Money reads SMS messages from your banks to record transactions automatically, including recent messages already in your inbox. If you add an EPFO account, it also reads EPFO's provident fund messages to update it.
           </Text>
 
           {/* Disclosure Points */}
@@ -96,9 +96,9 @@ export const SmsPermissionModal: React.FC<SmsPermissionModalProps> = ({
                 <Feather name="shield" size={17} color="#2dba4e" />
               </View>
               <View style={styles.featureTextWrap}>
-                <Text style={styles.featureTitle}>Only bank transaction messages</Text>
+                <Text style={styles.featureTitle}>Only bank and EPFO messages</Text>
                 <Text style={styles.featureDesc}>
-                  Messages from banks you use are checked on your phone. OTPs, personal messages and messages from anyone else are never read or sent.
+                  Messages from banks you use, and from EPFO if you add an EPFO account, are checked on your phone. OTPs, personal messages and messages from anyone else are never read or sent.
                 </Text>
               </View>
             </View>

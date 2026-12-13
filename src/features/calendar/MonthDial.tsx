@@ -108,7 +108,7 @@ export const MonthDial: React.FC<{
           if (d.key !== todayKey) return null;
           const t = d.debits > 0 ? 14 + d.heat * (maxOuter - r0 - 14) : 10;
           const p = polar(c, Math.min(maxOuter - 2, r0 + t + 8), -90 + i * per + per / 2);
-          return <Circle key="today" cx={p.x} cy={p.y} r={5} fill={ink} stroke={isDark ? '#0F1E18' : '#FFFFFF'} strokeWidth={2} />;
+          return <Circle key="today" cx={p.x} cy={p.y} r={5} fill={ink} stroke={isDark ? '#2b3137' : '#FFFFFF'} strokeWidth={2} />;
         })}
         {/* Payday: a ₹ just outside its segment. */}
         {days.map((d, i) => {

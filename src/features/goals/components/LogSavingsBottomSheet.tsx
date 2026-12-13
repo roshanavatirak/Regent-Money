@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { useGoalAccounts } from '../useGoalAccounts';
 import {
   View,
   Text,
@@ -10,8 +11,9 @@ import {
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme, useGoalsStore, useBankStore } from '../../../store';
+import { useTheme, useGoalsStore } from '../../../store';
 import { BankIcon } from '../../../components/BankIcon';
+import { shortBankName } from './ticketParts';
 import type { Goal } from '../services/goalPacingService';
 import {
   getGoalPacing,
@@ -28,6 +30,8 @@ import {
   getBankAllocationSummary,
   validateBankDeposit,
 } from '../services/goalBankAllocationService';
+import { NOT_LINKED, heldByPlace, placesOf } from '../goalAccounts';
+import { goalService } from '../../../services/goalService';
 
 interface LogSavingsBottomSheetProps {
   goal: Goal | null;
@@ -43,19 +47,21 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
   onLogged,
 }) => {
   const { colors, isDark } = useTheme();
-  const contributeToGoal = useGoalsStore((state) => state.contributeToGoal);
   const allGoals = useGoalsStore((state) => state.goals);
-  const bankProfiles = useBankStore((state) => state.bankProfiles);
+  const bankProfiles = useGoalAccounts();
 
   const [amountStr, setAmountStr] = useState('');
   const [entryType, setEntryType] = useState<'save' | 'withdraw'>('save');
   const [note, setNote] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  // Linked Bank Profile & Allocation Summary
-  const linkedBank = useMemo(() => {
-    if (!goal?.linkedBankId) return null;
-    return bankProfiles.find((b) => b.id === goal.linkedBankId) || null;
-  }, [goal?.linkedBankId, bankProfiles]);
+  // Where the money goes / comes from: one of the goal's places (picked when there are several)
+  const places = useMemo(() => (goal ? placesOf(goal) : []), [goal]);
+  const [pickedPlace, setPickedPlace] = useState<string | null>(null);
+  const place = pickedPlace && places.includes(pickedPlace) ? pickedPlace : places[0] || NOT_LINKED;
+  const heldHere = useMemo(() => (goal ? heldByPlace(goal) : {}), [goal]);
+  const linkedBank = useMemo(() => bankProfiles.find((b) => b.id === place) || null, [place, bankProfiles]);
 
   const bankSummary = useMemo(() => {
     if (!linkedBank) return null;
@@ -63,7 +69,8 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
   }, [linkedBank, allGoals]);
 
   const parsedAmount = Math.max(0, parseInt(amountStr.replace(/[^0-9]/g, ''), 10) || 0);
-  const currentSavedInGoal = goal ? getSaved(goal) : 0;
+  // Taking out: what the goal keeps in the picked place (all of it with one place)
+  const currentSavedInGoal = goal ? (places.length > 1 ? heldHere[place] || 0 : getSaved(goal)) : 0;
 
   // Validation
   const depositValidation = useMemo(() => {
@@ -82,8 +89,8 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
       return { valid: true, maxAllowed: Infinity };
     }
 
-    return validateBankDeposit(linkedBank, allGoals, parsedAmount, goal?.id);
-  }, [linkedBank, allGoals, parsedAmount, goal?.id, entryType, currentSavedInGoal]);
+    return validateBankDeposit(linkedBank, allGoals, parsedAmount);
+  }, [linkedBank, allGoals, parsedAmount, entryType, currentSavedInGoal]);
 
   // Quick preset chips based on goal facts & bank buffer
   const quickChips = useMemo<{ label: string; amount: number }[]>(() => {
@@ -148,14 +155,30 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
 
   if (!goal) return null;
 
-  const handleConfirm = () => {
-    if (parsedAmount <= 0 || !depositValidation.valid) return;
-    const finalDelta = entryType === 'withdraw' ? -parsedAmount : parsedAmount;
-    contributeToGoal(goal.id, finalDelta, note.trim() || undefined);
-    setAmountStr('');
-    setNote('');
-    onClose();
-    if (onLogged) onLogged();
+  const handleConfirm = async () => {
+    if (parsedAmount <= 0 || !depositValidation.valid || busy) return;
+    setBusy(true);
+    setSubmitError('');
+    try {
+      // Saved on the server too; with several places, in the one picked
+      const placeArg = places.length > 1 ? place : undefined;
+      if (entryType === 'withdraw') await goalService.withdraw(goal.id, parsedAmount, note.trim() || undefined, placeArg);
+      else await goalService.contribute(goal.id, parsedAmount, note.trim() || undefined, placeArg);
+      setAmountStr('');
+      setNote('');
+      onClose();
+      if (onLogged) onLogged();
+    } catch (e: any) {
+      setSubmitError(e?.message || 'That didn’t go through. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const placeLabel = (p: string) => {
+    if (p === NOT_LINKED) return 'Not linked';
+    const b = bankProfiles.find((x) => x.id === p);
+    return b ? `${shortBankName(b.bankName)}${b.accountNumberSuffix ? ` ••${b.accountNumberSuffix}` : ''}` : 'Account';
   };
 
   return (
@@ -181,7 +204,7 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
           <View style={styles.headerRow}>
             <View style={{ flex: 1, marginRight: 8 }}>
               <Text style={[styles.sheetTitle, { color: colors.text }]}>
-                {entryType === 'save' ? 'Log Savings' : 'Log Withdrawal'}
+                {entryType === 'save' ? (linkedBank ? `Set aside from ${shortBankName(linkedBank.bankName)}` : 'Log Savings') : 'Log Withdrawal'}
               </Text>
               <Text style={[styles.goalSubName, { color: colors.textSecondary }]} numberOfLines={1}>
                 {goal.name}
@@ -214,6 +237,26 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
               </TouchableOpacity>
             </View>
           </View>
+
+          {/* Several places: pick which one */}
+          {places.length > 1 ? (
+            <View style={[styles.chipsRow, { marginTop: 0, marginBottom: 10 }]}>
+              {places.map((p) => (
+                <TouchableOpacity
+                  key={p}
+                  onPress={() => {
+                    setPickedPlace(p);
+                    setSubmitError('');
+                  }}
+                  style={[styles.chip, { backgroundColor: colors.buttonSecondaryBackground, borderColor: place === p ? colors.accent : 'transparent' }]}
+                >
+                  <Text style={[styles.chipText, { color: place === p ? colors.accent : colors.textSecondary }]}>
+                    {entryType === 'withdraw' ? `${placeLabel(p)} · ${formatIndianCompactRupees(heldHere[p] || 0)}` : placeLabel(p)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
 
           {/* Linked Bank Account Pill */}
           {linkedBank && bankSummary ? (
@@ -334,6 +377,13 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
             </View>
           ) : null}
 
+          {submitError ? (
+            <View style={[styles.errorCard, { backgroundColor: isDark ? 'rgba(255, 82, 82, 0.12)' : '#FEE2E2', borderColor: colors.danger }]}>
+              <Ionicons name="alert-circle" size={15} color={colors.danger} style={{ marginRight: 6 }} />
+              <Text style={[styles.errorCardText, { color: colors.danger, flex: 1 }]}>{submitError}</Text>
+            </View>
+          ) : null}
+
           {/* Live Preview Before Confirm */}
           {preview ? (
             <View style={[styles.previewCard, { backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : '#F8FAFC' }]}>
@@ -347,7 +397,7 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
 
           {/* Confirm Button */}
           <TouchableOpacity
-            disabled={parsedAmount <= 0 || !depositValidation.valid}
+            disabled={parsedAmount <= 0 || !depositValidation.valid || busy}
             activeOpacity={0.8}
             onPress={handleConfirm}
             style={[
@@ -365,7 +415,7 @@ export const LogSavingsBottomSheet: React.FC<LogSavingsBottomSheetProps> = ({
           >
             <Text style={styles.confirmBtnText}>
               {parsedAmount > 0
-                ? `${entryType === 'save' ? 'Log' : 'Withdraw'} ${formatIndianFullRupees(parsedAmount)}`
+                ? `${entryType === 'save' ? (linkedBank ? 'Set aside' : 'Log') : 'Withdraw'} ${formatIndianFullRupees(parsedAmount)}`
                 : 'Enter an amount'}
             </Text>
           </TouchableOpacity>

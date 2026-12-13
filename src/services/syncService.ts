@@ -21,6 +21,9 @@ import { syncReplyProblems } from '../utils/syncManifest';
 import { syncSnapshot, txShards, incShards } from '../db/shards';
 import { ledgerChange, ledgerChangeProblem } from '../utils/syncGuards';
 import { reportSyncProblem } from './syncHealthReport';
+import { mapServerGoal } from '../features/goals/services/goalSync';
+import { usePfStore } from '../features/pf/pfService';
+import { isPfProfile } from '../features/pf/pfLogic';
 
 const BACKEND_URL = getBackendUrl();
 
@@ -290,6 +293,15 @@ export const syncService = {
     return syncInFlight;
   },
 
+  /**
+   * Pulls after a change this phone just made. A sync already running may have read the server
+   * before the change, so it is waited out and a fresh one started.
+   */
+  async syncAfterWrite(): Promise<void> {
+    if (syncInFlight) await syncInFlight.catch(() => {});
+    return this.sync();
+  },
+
   async runSync(force = false): Promise<void> {
     if (isSyncing) return;
 
@@ -468,6 +480,8 @@ export const syncService = {
           counterpartyKey: t.counterpartyKey ?? undefined,
           counterpartyId: t.counterpartyId ?? t.counterparty_id ?? undefined,
           transferGroupId: t.transferGroupId ?? t.transfer_group_id ?? undefined,
+          counterAccountId: t.counterAccountId ?? t.counter_account_id ?? undefined,
+          transferOrigin: t.transferOrigin ?? t.transfer_origin ?? undefined,
         });
       }
 
@@ -553,17 +567,7 @@ export const syncService = {
       }
 
       // 3. Map Goals
-      const mappedGoals = (data.goals || []).map((g: any) => ({
-        id: g.id,
-        name: g.name,
-        targetAmount: parseFloat(g.targetAmount ?? g.target_amount ?? 0),
-        currentAmount: parseFloat(g.currentAmount ?? g.current_amount ?? 0),
-        targetDate: Number(g.targetDate ?? g.target_date ?? 0),
-        status: g.status,
-        category: g.category,
-        coverPresetKey: g.coverPresetKey ?? g.cover_preset_key,
-        coverImageUri: g.coverImageUri ?? g.cover_image_uri,
-      }));
+      const mappedGoals = (data.goals || []).map(mapServerGoal);
       useGoalsStore.getState().setGoals(mappedGoals);
 
       // 4. Map Bank Profiles
@@ -581,8 +585,10 @@ export const syncService = {
         debitCardSuffixes: parseDebitCardSuffixes(b.debitCardSuffixes ?? b.debit_card_suffixes),
         cashTrackingSince: Number(b.cashTrackingSince ?? b.cash_tracking_since ?? 0) || undefined,
       }));
+      // The PF account goes to its own store; the bank store never holds it
+      usePfStore.getState().setProfile(mappedBanks.find(isPfProfile) ?? null);
       useBankStore.getState().setBankProfiles(mappedBanks);
-      if (mappedBanks.length > 0) {
+      if (mappedBanks.some((b: any) => !isPfProfile(b))) {
         mmkvStorage.setBoolean(TRACKING_SETUP_KEY, true);
       }
 
@@ -603,6 +609,8 @@ export const syncService = {
         counterpartyKey: inc.counterpartyKey ?? undefined,
         counterpartyId: inc.counterpartyId ?? inc.counterparty_id ?? undefined,
         transferGroupId: inc.transferGroupId ?? inc.transfer_group_id ?? undefined,
+        counterAccountId: inc.counterAccountId ?? inc.counter_account_id ?? undefined,
+        transferOrigin: inc.transferOrigin ?? inc.transfer_origin ?? undefined,
         status:
           inc.status === 'needs_review' || inc.status === 'needs_review_counted'
             ? (inc.status as 'needs_review' | 'needs_review_counted')

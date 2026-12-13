@@ -1,6 +1,7 @@
 import assert from 'node:assert';
 import { test } from 'node:test';
 import {
+  bucketCategorySpend,
   bucketOf,
   budgetLimit,
   budgetLimitError,
@@ -197,4 +198,19 @@ test('categories can be moved to Savings too', () => {
   const parts = { needs: 11968, wants: 0, savings: 15000 };
   assert.ok(bucketBudgetError([{ category: 'sip', amount: 16000 }], parts, {}, 'save')?.includes('Savings categories'));
   assert.strictEqual(bucketBudgetError([{ category: 'food', amount: 4000 }], parts, { food: 'save' }, 'save'), null);
+});
+
+test('bucketCategorySpend lists a part\'s categories, largest first', () => {
+  const day = Date.UTC(2026, 11, 5);
+  const txs = [
+    { type: 'debit', amount: 500, category: 'food', timestamp: day },
+    { type: 'debit', amount: 260, category: 'shopping', timestamp: day },
+    { type: 'debit', amount: 40, category: 'food', timestamp: day },
+    { type: 'credit', amount: 999, category: 'food', timestamp: day },
+  ];
+  const args = { transactions: txs, start: day - 1, end: day + 1, spend: (tx: any) => tx.amount, excluded: () => false };
+  const wants = bucketCategorySpend({ ...args, side: 'want' });
+  const total = bucketTotals({ ...args, goalEntries: [] });
+  assert.equal(wants.reduce((n, r) => n + r.amount, 0), total.wants);
+  assert.ok(wants.length >= 1 && wants[0].amount >= (wants[1]?.amount ?? 0));
 });

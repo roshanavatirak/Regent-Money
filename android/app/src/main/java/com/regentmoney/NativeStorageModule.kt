@@ -67,15 +67,33 @@ class NativeStorageModule(reactContext: ReactApplicationContext) : ReactContextB
         try {
             // Cancel all pending SMS sync jobs queued by the logged-out user to prevent uploading into another account
             WorkManager.getInstance(reactApplicationContext).cancelAllWorkByTag(SmsDirectSyncWorker.TAG_SMS_SYNC)
+            WorkManager.getInstance(reactApplicationContext).cancelAllWorkByTag("epfo-sync")
 
             val prefs = reactApplicationContext.getSharedPreferences("regent_native_prefs", Context.MODE_PRIVATE)
             prefs.edit()
                 .remove("auth_access_token")
                 .remove("user_id")
+                .remove(EpfoSms.CONFIG_KEY)
                 .apply()
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("STORAGE_ERROR", e.message, e)
+        }
+    }
+
+    /**
+     * The EPFO account details SmsReceiver needs to read EPFO messages as they arrive:
+     * {"uanLast4":"1234","senders":["EPFOHO"]}, or null when there is no EPFO account.
+     */
+    @ReactMethod
+    fun setPfConfig(configJson: String?, promise: Promise) {
+        try {
+            val prefs = reactApplicationContext.getSharedPreferences("regent_native_prefs", Context.MODE_PRIVATE)
+            if (configJson.isNullOrBlank()) prefs.edit().remove(EpfoSms.CONFIG_KEY).apply()
+            else prefs.edit().putString(EpfoSms.CONFIG_KEY, configJson).apply()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("PF_CONFIG", e.message ?: "Could not save EPFO settings")
         }
     }
 

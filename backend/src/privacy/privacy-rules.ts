@@ -77,6 +77,7 @@ export const SUMMARY_TABLES: { key: string; label: string; table: string; column
   { key: 'accounts', label: 'Bank accounts', table: 'core.bank_profiles', column: 'user_id' },
   { key: 'budgets', label: 'Budgets', table: 'finance.budget_declarations', column: 'user_id' },
   { key: 'goals', label: 'Savings goals', table: 'wealth.savings_goals', column: 'user_id' },
+  { key: 'pf', label: 'PF account entries', table: 'wealth.pf_entries', column: 'user_id' },
   { key: 'assets', label: 'Assets', table: 'wealth.assets', column: 'user_id' },
   { key: 'liabilities', label: 'Loans and liabilities', table: 'wealth.liabilities', column: 'user_id' },
   { key: 'chats', label: 'Regent chat conversations', table: 'core.chat_threads', column: 'user_id' },

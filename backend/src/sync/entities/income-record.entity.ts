@@ -55,6 +55,10 @@ export class IncomeRecord {
   @Column({ name: 'notif_id', type: 'text', nullable: true })
   notifId?: string | null;
 
+  /** `mail_<hash>` of the bank alert email matched to this row (see sms-dedupe.util.ts, classifyEmail). */
+  @Column({ name: 'email_id', type: 'text', nullable: true })
+  emailId?: string | null;
+
   @Column({ name: 'updated_at', type: 'bigint', transformer: {
     to: (value: number) => value ? String(value) : null,
     from: (value: string) => value ? Number(value) : null
@@ -87,6 +91,14 @@ export class IncomeRecord {
   /** The other side of a self transfer (see Transaction.transferGroupId). */
   @Column({ name: 'transfer_group_id', type: 'text', nullable: true })
   transferGroupId?: string | null;
+
+  /** The other side's account (bank_profile_id) of a self transfer. */
+  @Column({ name: 'counter_account_id', type: 'text', nullable: true })
+  counterAccountId?: string | null;
+
+  /** 'observed' (seen in SMS, a notification, an import or typed) or 'mirrored' (added by the app). */
+  @Column({ name: 'transfer_origin', type: 'varchar', length: 16, nullable: true })
+  transferOrigin?: 'observed' | 'mirrored' | null;
 
   @Column({ name: 'row_version', type: 'bigint', default: 1, transformer: {
     to: (value: bigint | number) => value != null ? String(value) : '1',

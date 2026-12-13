@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { RupeeRefreshScrollView } from '../../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -7,7 +8,6 @@ import {
   TouchableOpacity,
   TextInput,
   ActivityIndicator,
-  RefreshControl,
   useWindowDimensions,
 } from 'react-native';
 import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
@@ -189,9 +189,10 @@ export const AdminDashboardScreen: React.FC = () => {
         </View>
       </View>
 
-      <ScrollView
+      <RupeeRefreshScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 40 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.accent} />}
+        refreshing={refreshing}
+        onRefresh={handleRefresh}
       >
         {/* Metric Cards Row */}
         <View style={styles.statsRow}>
@@ -418,7 +419,7 @@ export const AdminDashboardScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
         )}
-      </ScrollView>
+      </RupeeRefreshScrollView>
 
       {/* ============================================================ */}
       {/* 1. Ban User Modal */}

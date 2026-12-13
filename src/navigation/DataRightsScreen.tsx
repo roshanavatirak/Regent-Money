@@ -5,6 +5,7 @@
 // is saved on the server, emailed to the privacy team, answered within 24–48 hours and shown here.
 
 import React from 'react';
+import { RupeeRefreshScrollView } from '../components/RupeeRefreshScrollView';
 import {
   View,
   Text,
@@ -14,7 +15,6 @@ import {
   Modal,
   TextInput,
   ActivityIndicator,
-  RefreshControl,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
@@ -149,10 +149,11 @@ export const DataRightsScreen: React.FC = () => {
         <LegalLanguagePicker isDark={isDark} />
       </View>
 
-      <ScrollView
+      <RupeeRefreshScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 32 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={accent} />}
+        refreshing={refreshing}
+        onRefresh={() => { setRefreshing(true); load(); }}
       >
         <Animated.View entering={FadeInDown.duration(380)} style={s.hero}>
           <View pointerEvents="none" style={[s.ring, { width: 220, height: 220, borderRadius: 110, right: -80, top: -100 }]} />
@@ -318,7 +319,7 @@ export const DataRightsScreen: React.FC = () => {
             </View>
           </Animated.View>
         ) : null}
-      </ScrollView>
+      </RupeeRefreshScrollView>
 
       <RequestSheet
         key={form ?? 'none'}

@@ -528,7 +528,7 @@ export const notificationService = {
         } else if (route.startsWith('goal')) {
           (navigationRef.navigate as any)('Main', { screen: 'Goals' });
         } else if (route.startsWith('bank')) {
-          (navigationRef.navigate as any)('Main', { screen: 'Banks' });
+          (navigationRef.navigate as any)('Banks');
         } else if (route.startsWith('chat') || route.startsWith('regent')) {
           (navigationRef.navigate as any)('Main', { screen: 'Regent' });
         } else if (route.startsWith('transactions')) {

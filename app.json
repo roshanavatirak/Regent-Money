@@ -102,7 +102,9 @@
           "enableBackgroundRecording": false,
           "enableBackgroundPlayback": false
         }
-      ]
+      ],
+      "expo-background-task",
+      "expo-web-browser"
     ]
   }
 }

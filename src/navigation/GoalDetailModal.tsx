@@ -5,7 +5,8 @@
 // Every sub-sheet (add, take out, history item, options, edit plan, account,
 // move money) opens inside this one modal so the keyboard behaves on Android.
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useGoalAccounts } from '../features/goals/useGoalAccounts';
 import {
   View,
   Text,
@@ -14,6 +15,7 @@ import {
   Pressable,
   TextInput,
   ScrollView,
+  FlatList,
   Platform,
   useWindowDimensions,
   Image,
@@ -23,29 +25,53 @@ import {
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeOut, SlideInDown, ZoomIn, useSharedValue, useAnimatedStyle, withTiming, Easing } from 'react-native-reanimated';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
-import { useTheme, Goal, SavingsEntry, useBankStore, useGoalsStore, showGlobalConfirm } from '../store';
-import { bankAccountsOnly } from '../services/cashService';
+import { useTheme, Goal, SavingsEntry, useGoalsStore, showGlobalConfirm, useIncomeStore, useTransactionStore } from '../store';
+import { useNavigation } from '@react-navigation/native';
+import { CategoryIcon } from '../components/CategoryIcon';
+import { getCategory } from '../constants/categories';
+import { banksThenCash } from '../services/cashService';
+import { NOT_LINKED, heldByPlace, normalizePlaces, placeIncreases, placesOf, primaryAccount } from '../features/goals/goalAccounts';
 import {
   getGoalPacing,
   goalService,
   GOAL_CATEGORIES,
   calculateRequiredMonthly,
   calculateRequiredMonths,
+  longestPlanMonths,
   getStrategyRecommendation,
-  formatIndianCompactAmount,
 } from '../services/goalService';
 import { getBankAllocationSummary, validateBankDeposit, formatBankOptionSubtitle } from '../features/goals/services/goalBankAllocationService';
 import { formatIndianFullRupees, formatIndianCompactRupees } from '../features/goals/services/goalNudgeTemplates';
 import { GoalImagePickerModal } from '../features/goals/components/GoalImagePickerModal';
+import { actualDateLabel, finishMonth, milestoneStops, savingMonthsUntil, stopDateLabel, thisMonthCovered } from '../features/goals/milestones';
+
+/** yyyy-mm-dd, `months` calendar months from today (local date, same day of the month). */
+/** The plan's target date: the month the last saving lands, this month counted as the first. */
+const finishDateFor = (months: number, covered: boolean): string => {
+  const now = new Date();
+  const f = finishMonth(months, now, covered);
+  const d = new Date(f.getFullYear(), f.getMonth(), Math.min(now.getDate(), 28), 12);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 import { getCoverImageUri } from '../features/goals/services/goalIllustrationMap';
-import { BankIcon } from '../components/BankIcon';
+import { getGoalPacing as getTicketPacing, normalizeTargetYearMonth } from '../features/goals/services/goalPacingService';
+import { MetroLine, Perforation, goalStatusLabel, shortBankName, toneColor } from '../features/goals/components/ticketParts';
+import { GoalIcon } from '../features/goals/components/GoalIcon';
+import { BankIcon, hasBankLogo } from '../components/BankIcon';
 import { getBankCode } from '../constants/bankBrand';
 
 const FOREST = '#0B3D2C';
+/** Edit sheet's month ruler: one tick per month, as long as the plan still asks ₹1 a month. */
+const RULER_TICK = 14;
+/** Short names for the goal types on the Move sheet's icon strip. */
+const GOAL_SHORT: Record<string, string> = {
+  bike: 'Bike', car: 'Car', home: 'Home', travel: 'Travel', wedding: 'Wedding', education: 'Study',
+  emergency: 'Emergency', gadget: 'Gadget', gold: 'Gold', business: 'Business', fire: 'Retire', custom: 'Other',
+};
 const LIME = '#B8F36B';
 const MILESTONES = [25, 50, 75, 100];
 
@@ -66,16 +92,18 @@ interface GoalDetailModalProps {
   visible: boolean;
   onClose: () => void;
   onUpdated?: () => void;
+  /** Leaving to open one of its payments: hide, but come back to this goal afterwards. */
+  onOpenPayment?: () => void;
 }
 
-export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible, onClose, onUpdated }) => {
+export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible, onClose, onUpdated, onOpenPayment }) => {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const display = Font.isLoaded('BricolageGrotesque_800ExtraBold') ? 'BricolageGrotesque_800ExtraBold' : undefined;
   const heading = { fontFamily: display, fontWeight: display ? undefined : ('800' as const) };
 
-  const bankProfiles = useBankStore((s) => s.bankProfiles);
+  const bankProfiles = useGoalAccounts();
   const allGoals = useGoalsStore((s) => s.goals);
   const updateGoal = useGoalsStore((s) => s.updateGoal);
 
@@ -84,11 +112,16 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
   const [busy, setBusy] = useState(false);
   const [heroWidth, setHeroWidth] = useState(0);
   const [imagePickerOpen, setImagePickerOpen] = useState(false);
+  const [openedAt, setOpenedAt] = useState(() => Date.now());
   const [celebrate, setCelebrate] = useState<null | { title: string; text: string }>(null);
 
   // Add / take out
   const [amountStr, setAmountStr] = useState('');
   const [note, setNote] = useState('');
+  // Add / take out: which of the goal's places the money goes to or comes from
+  const [moneyPlace, setMoneyPlace] = useState<string>(NOT_LINKED);
+  // Kept in sheet: the places being picked
+  const [draftPlaces, setDraftPlaces] = useState<string[]>([]);
   // History item
   const [selectedEntry, setSelectedEntry] = useState<SavingsEntry | null>(null);
   // Edit plan
@@ -98,6 +131,11 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
   const [editMonths, setEditMonths] = useState(12);
   const [editMonthly, setEditMonthly] = useState('');
   const [editPriority, setEditPriority] = useState<'high' | 'medium' | 'low'>('medium');
+  // Edit sheet (canvas: Plan · Ticket + timeline): the month ruler and whether Each month is being typed
+  const rulerRef = useRef<FlatList<number>>(null);
+  const rulerDragging = useRef(false);
+  const [rulerWidth, setRulerWidth] = useState(0);
+  const [editTypingMonthly, setEditTypingMonthly] = useState(false);
   // Move money (wealth stash)
   const [deployAmount, setDeployAmount] = useState('');
   const [deployName, setDeployName] = useState('');
@@ -105,6 +143,10 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
   const [deployTarget, setDeployTarget] = useState('');
 
   const activeGoal = useMemo(() => (goal ? allGoals.find((g) => g.id === goal.id) || goal : null), [goal, allGoals]);
+  // History rows that came from a tagged payment show that payment (docs/plans/payment-to-goal.md)
+  const navigation = useNavigation<any>();
+  const incomes = useIncomeStore((st) => st.incomeRecords) as any[];
+  const txns = useTransactionStore((st) => st.transactions) as any[];
 
   // Sync history from the server when opened
   useEffect(() => {
@@ -112,9 +154,18 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     goalService
       .getGoalHistory(activeGoal.id)
       .then((history: any[]) => {
+        setOpenedAt(Date.now());
         if (Array.isArray(history) && history.length > 0) {
           updateGoal(activeGoal.id, {
-            entries: history.map((h: any) => ({ id: h.id, amount: parseFloat(String(h.amount || 0)), at: h.at, type: h.type, note: h.note || undefined })),
+            entries: history.map((h: any) => ({
+              id: h.id,
+              amount: parseFloat(String(h.amount || 0)),
+              at: h.at,
+              type: h.type,
+              note: h.note || undefined,
+              ...(h.sourceTxnId ? { sourceTxnId: h.sourceTxnId, sourceKind: h.sourceKind || undefined } : {}),
+              ...(h.bankId ? { bankId: h.bankId } : {}),
+            })),
           });
         }
       })
@@ -141,8 +192,20 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     return () => sub.remove();
   }, [visible, sheet, celebrate]);
 
-  const linkedBank = useMemo(() => (activeGoal?.linkedBankId ? bankProfiles.find((b) => b.id === activeGoal.linkedBankId) || null : null), [activeGoal?.linkedBankId, bankProfiles]);
-  const bankSummary = useMemo(() => (linkedBank ? getBankAllocationSummary(linkedBank, allGoals) : null), [linkedBank, allGoals]);
+  // Where the money is kept: one place, several, or none. `linkedBank` is the first account.
+  const places = useMemo(() => (activeGoal ? placesOf(activeGoal) : []), [activeGoal]);
+  const bankOf = (id: string) => bankProfiles.find((b) => b.id === id) || null;
+  const placeBanks = useMemo(() => places.filter((p) => p !== NOT_LINKED).map((p) => bankProfiles.find((b) => b.id === p)).filter(Boolean) as any[], [places, bankProfiles]);
+  const linkedBank = placeBanks[0] || null;
+  // The account the check card talks about: one that's short, else the first
+  const bankSummary = useMemo(() => {
+    const sums = placeBanks.map((b) => getBankAllocationSummary(b, allGoals));
+    return sums.find((x) => x.isOverallocated) || sums[0] || null;
+  }, [placeBanks, allGoals]);
+  const summaryBank = bankSummary ? bankOf(bankSummary.bankId) : null;
+  const heldHere = useMemo(() => (activeGoal ? heldByPlace(activeGoal) : {}), [activeGoal]);
+  const freeIn = (id: string) => (id === NOT_LINKED || !bankOf(id) ? Infinity : validateBankDeposit(bankOf(id)!, allGoals, 0).maxAllowed);
+  const placeName = (id: string) => (id === NOT_LINKED ? 'Not linked' : shortBankName(bankOf(id)?.bankName || 'Account'));
   const coverUri = useMemo(() => (activeGoal ? getCoverImageUri(activeGoal) : ''), [activeGoal]);
   const pacing = useMemo(() => (activeGoal ? getGoalPacing(activeGoal) : null), [activeGoal]);
 
@@ -159,18 +222,33 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     () => (activeGoal ? getStrategyRecommendation(editMonths, activeGoal.category) : { title: 'Balanced', expectedReturn: 8.5 }),
     [editMonths, activeGoal?.category]
   );
-  const editSolvedMonthly = useMemo(
-    () => calculateRequiredMonthly(parsedEditTarget, editSaved, editMonths, editStrategy.expectedReturn),
-    [parsedEditTarget, editSaved, editMonths, editStrategy.expectedReturn]
+  // The one rule on a plan: at least ₹1 a month. That sets how far out it can go.
+  const editMaxMonths = useMemo(
+    () => longestPlanMonths(parsedEditTarget, editSaved, editStrategy.expectedReturn),
+    [parsedEditTarget, editSaved, editStrategy.expectedReturn]
   );
-  const parsedEditMonthly = Math.max(100, parseFloat(editMonthly) || editSolvedMonthly);
+  const editMonthsInRange = Math.min(Math.max(1, editMonths), editMaxMonths);
+  const editSolvedMonthly = useMemo(
+    () => calculateRequiredMonthly(parsedEditTarget, editSaved, editMonthsInRange, editStrategy.expectedReturn),
+    [parsedEditTarget, editSaved, editMonthsInRange, editStrategy.expectedReturn]
+  );
+  const typedEditMonthly = parseFloat(editMonthly) || 0;
+  const editMonthlyTooLow = editMode === 'by_monthly' && typedEditMonthly < 1;
+  const parsedEditMonthly = typedEditMonthly >= 1 ? typedEditMonthly : Math.max(1, editSolvedMonthly);
   const editSolvedMonths = useMemo(
     () => calculateRequiredMonths(parsedEditTarget, editSaved, parsedEditMonthly, editStrategy.expectedReturn),
     [parsedEditTarget, editSaved, parsedEditMonthly, editStrategy.expectedReturn]
   );
-  const effectiveMonths = editMode === 'by_date' ? editMonths : editSolvedMonths;
+  const effectiveMonths = editMode === 'by_date' ? editMonthsInRange : editSolvedMonths;
   const effectiveMonthly = editMode === 'by_date' ? editSolvedMonthly : parsedEditMonthly;
-  const effectiveDateLabel = new Date(Date.now() + effectiveMonths * 30 * 86400000).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  // This month's saving already in? Then the plan's savings start next month.
+  const editCovered = thisMonthCovered(activeGoal?.entries, effectiveMonthly);
+  const effectiveDateLabel = finishMonth(effectiveMonths, new Date(), editCovered).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  // Ruler follows the plan when Each month drives it (or the sheet opens); a drag sets the months
+  useEffect(() => {
+    if (sheet !== 'edit' || !rulerWidth || rulerDragging.current) return;
+    rulerRef.current?.scrollToOffset({ offset: (Math.min(editMaxMonths, Math.max(1, effectiveMonths)) - 1) * RULER_TICK, animated: true });
+  }, [sheet, rulerWidth, effectiveMonths, editMaxMonths]);
 
   if (!activeGoal || !pacing) return null;
 
@@ -179,12 +257,36 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
   const pct = Math.min(100, Math.max(0, pacing.progressPercent));
   const remaining = Math.max(0, activeGoal.targetAmount - activeGoal.currentAmount);
   const requiredMonthly = remaining > 0 ? Math.ceil(remaining / Math.max(1, pacing.monthsLeft)) : 0;
+  // The plan you set on Change target or plan; the simple split is only a fallback for goals without one
+  const planMonthly = activeGoal.committedMonthly || activeGoal.monthlyContribution || requiredMonthly;
+  // The plan ticket's own maths (months to the target date, growth at that horizon's rate), so the
+  // stations on the line and the ticket's ARRIVES land on the same month
+  const planTargetTime = toDate(activeGoal.targetDate)?.getTime();
+  const planMonthsLeft = planTargetTime ? savingMonthsUntil(new Date(planTargetTime), new Date(), thisMonthCovered(activeGoal.entries, planMonthly)) : 12;
+  const planRate = getStrategyRecommendation(planMonthsLeft, activeGoal.category).expectedReturn;
+  const planMonthsTo = (amount: number, pace: number) => calculateRequiredMonths(amount, activeGoal.currentAmount || 0, pace, planRate);
   const isStash = activeGoal.category === 'wealth_stash' || !!activeGoal.isMilestoneBased;
   const done = pct >= 100;
   const targetDateLabel = toDate(activeGoal.targetDate)?.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) || null;
-  const nextMilestone = MILESTONES.find((m) => pct < m) || 100;
-  const toNext = Math.max(0, (activeGoal.targetAmount * nextMilestone) / 100 - activeGoal.currentAmount);
+  const ticketPacing = getTicketPacing(activeGoal as any);
+  const status = goalStatusLabel(ticketPacing.status, ticketPacing.monthsDelta);
+  const statusTone = toneColor(done ? 'gold' : status.tone, isDark);
+  const arrivalShort = (() => {
+    const [y, m] = normalizeTargetYearMonth(activeGoal.targetDate).split('-').map(Number);
+    return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} \u2019${String(y).slice(2)}`;
+  })();
+  const checkedAgo = (() => {
+    const t = Number(linkedBank?.lastSyncTimestamp || 0);
+    if (!t) return '';
+    const mins = Math.max(0, Math.round((openedAt - t) / 60000));
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins} min ago`;
+    const hrs = Math.round(mins / 60);
+    if (hrs < 24) return `${hrs} h ago`;
+    return `${Math.round(hrs / 24)} d ago`;
+  })();
   const entries = [...(activeGoal.entries || [])].sort((a, b) => (toDate(b.at)?.getTime() || 0) - (toDate(a.at)?.getTime() || 0));
+  const anyLinked = entries.some((e) => !!e.sourceTxnId);
 
   /* ---------------- Theme ---------------- */
 
@@ -218,12 +320,21 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
   const openAdd = (preset?: number) => {
     setAmountStr(preset ? String(preset) : '');
     setNote('');
+    // The first place with money free, else the first place
+    const list = places.length ? places : [NOT_LINKED];
+    setMoneyPlace(list.find((p) => freeIn(p) > 0) || list[0]);
     openSheet('deposit');
   };
   const openWithdraw = () => {
     setAmountStr('');
     setNote('');
+    const list = places.length ? places : [NOT_LINKED];
+    setMoneyPlace(list.find((p) => (heldHere[p] || 0) > 0) || list[0]);
     openSheet('withdraw');
+  };
+  const openPlaces = () => {
+    setDraftPlaces(places);
+    openSheet('bank');
   };
 
   const confirmMoney = async () => {
@@ -232,22 +343,26 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     setBusy(true);
     setSheetError('');
     try {
+      // With one place (or none) the server puts it there; with several, the one picked
+      const placeArg = places.length > 1 ? (moneyPlace === NOT_LINKED ? NOT_LINKED : moneyPlace) : undefined;
       if (sheet === 'deposit') {
-        if (linkedBank) {
-          const v = validateBankDeposit(linkedBank, allGoals, value, activeGoal.id);
-          if (!v.valid) throw new Error(v.errorMessage || `${linkedBank.bankName} doesn’t have that much free.`);
+        const bank = bankOf(moneyPlace);
+        if (bank) {
+          const v = validateBankDeposit(bank, allGoals, value);
+          if (!v.valid) throw new Error(v.errorMessage || `${bank.bankName} doesn’t have that much free.`);
         }
         const before = pct;
         const after = Math.min(100, ((activeGoal.currentAmount + value) / activeGoal.targetAmount) * 100);
-        await goalService.contribute(activeGoal.id, value, note.trim() || undefined);
+        await goalService.contribute(activeGoal.id, value, note.trim() || undefined, placeArg);
         closeSheet();
         refresh();
         const crossed = [...MILESTONES].reverse().find((m) => before < m && after >= m);
         if (crossed === 100) setCelebrate({ title: 'Goal reached', text: `You saved the full ${inr(activeGoal.targetAmount)} for ${activeGoal.name}.` });
         else if (crossed) setCelebrate({ title: `${crossed}% there`, text: `${inr(activeGoal.targetAmount - activeGoal.currentAmount - value)} left for ${activeGoal.name}. Keep going.` });
       } else {
-        if (value > activeGoal.currentAmount) throw new Error(`You can take out up to ${inr(activeGoal.currentAmount)}.`);
-        await goalService.withdraw(activeGoal.id, value, note.trim() || undefined);
+        const there = places.length > 1 ? heldHere[moneyPlace] || 0 : activeGoal.currentAmount;
+        if (value > there) throw new Error(places.length > 1 ? `You can take out up to ${inr(there)} from ${placeName(moneyPlace)}.` : `You can take out up to ${inr(there)}.`);
+        await goalService.withdraw(activeGoal.id, value, note.trim() || undefined, placeArg);
         closeSheet();
         refresh();
       }
@@ -256,6 +371,42 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     } finally {
       setBusy(false);
     }
+  };
+
+  /** The payment a History entry came from (tagged into this goal), if it's on this phone. */
+  const paymentOf = (e: SavingsEntry): any | null => {
+    if (!e.sourceTxnId) return null;
+    const pool: any[] = e.sourceKind === 'transaction' ? txns : e.sourceKind === 'income' ? incomes : [...incomes, ...txns];
+    const row = pool.find((r) => r.id === e.sourceTxnId);
+    if (!row) return null;
+    return { ...row, type: row.type || (incomes.includes(row) ? 'credit' : 'debit') };
+  };
+
+  const openPayment = (e: SavingsEntry) => {
+    const tx = paymentOf(e);
+    if (!tx) return;
+    closeSheet();
+    if (onOpenPayment) onOpenPayment();
+    else onClose();
+    navigation?.navigate?.('TransactionDetail', { transaction: tx });
+  };
+
+  /** Takes a tagged payment off the goal; the payment keeps its tag. */
+  const unlinkEntry = (entry: SavingsEntry) => {
+    const amt = inr(Number(entry.amount));
+    showGlobalConfirm({
+      title: 'Remove from goal?',
+      message: entry.type === 'withdraw' ? `${amt} goes back into ${activeGoal.name}.` : `${amt} comes off ${activeGoal.name}.`,
+      confirmText: 'Remove',
+      cancelText: 'Keep it',
+      isDestructive: true,
+      icon: 'minus-circle',
+      onConfirm: async () => {
+        await goalService.linkPayment(entry.sourceTxnId!, entry.sourceKind || (paymentOf(entry)?.type === 'credit' ? 'income' : 'transaction'), null);
+        closeSheet();
+        refresh();
+      },
+    });
   };
 
   const deleteEntry = (entry: SavingsEntry) => {
@@ -277,13 +428,13 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
 
   const openEdit = () => {
     setEditName(activeGoal.name);
-    setEditTarget(String(activeGoal.targetAmount));
-    const t = toDate(activeGoal.targetDate)?.getTime();
-    setEditMonths(t ? Math.max(1, Math.ceil((t - Date.now()) / (30 * 86400000))) : 12);
-    const m = activeGoal.committedMonthly || activeGoal.monthlyContribution || requiredMonthly;
+    setEditTarget(String(Math.round(activeGoal.targetAmount)));
+    setEditMonths(planMonthsLeft);
+    const m = planMonthly;
     setEditMonthly(m > 0 ? String(m) : '');
     setEditMode(isStash ? 'by_monthly' : 'by_date');
     setEditPriority((activeGoal.priority as any) || 'medium');
+    setEditTypingMonthly(false);
     openSheet('edit');
   };
 
@@ -293,15 +444,19 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     setBusy(true);
     setSheetError('');
     try {
-      const finalMonths = editMode === 'by_date' ? editMonths : editSolvedMonths;
+      if (editMonthlyTooLow) {
+        setBusy(false);
+        return setSheetError('Each month needs to be at least ₹1.');
+      }
+      const finalMonths = editMode === 'by_date' ? editMonthsInRange : editSolvedMonths;
       await goalService.updateGoal(activeGoal.id, {
         name: editName.trim(),
         targetAmount: parsedEditTarget,
-        targetDate: new Date(Date.now() + finalMonths * 30 * 86400000).toISOString().slice(0, 10),
+        targetDate: finishDateFor(finalMonths, editCovered),
         committedMonthly: effectiveMonthly,
         monthlyContribution: effectiveMonthly,
         priority: editPriority,
-      });
+      }, { mustSave: true });
       closeSheet();
       refresh();
     } catch (e: any) {
@@ -311,21 +466,31 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     }
   };
 
-  const selectBank = async (bankId: string | null) => {
+  /** Kept in sheet: tick or untick a place. Ticking keeps the order, new ones go last. */
+  const togglePlace = (id: string) => {
     setSheetError('');
+    setDraftPlaces((cur) => (cur.includes(id) ? cur.filter((p) => p !== id) : [...cur, id]));
+  };
+
+  const savePlaces = async () => {
+    setSheetError('');
+    const next = normalizePlaces(draftPlaces);
+    // Money that would move into an account must fit in what's free there
+    for (const [id, more] of Object.entries(placeIncreases(activeGoal, next))) {
+      const bank = bankOf(id);
+      if (!bank) continue;
+      const v = validateBankDeposit(bank, allGoals, more);
+      if (!v.valid) return setSheetError(`${inr(more)} of this goal would move to ${shortBankName(bank.bankName)}, but only ${inr(v.maxAllowed)} is free there.`);
+    }
+    setBusy(true);
     try {
-      if (bankId) {
-        const target = bankProfiles.find((b) => b.id === bankId);
-        if (target) {
-          const v = validateBankDeposit(target, allGoals, activeGoal.currentAmount, activeGoal.id);
-          if (!v.valid) return setSheetError(v.errorMessage || 'That account doesn’t have enough free money for this goal.');
-        }
-      }
-      await goalService.updateGoal(activeGoal.id, { linkedBankId: bankId || undefined });
+      await goalService.updateGoal(activeGoal.id, { keptIn: next, linkedBankId: primaryAccount(next) }, { mustSave: true });
       closeSheet();
       refresh();
     } catch (e: any) {
-      setSheetError(e?.message || 'Couldn’t change the account. Try again.');
+      setSheetError(e?.message || 'Couldn’t change where it’s kept. Try again.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -452,21 +617,83 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     if (sheet === 'deposit' || sheet === 'withdraw') {
       const isDep = sheet === 'deposit';
       const v = parseFloat(amountStr) || 0;
-      title = isDep ? 'Add money' : 'Take money out';
-      sub = isDep ? `To ${activeGoal.name}` : `From ${activeGoal.name}, ${inr(activeGoal.currentAmount)} saved`;
+      // Kept in an account: this sets aside money already in it (no payment, balance unchanged).
+      // With several places the chips pick which one; everything below follows that pick.
+      const multi = places.length > 1;
+      const placeBank = bankOf(moneyPlace);
+      const free = placeBank ? freeIn(moneyPlace) : Infinity;
+      const there = multi ? heldHere[moneyPlace] || 0 : activeGoal.currentAmount;
+      title = isDep ? (placeBank ? `Set aside from ${shortBankName(placeBank.bankName)}` : 'Add money') : 'Take money out';
+      sub = isDep
+        ? placeBank
+          ? free > 0
+            ? `${inr(free)} free in ${shortBankName(placeBank.bankName)}`
+            : `Nothing free in ${shortBankName(placeBank.bankName)}`
+          : `To ${activeGoal.name}`
+        : multi
+          ? `${inr(there)} of ${activeGoal.name} in ${placeName(moneyPlace)}`
+          : `From ${activeGoal.name}, ${inr(activeGoal.currentAmount)} saved`;
+      const placeChips = multi ? (
+        <View style={[s.chipRow, { marginTop: 0, marginBottom: 12 }]}>
+          {places.map((p) =>
+            Chip({
+              key: p,
+              // Adding: what's free in each account. Taking out: what this goal keeps there.
+              label: isDep
+                ? bankOf(p) ? `${placeName(p)} · ${formatIndianCompactRupees(freeIn(p))} free` : placeName(p)
+                : `${placeName(p)} · ${formatIndianCompactRupees(heldHere[p] || 0)}`,
+              on: moneyPlace === p,
+              onPress: () => {
+                setMoneyPlace(p);
+                setSheetError('');
+              },
+            }),
+          )}
+        </View>
+      ) : null;
       const quick = isDep
-        ? Array.from(new Set([requiredMonthly, 500, 1000, 5000].filter((n) => n > 0 && n <= Math.max(remaining, 1000)))).slice(0, 3)
+        ? Array.from(new Set([planMonthly, 500, 1000, 5000].filter((n) => n > 0 && n <= Math.max(remaining, 1000) && n <= free))).slice(0, 3)
         : [];
+      // "Rest" fills the goal; when the account can't cover that, the chip offers all that's free
+      const fill = Math.min(remaining, free);
+      // More than the account has free: say so here, not after tapping
+      const overFree = isDep && v > free;
+      if (isDep && placeBank && free <= 0) {
+        body = (
+          <>
+            {placeChips}
+            <Text style={[s.preview, { color: muted, paddingTop: 4 }]}>
+              All of {shortBankName(placeBank.bankName)}’s {inr(placeBank.currentBalance || 0)} is already set aside for goals. Money that comes in can be added from its payment.
+            </Text>
+            {Primary({ label: 'Done', onPress: closeSheet })}
+          </>
+        );
+      } else {
+      // Taking out: no more than the goal keeps in the picked place
+      const overThere = !isDep && v > there;
       body = (
         <>
+          {placeChips}
           {AmountBox({ value: amountStr, onChange: setAmountStr, autoFocus: true })}
           {isDep && (
             <View style={s.chipRow}>
-              {quick.map((n) => Chip({ key: n, label: n === requiredMonthly ? `${inr(n)} plan` : inr(n), on: v === n, onPress: () => setAmountStr(String(n)) }))}
-              {remaining > 0 && Chip({ label: `Rest ${formatIndianCompactRupees(remaining)}`, on: v === remaining, onPress: () => setAmountStr(String(remaining)) })}
+              {quick.map((n) => Chip({ key: n, label: n === planMonthly ? `${inr(n)} plan` : inr(n), on: v === n, onPress: () => setAmountStr(String(n)) }))}
+              {fill > 0 && Chip({ label: fill === remaining ? `Rest ${formatIndianCompactRupees(remaining)}` : `All ${formatIndianCompactRupees(fill)} free`, on: v === fill, onPress: () => setAmountStr(String(fill)) })}
             </View>
           )}
-          {isDep && v > 0 && remaining > 0 && (
+          {overFree && (
+            <View style={s.errorRow}>
+              <Feather name="alert-circle" size={14} color={red} />
+              <Text style={[s.errorText, { color: red }]}>Only {inr(free)} is free in {shortBankName(placeBank!.bankName)}.</Text>
+            </View>
+          )}
+          {overThere && (
+            <View style={s.errorRow}>
+              <Feather name="alert-circle" size={14} color={red} />
+              <Text style={[s.errorText, { color: red }]}>Only {inr(there)} {multi ? `is in ${placeName(moneyPlace)}` : 'is saved'}.</Text>
+            </View>
+          )}
+          {isDep && v > 0 && remaining > 0 && !overFree && (
             <Text style={[s.preview, { color: muted }]}>
               {v >= remaining ? 'This reaches your goal.' : `Takes you to ${Math.min(99, Math.floor(((activeGoal.currentAmount + v) / activeGoal.targetAmount) * 100))}%, ${inr(remaining - v)} left.`}
             </Text>
@@ -476,12 +703,43 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
             <TextInput value={note} onChangeText={setNote} placeholder={isDep ? 'Like salary or bonus' : 'Like an emergency'} placeholderTextColor={muted} style={[s.textInput, { color: ink }]} />
           </View>
           {ErrorLine()}
-          {Primary({ label: v > 0 ? `${isDep ? 'Add' : 'Take out'} ${inr(v)}` : isDep ? 'Add money' : 'Take money out', onPress: confirmMoney, disabled: !(v > 0), danger: !isDep })}
+          {Primary({
+            label: v > 0 ? `${isDep ? (placeBank ? 'Set aside' : 'Add') : 'Take out'} ${inr(v)}` : isDep ? (placeBank ? 'Set aside' : 'Add money') : 'Take money out',
+            onPress: confirmMoney,
+            disabled: !(v > 0) || overFree || overThere,
+            danger: !isDep,
+          })}
         </>
       );
+      }
     }
 
-    if (sheet === 'entry' && selectedEntry) {
+    if (sheet === 'entry' && selectedEntry && selectedEntry.sourceTxnId) {
+      const e = selectedEntry;
+      const out = e.type === 'withdraw';
+      const pay = paymentOf(e);
+      title = out ? 'Taken out' : 'Added';
+      sub = [pay ? getCategory(pay.category).label : null, longDate(e.at)].filter(Boolean).join(' · ');
+      body = (
+        <>
+          <Text style={[s.entryAmount, { color: out ? red : green }, heading]}>
+            {out ? '−' : '+'}
+            {inr(Number(e.amount))}
+          </Text>
+          <View style={[s.infoCard, { borderColor: line }]}>
+            <Text style={[s.infoKey, { color: muted }]}>Payment</Text>
+            <Text style={[s.infoVal, { color: ink }]} numberOfLines={1}>
+              {pay?.merchant || pay?.source || e.note || (out ? 'Money out' : 'Money in')}
+            </Text>
+          </View>
+          {pay ? Primary({ label: 'Open payment', onPress: () => openPayment(e) }) : null}
+          <Pressable onPress={() => unlinkEntry(e)} style={[s.dangerRow, { borderColor: line }]}>
+            <Feather name="minus-circle" size={18} color={red} />
+            <Text style={[s.dangerText, { color: red }]}>Remove from goal</Text>
+          </Pressable>
+        </>
+      );
+    } else if (sheet === 'entry' && selectedEntry) {
       const e = selectedEntry;
       const out = e.type === 'withdraw';
       title = out ? 'Taken out' : e.type === 'opening' ? 'Starting amount' : 'Added';
@@ -506,11 +764,10 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
 
     if (sheet === 'options') {
       title = activeGoal.name;
-      sub = 'Goal options';
+      // Target, plan and account are changed from To go, Monthly and Kept in on the ticket,
+      // so they aren't repeated here.
       const rows: [keyof typeof Feather.glyphMap, string, () => void][] = [
-        ['sliders', 'Change target or plan', openEdit],
         ['image', 'Change photo', () => { closeSheet(); setImagePickerOpen(true); }],
-        ['credit-card', linkedBank ? 'Change linked account' : 'Link an account', () => openSheet('bank')],
       ];
       body = (
         <>
@@ -532,99 +789,204 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
     }
 
     if (sheet === 'edit') {
-      title = 'Change target or plan';
-      sub = `${inr(editSaved)} saved so far`;
+      // Ticket + timeline: the goal as a ticket (name, target; then each month and when it
+      // arrives), a ruler of months to swipe, and priority. Swiping sets the months and
+      // Each month follows; typing Each month sets it and the ruler follows.
+      title = '';
+      sub = '';
+      const ticketBg = isDark ? '#123A2B' : FOREST;
+      const now = new Date();
+      const step = parsedEditTarget >= 500000 ? 50000 : 10000;
+      const pad = Math.max(0, rulerWidth / 2 - RULER_TICK / 2);
+      const rulerMonths = Array.from({ length: editMaxMonths }, (_, i) => i + 1);
+      const onRulerScroll = (x: number) => {
+        if (!rulerDragging.current) return;
+        const m = Math.min(editMaxMonths, Math.max(1, Math.round(x / RULER_TICK) + 1));
+        if (editMode !== 'by_date') setEditMode('by_date');
+        if (editTypingMonthly) setEditTypingMonthly(false);
+        if (m !== editMonths) setEditMonths(m);
+      };
       body = (
         <>
-          {Label({ children: "Name" })}
-          <View style={[s.textBox, { backgroundColor: pageBg, borderColor: field }]}>
-            <TextInput value={editName} onChangeText={setEditName} style={[s.textInput, { color: ink, fontWeight: '600' }]} placeholder="Like New motorbike" placeholderTextColor={muted} />
-          </View>
-          {Label({ children: "Target" })}
-          {AmountBox({ value: editTarget, onChange: setEditTarget })}
-          <View style={s.chipRow}>
-            {[25000, 50000, 100000].map((n) => Chip({ key: n, label: `+${formatIndianCompactRupees(n)}`, onPress: () => setEditTarget(String((parseFloat(editTarget) || 0) + n)) }))}
+          <View style={[s.ticket, { backgroundColor: ticketBg }]}>
+            <View style={s.ticketTop}>
+              <View style={s.ticketHead}>
+                <View style={s.ticketIcon}>
+                  <GoalIcon category={activeGoal.category} size={19} tone="forest" />
+                </View>
+                <TextInput
+                  value={editName}
+                  onChangeText={setEditName}
+                  placeholder="Name"
+                  placeholderTextColor="rgba(255,255,255,0.4)"
+                  multiline
+                  blurOnSubmit
+                  style={[s.textInput, s.ticketName]}
+                  accessibilityLabel="Goal name"
+                />
+                <Feather name="edit-2" size={13} color="rgba(255,255,255,0.45)" />
+              </View>
+              <View style={s.ticketCapRow}>
+                <Text style={[s.ticketCap, { marginTop: 0 }]}>TARGET</Text>
+                <Feather name="edit-2" size={11} color="#9DB2A7" />
+              </View>
+              <View style={s.ticketTargetRow}>
+                <Text style={[s.ticketRupee, heading]}>₹</Text>
+                <TextInput
+                  value={editTarget ? Number(editTarget).toLocaleString('en-IN') : ''}
+                  onChangeText={(t) => {
+                    setEditTarget(t.replace(/[^0-9]/g, ''));
+                    if (sheetError) setSheetError('');
+                  }}
+                  keyboardType="number-pad"
+                  style={[s.textInput, s.ticketTarget, heading]}
+                  accessibilityLabel="Target"
+                />
+                <Pressable onPress={() => setEditTarget(String(Math.max(editSaved, 1000, parsedEditTarget - step)))} hitSlop={6} style={s.ticketMinus} accessibilityLabel="Lower target">
+                  <Feather name="minus" size={16} color="#FFFFFF" />
+                </Pressable>
+                <Pressable onPress={() => setEditTarget(String(parsedEditTarget + step))} hitSlop={6} style={s.ticketPlus} accessibilityLabel="Raise target">
+                  <Feather name="plus" size={16} color={FOREST} />
+                </Pressable>
+              </View>
+            </View>
+            <View style={s.ticketTear}>
+              <View style={[s.ticketNotch, { left: -11, backgroundColor: surface }]} />
+              <View style={s.ticketDash} />
+              <View style={[s.ticketNotch, { right: -11, backgroundColor: surface }]} />
+            </View>
+            <View style={s.ticketBottom}>
+              <Pressable onPress={() => { setEditMode('by_monthly'); setEditTypingMonthly(true); setEditMonthly(String(Math.round(effectiveMonthly))); }} style={{ flex: 1 }} accessibilityLabel={`Each month ${inr(effectiveMonthly)}. Tap to set`}>
+                <View style={s.ticketCapRow}>
+                  <Text style={[s.ticketCap, { marginTop: 0 }]}>EACH MONTH</Text>
+                  <Feather name="edit-2" size={11} color="#9DB2A7" />
+                </View>
+                {editTypingMonthly ? (
+                  <View style={s.ticketTargetRow}>
+                    <Text style={[s.ticketSmallRupee, heading]}>₹</Text>
+                    <TextInput
+                      value={editMonthly}
+                      onChangeText={(t) => setEditMonthly(t.replace(/[^0-9.]/g, ''))}
+                      keyboardType="decimal-pad"
+                      autoFocus
+                      style={[s.textInput, s.ticketMonthly, heading]}
+                      accessibilityLabel="Each month"
+                    />
+                  </View>
+                ) : (
+                  <Text style={[s.ticketMonthly, heading]}>{inr(effectiveMonthly)}</Text>
+                )}
+              </Pressable>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={s.ticketCap}>ARRIVES</Text>
+                <Text style={[s.ticketArrives, heading]}>{effectiveDateLabel}</Text>
+              </View>
+            </View>
           </View>
 
-          {Label({ children: "Plan by" })}
-          <View style={[s.segment, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#E9EFEB' }]}>
-            {(['by_date', 'by_monthly'] as const).map((m) => {
-              const on = editMode === m;
+          {editMonthlyTooLow && (
+            <View style={s.errorRow}>
+              <Feather name="alert-circle" size={14} color={red} />
+              <Text style={[s.errorText, { color: red }]}>Each month needs to be at least ₹1.</Text>
+            </View>
+          )}
+          <View style={s.ruler} onLayout={(e) => setRulerWidth(e.nativeEvent.layout.width)}>
+            <FlatList
+              ref={rulerRef}
+              horizontal
+              data={rulerMonths}
+              extraData={`${effectiveMonths}-${isDark}`}
+              keyExtractor={(m) => String(m)}
+              getItemLayout={(_, i) => ({ length: RULER_TICK, offset: RULER_TICK * i, index: i })}
+              initialNumToRender={60}
+              windowSize={7}
+              showsHorizontalScrollIndicator={false}
+              snapToInterval={RULER_TICK}
+              decelerationRate="fast"
+              scrollEventThrottle={16}
+              contentContainerStyle={{ paddingHorizontal: pad, alignItems: 'flex-start' }}
+              onScrollBeginDrag={() => {
+                rulerDragging.current = true;
+              }}
+              onScroll={(e) => onRulerScroll(e.nativeEvent.contentOffset.x)}
+              onMomentumScrollEnd={(e) => {
+                onRulerScroll(e.nativeEvent.contentOffset.x);
+                rulerDragging.current = false;
+              }}
+              onScrollEndDrag={(e) => {
+                onRulerScroll(e.nativeEvent.contentOffset.x);
+                // A slow drag has no momentum: let go here; a fling ends in onMomentumScrollEnd
+                const v = e.nativeEvent.velocity?.x ?? 0;
+                if (Math.abs(v) < 0.05) rulerDragging.current = false;
+              }}
+              accessibilityLabel={`Months: ${effectiveMonths}. Swipe to change`}
+              renderItem={({ item: m }) => {
+                const cal = now.getMonth() + m;
+                const yearMark = cal % 12 === 0;
+                return (
+                  <View key={m} style={s.rulerTick}>
+                    <View style={[s.rulerLine, { height: yearMark ? 30 : m % 3 === 0 ? 20 : 12, backgroundColor: m <= effectiveMonths ? accent : line }]} />
+                    <Text style={[s.rulerYear, { color: muted }]} numberOfLines={1}>{yearMark ? String(now.getFullYear() + cal / 12) : ''}</Text>
+                  </View>
+                );
+              }}
+            />
+            <View pointerEvents="none" style={[s.rulerNeedle, { backgroundColor: ink }]} />
+            <View pointerEvents="none" style={[s.rulerNeedleDot, { backgroundColor: LIME, borderColor: ink }]} />
+          </View>
+
+          <View style={s.priRow}>
+            {(['high', 'medium', 'low'] as const).map((p) => {
+              const on = editPriority === p;
               return (
-                <Pressable key={m} onPress={() => setEditMode(m)} style={[s.segBtn, on && { backgroundColor: isDark ? '#1E3329' : '#FFFFFF' }]}>
-                  <Text style={[s.segText, { color: on ? ink : muted }, on && { fontWeight: '700' }]}>{m === 'by_date' ? 'When I want it' : 'What I can save'}</Text>
+                <Pressable key={p} onPress={() => setEditPriority(p)} style={[s.priPill, on ? { backgroundColor: accent, borderColor: accent } : { backgroundColor: surface, borderColor: field }]} accessibilityState={{ selected: on }}>
+                  <Text style={[s.priText, { color: on ? accentFg : ink }]}>{p[0].toUpperCase() + p.slice(1)}</Text>
                 </Pressable>
               );
             })}
           </View>
-
-          {editMode === 'by_date' ? (
-            <>
-              {Label({ children: "Finish in" })}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chipRow}>
-                {[6, 12, 18, 24, 36, 60].map((m) => Chip({ key: m, label: m % 12 === 0 ? `${m / 12} year${m === 12 ? '' : 's'}` : `${m} months`, on: editMonths === m, onPress: () => setEditMonths(m) }))}
-              </ScrollView>
-              <View style={[s.stepper, { borderColor: field, backgroundColor: pageBg }]}>
-                <Pressable onPress={() => setEditMonths((m) => Math.max(1, m - 1))} hitSlop={8} style={[s.stepBtn, { backgroundColor: surface }]} accessibilityLabel="One month less">
-                  <Feather name="minus" size={16} color={ink} />
-                </Pressable>
-                <Text style={[s.stepText, { color: ink }]}>{editMonths} month{editMonths === 1 ? '' : 's'}</Text>
-                <Pressable onPress={() => setEditMonths((m) => m + 1)} hitSlop={8} style={[s.stepBtn, { backgroundColor: surface }]} accessibilityLabel="One month more">
-                  <Feather name="plus" size={16} color={ink} />
-                </Pressable>
-              </View>
-            </>
-          ) : (
-            <>
-              {Label({ children: "Each month" })}
-              {AmountBox({ value: editMonthly, onChange: setEditMonthly })}
-              <View style={s.chipRow}>
-                {[2000, 5000, 10000, 25000].map((n) => Chip({ key: n, label: `₹${formatIndianCompactAmount(n)}`, on: parsedEditMonthly === n, onPress: () => setEditMonthly(String(n)) }))}
-              </View>
-            </>
-          )}
-
-          <View style={[s.result, { backgroundColor: softGreen }]}>
-            <Text style={[s.resultBig, { color: ink }, heading]}>
-              {editMode === 'by_date' ? `${inr(effectiveMonthly)} a month` : `${effectiveMonths} month${effectiveMonths === 1 ? '' : 's'}`}
-            </Text>
-            <Text style={[s.resultText, { color: muted }]}>
-              Reaches {inr(parsedEditTarget)} by {effectiveDateLabel}, assuming about {editStrategy.expectedReturn}% growth a year.
-            </Text>
-          </View>
-
-          {Label({ children: "Priority" })}
-          <View style={s.chipRow}>
-            {(['high', 'medium', 'low'] as const).map((p) => Chip({ key: p, label: p[0].toUpperCase() + p.slice(1), on: editPriority === p, onPress: () => setEditPriority(p) }))}
-          </View>
           {ErrorLine()}
-          {Primary({ label: "Save plan", onPress: saveEdit, disabled: !editName.trim() })}
+          {Primary({ label: 'Save', onPress: saveEdit, disabled: !editName.trim() || editMonthlyTooLow })}
         </>
       );
     }
 
     if (sheet === 'bank') {
       title = 'Where is this money kept?';
-      sub = 'Linking an account checks your goals never add up to more than it holds.';
-      const items: { id: string | null; name: string; sub: string; warn?: boolean; bank?: any }[] = [
-        { id: null, name: 'Not linked', sub: 'Track without checking a balance' },
-        ...bankAccountsOnly(bankProfiles).map((b) => {
+      sub = 'Pick one or more. Goals never add up to more than an account holds.';
+      const items: { id: string; name: string; sub: string; warn?: boolean; bank?: any }[] = [
+        { id: NOT_LINKED, name: 'Not linked', sub: 'Track without checking a balance' },
+        ...banksThenCash(bankProfiles).map((b) => {
           const sum = getBankAllocationSummary(b, allGoals);
-          const ok = validateBankDeposit(b, allGoals, activeGoal.currentAmount, activeGoal.id).valid;
-          return { id: b.id, name: `${b.bankName}${b.accountNumberSuffix ? ` •• ${b.accountNumberSuffix}` : ''}`, sub: formatBankOptionSubtitle(sum), warn: sum.isOverallocated || (!ok && activeGoal.linkedBankId !== b.id), bank: b };
+          const mine = heldHere[b.id] || 0;
+          return {
+            id: b.id,
+            name: `${b.bankName}${b.accountNumberSuffix ? ` •• ${b.accountNumberSuffix}` : ''}`,
+            sub: mine > 0 ? `${inr(mine)} of this goal · ${formatBankOptionSubtitle(sum)}` : formatBankOptionSubtitle(sum),
+            warn: sum.isOverallocated,
+            bank: b,
+          };
         }),
       ];
+      const picked = (id: string) => (id === NOT_LINKED ? draftPlaces.length === 0 || draftPlaces.includes(NOT_LINKED) : draftPlaces.includes(id));
+      const changed = normalizePlaces(draftPlaces).join('|') !== places.join('|');
       body = (
         <>
           <View style={[s.group, { borderColor: line }]}>
             {items.map((it, i) => {
-              const on = (activeGoal.linkedBankId || null) === it.id;
+              const on = picked(it.id);
               return (
-                <Pressable key={it.id || 'none'} onPress={() => selectBank(it.id)} style={[s.groupRow, i < items.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line }]}>
+                <Pressable
+                  key={it.id}
+                  onPress={() => togglePlace(it.id)}
+                  style={[s.groupRow, i < items.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line }]}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: on }}
+                >
                   {it.bank ? (
                     <BankIcon code={getBankCode(it.bank.bankName)} name={it.bank.bankName} size={36} />
                   ) : (
-                    <View style={[s.noBank, { backgroundColor: pageBg }]}>
+                    <View style={[s.noBank, { width: 36, height: 36, borderRadius: 18, backgroundColor: pageBg }]}>
                       <Feather name="slash" size={16} color={muted} />
                     </View>
                   )}
@@ -632,35 +994,130 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
                     <Text style={[s.groupText, { color: ink, flex: 0 }]} numberOfLines={1}>{it.name}</Text>
                     <Text style={[s.groupSub, { color: it.warn ? red : muted }]} numberOfLines={1}>{it.sub}</Text>
                   </View>
-                  <View style={[s.radio, { borderColor: on ? accent : field }]}>{on && <View style={[s.radioDot, { backgroundColor: accent }]} />}</View>
+                  <View style={[s.tick, { borderColor: on ? accent : field, backgroundColor: on ? accent : 'transparent' }]}>
+                    {on && <Feather name="check" size={14} color={accentFg} />}
+                  </View>
                 </Pressable>
               );
             })}
           </View>
           {ErrorLine()}
+          {Primary({ label: 'Save', onPress: savePlaces, disabled: !changed || busy })}
         </>
       );
     }
 
     if (sheet === 'deploy') {
-      title = 'Move money to a new goal';
-      sub = `${inr(activeGoal.currentAmount)} available in ${activeGoal.name}`;
+      // Flow card: what leaves this goal, what the new goal starts with (canvas: Move A)
+      const saved = Number(activeGoal.currentAmount) || 0;
+      const moving = Math.max(0, parseFloat(deployAmount) || 0);
+      const left = Math.max(0, saved - moving);
+      const cat = GOAL_CATEGORIES.find((c: any) => c.id === deployCategory) || GOAL_CATEGORIES[0];
+      const autoTarget = Math.max(moving, cat.defaultAmount);
+      title = 'Move to a new goal';
+      sub = '';
       body = (
         <>
-          {Label({ children: "Amount to move" })}
-          {AmountBox({ value: deployAmount, onChange: setDeployAmount, autoFocus: true })}
-          {Label({ children: "New goal" })}
-          <View style={[s.textBox, { backgroundColor: pageBg, borderColor: field }]}>
-            <TextInput value={deployName} onChangeText={setDeployName} placeholder="Like Europe trip" placeholderTextColor={muted} style={[s.textInput, { color: ink, fontWeight: '600' }]} />
+          <View style={[s.flowCard, { borderColor: line }]}>
+            <View style={s.flowRow}>
+              <View style={[s.flowIcon, { backgroundColor: FOREST }]}>
+                <GoalIcon category={activeGoal.category} size={19} tone="forest" />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[s.flowName, { color: ink }]} numberOfLines={1}>{activeGoal.name}</Text>
+                <Text style={[s.flowSub, { color: muted }]}>{inr(left)} left</Text>
+              </View>
+              <Text style={[s.flowAmt, { color: moving > 0 ? red : muted }]}>−{inr(moving)}</Text>
+            </View>
+            <View style={[s.flowDivider, { backgroundColor: line }]}>
+              <View style={[s.flowArrow, { borderColor: line, backgroundColor: surface }]}>
+                <Feather name="arrow-down" size={13} color={ink} />
+              </View>
+            </View>
+            <View style={[s.flowRow, { backgroundColor: isDark ? 'rgba(184,243,107,0.06)' : '#F7FBF5' }]}>
+              <View style={[s.flowIcon, { backgroundColor: LIME }]}>
+                <GoalIcon category={deployCategory} size={19} tone="lime" />
+              </View>
+              <TextInput
+                value={deployName}
+                onChangeText={(t) => {
+                  setDeployName(t);
+                  if (sheetError) setSheetError('');
+                }}
+                placeholder="Name it, like Europe trip"
+                placeholderTextColor={muted}
+                style={[s.textInput, s.flowName, { flex: 1, color: ink }]}
+                accessibilityLabel="New goal name"
+              />
+              <Text style={[s.flowAmt, { color: moving > 0 ? green : muted }]}>+{inr(moving)}</Text>
+            </View>
           </View>
-          {Label({ children: "Its target (optional)" })}
-          {AmountBox({ value: deployTarget, onChange: setDeployTarget })}
-          {Label({ children: "Type" })}
-          <View style={s.chipRow}>
-            {GOAL_CATEGORIES.filter((c: any) => c.id !== 'wealth_stash').map((c: any) => Chip({ key: c.id, label: c.name, on: deployCategory === c.id, onPress: () => setDeployCategory(c.id) }))}
+
+          <View style={s.moveAmountRow}>
+            <Text style={[s.moveRupee, { color: muted }, heading]}>₹</Text>
+            <TextInput
+              value={deployAmount}
+              onChangeText={(t) => {
+                setDeployAmount(t.replace(/[^0-9.]/g, ''));
+                if (sheetError) setSheetError('');
+              }}
+              keyboardType="decimal-pad"
+              placeholder="0"
+              placeholderTextColor={muted}
+              autoFocus
+              style={[s.moveAmount, { color: ink }, heading]}
+              accessibilityLabel="Amount to move"
+            />
+          </View>
+          <View style={s.pctRow}>
+            {[25, 50, 75, 100].map((p) => {
+              const v = Math.round((saved * p) / 100);
+              const on = moving > 0 && moving === v;
+              return (
+                <Pressable
+                  key={p}
+                  onPress={() => {
+                    setDeployAmount(String(v));
+                    setSheetError('');
+                  }}
+                  style={[s.pctChip, on ? { backgroundColor: accent, borderColor: accent } : { backgroundColor: surface, borderColor: field }]}
+                  accessibilityState={{ selected: on }}
+                >
+                  <Text style={[s.pctText, { color: on ? accentFg : ink }]}>{p === 100 ? 'All' : `${p}%`}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.typeStrip} contentContainerStyle={{ paddingHorizontal: 20, gap: 10 }} keyboardShouldPersistTaps="handled">
+            {GOAL_CATEGORIES.filter((c: any) => c.id !== 'wealth_stash').map((c: any) => {
+              const on = deployCategory === c.id;
+              return (
+                <Pressable key={c.id} onPress={() => setDeployCategory(c.id)} style={s.typeItem} accessibilityRole="button" accessibilityLabel={c.name} accessibilityState={{ selected: on }}>
+                  <View style={[s.typeIcon, { backgroundColor: on ? FOREST : pageBg }, on && { borderWidth: 2, borderColor: LIME }]}>
+                    <GoalIcon category={c.id} size={21} tone={on ? 'forest' : 'plain'} />
+                  </View>
+                  <Text style={[s.typeLabel, { color: ink }, on && { fontWeight: '700' }]} numberOfLines={1}>{GOAL_SHORT[c.id] || c.name}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          <View style={[s.targetRow, { backgroundColor: pageBg }]}>
+            <Text style={[s.targetLabel, { color: muted }]}>Target</Text>
+            <Text style={[s.targetRupee, { color: deployTarget ? ink : muted }]}>₹</Text>
+            <TextInput
+              value={deployTarget}
+              onChangeText={(t) => setDeployTarget(t.replace(/[^0-9.]/g, ''))}
+              keyboardType="decimal-pad"
+              placeholder={autoTarget.toLocaleString('en-IN')}
+              placeholderTextColor={muted}
+              style={[s.textInput, s.targetInput, { color: ink }]}
+              accessibilityLabel="Target"
+            />
           </View>
           {ErrorLine()}
-          {Primary({ label: "Move and create goal", onPress: deploy, disabled: !deployAmount || !deployName.trim() })}
+          {Primary({ label: moving > 0 ? `Move ${inr(moving)}` : 'Move', onPress: deploy, disabled: !(moving > 0) || !deployName.trim() })}
         </>
       );
     }
@@ -671,9 +1128,9 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
         <KeyboardAvoidingView behavior="padding" style={{ width: '100%' }}>
           <Animated.View entering={SlideInDown.duration(260)} style={[s.sheet, { backgroundColor: surface, maxHeight: windowHeight * 0.9, paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
             <View style={[s.grabber, { backgroundColor: isDark ? 'rgba(255,255,255,0.18)' : '#D5DED9' }]} />
-            <Text style={[s.sheetTitle, { color: ink }, heading]}>{title}</Text>
+            {!!title && <Text style={[s.sheetTitle, { color: ink }, heading]}>{title}</Text>}
             {!!sub && <Text style={[s.sheetSub, { color: muted }]}>{sub}</Text>}
-            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 6 }}>
+            <ScrollView key={String(sheet)} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 6 }}>
               {body}
             </ScrollView>
           </Animated.View>
@@ -691,69 +1148,159 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close goal" />
           <View style={[s.container, { backgroundColor: pageBg, height: windowHeight * 0.94 }]}>
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
-              {/* Hero photo with progress reveal */}
-              <View style={s.hero} onLayout={(e) => setHeroWidth(e.nativeEvent.layout.width)}>
-                <Image
-                  source={{ uri: coverUri }}
-                  blurRadius={Platform.OS === 'web' ? undefined : 2}
-                  style={[s.heroImg, (Platform.OS === 'web' ? { filter: 'blur(2px) grayscale(100%) brightness(0.7)' } : {}) as any]}
-                  resizeMode="cover"
-                />
-                <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(30,38,34,0.35)' }]} />
-                {heroWidth > 0 && pct > 0 && (
-                  <View style={[s.reveal, { width: `${pct}%` }]}>
-                    <Image source={{ uri: coverUri }} style={{ width: heroWidth, height: '100%' }} resizeMode="cover" />
-                  </View>
-                )}
-                <LinearGradient colors={['rgba(7,17,13,0.4)', 'rgba(7,17,13,0)', 'rgba(7,17,13,0.85)']} locations={[0, 0.3, 1]} style={StyleSheet.absoluteFill} />
-                <View style={s.heroGrabber} />
-                <Pressable onPress={() => openSheet('options')} style={s.heroDots} accessibilityLabel="Goal options">
-                  <Feather name="more-horizontal" size={18} color="#FFFFFF" />
+              {/* Top bar: close, status, options */}
+              <View style={s.topBar}>
+                <View style={[s.topGrabber, { backgroundColor: line }]} />
+                <Pressable onPress={onClose} style={[s.roundBtn, { borderColor: line, backgroundColor: surface }]} accessibilityLabel="Close goal">
+                  <Feather name="chevron-down" size={18} color={ink} />
                 </Pressable>
-                <View style={s.heroText}>
-                  <View style={s.statusChip}>
-                    <View style={[s.statusDot, { backgroundColor: done ? '#D4A017' : pacing.statusColor || '#16A34A' }]} />
-                    <Text style={s.statusText}>{done ? 'Reached' : pacing.statusText}</Text>
-                  </View>
-                  <Text style={[s.heroName, heading]} numberOfLines={1}>{activeGoal.name}</Text>
-                  <View style={s.heroAmountRow}>
-                    <Text style={[s.heroAmount, heading]}>{inr(activeGoal.currentAmount)}</Text>
-                    <Text style={s.heroOf}>{isStash ? `milestone ${activeGoal.milestoneStep || 1}, ${inr(activeGoal.targetAmount)}` : `of ${inr(activeGoal.targetAmount)}`}</Text>
-                  </View>
+                <View style={[s.statusChip, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#EAF2EC' }]}>
+                  <View style={[s.statusDot, { backgroundColor: statusTone }]} />
+                  <Text style={[s.statusText, { color: statusTone }]}>{done ? 'Reached' : status.label}</Text>
                 </View>
+                <Pressable onPress={() => openSheet('options')} style={[s.roundBtn, { borderColor: line, backgroundColor: surface }]} accessibilityLabel="Goal options">
+                  <Feather name="more-horizontal" size={18} color={ink} />
+                </Pressable>
               </View>
 
               <View style={{ paddingHorizontal: 16 }}>
-                {/* Milestone path */}
-                <Animated.View entering={FadeIn.delay(100).duration(350)} style={[s.card, { backgroundColor: surface, borderColor: line, marginTop: 14 }]}>
-                  <View style={s.path}>
-                    <View style={[s.pathTrack, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#EDF2EF' }]}>
-                      <Animated.View style={[s.pathFill, { backgroundColor: isDark ? LIME : '#16A34A' }, pathStyle]} />
-                    </View>
-                    {MILESTONES.map((m) => {
-                      const reached = pct >= m;
-                      const current = !reached && m === nextMilestone;
-                      return (
-                        <View key={m} style={s.node}>
-                          <View style={[s.nodeDot, reached ? { backgroundColor: accent, borderColor: accent } : { backgroundColor: surface, borderColor: current ? accent : field }]}>
-                            {reached ? <Feather name="check" size={14} color={accentFg} /> : m === 100 ? <Feather name="award" size={13} color={muted} /> : null}
-                          </View>
-                          <Text style={[s.nodeLabel, { color: reached || current ? ink : muted }, (reached || current) && { fontWeight: '700' }]}>{m === 100 ? 'Goal' : `${m}%`}</Text>
-                        </View>
-                      );
-                    })}
-                  </View>
-                  <Text style={[s.pathText, { color: ink }]}>
-                    {done ? (
-                      <Text style={{ fontWeight: '700' }}>You did it. Every rupee saved.</Text>
-                    ) : (
-                      <>
-                        <Text style={{ fontWeight: '700' }}>{inr(toNext)} to {nextMilestone === 100 ? 'your goal' : `${nextMilestone}%`}.</Text>
-                        <Text style={{ color: muted }}> You’re {Math.floor(pct)}% there.</Text>
-                      </>
+                {/* Boarding pass */}
+                <Animated.View entering={FadeIn.duration(350)} style={[s.pass, { backgroundColor: surface }]}>
+                  <Pressable onLongPress={() => setImagePickerOpen(true)} style={s.hero} onLayout={(e) => setHeroWidth(e.nativeEvent.layout.width)} accessibilityLabel="Goal cover. Long press to change it.">
+                    <Image
+                      source={{ uri: coverUri }}
+                      blurRadius={Platform.OS === 'web' ? undefined : 2}
+                      style={[s.heroImg, (Platform.OS === 'web' ? { filter: 'blur(2px) grayscale(100%) brightness(0.7)' } : {}) as any]}
+                      resizeMode="cover"
+                    />
+                    <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(30,38,34,0.35)' }]} />
+                    {heroWidth > 0 && pct > 0 && (
+                      <View style={[s.reveal, { width: `${pct}%` }]}>
+                        <Image source={{ uri: coverUri }} style={{ width: heroWidth, height: '100%' }} resizeMode="cover" />
+                      </View>
                     )}
-                  </Text>
+                    <LinearGradient colors={['rgba(11,61,44,0)', 'rgba(11,61,44,0.92)']} locations={[0.35, 1]} style={StyleSheet.absoluteFill} />
+                    <Text style={[s.heroName, heading]} numberOfLines={1}>{activeGoal.name}</Text>
+                  </Pressable>
+
+                  <View style={s.passBody}>
+                    <View style={s.passRow}>
+                      <View style={{ flexShrink: 1 }}>
+                        <Text style={[s.key, { color: muted }]}>SAVED</Text>
+                        <Text style={[s.passBig, { color: ink }, heading]} numberOfLines={1} adjustsFontSizeToFit>{inr(activeGoal.currentAmount)}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={[s.key, { color: muted }]}>{done ? 'REACHED' : isStash ? 'MILESTONE' : 'ARRIVES'}</Text>
+                        <Text style={[s.passBig, { color: ink }, heading]}>{isStash ? `#${activeGoal.milestoneStep || 1}` : arrivalShort}</Text>
+                      </View>
+                    </View>
+                    <MetroLine
+                      pct={pct}
+                      savedLabel={formatIndianCompactRupees(activeGoal.currentAmount)}
+                      stops={milestoneStops(activeGoal, planMonthly, new Date(), ticketPacing.actualMonthlyPace, planMonthsTo).map((st) => ({
+                        label: st.pct === 100 ? formatIndianCompactRupees(activeGoal.targetAmount) : `${st.pct}%`,
+                        date: stopDateLabel(st),
+                        reached: st.reached,
+                        late: actualDateLabel(st),
+                      }))}
+                      line={isDark ? 'rgba(255,255,255,0.14)' : '#E1E9E4'}
+                      fill={accent}
+                      stationOn={accent}
+                      stationOnText={ink}
+                      stationOff={surface}
+                      stationOffText={isDark ? muted : '#9DB2A7'}
+                      train={LIME}
+                      trainIcon={FOREST}
+                      muted={isDark ? muted : '#9DB2A7'}
+                      good={green}
+                      bad={red}
+                    />
+                  </View>
+
+                  <Perforation notch={pageBg} line={line} />
+
+                  <View style={s.stubRow}>
+                    <Pressable onPress={openEdit} style={s.stubCell} accessibilityRole="button" accessibilityLabel="Change target">
+                      <View style={s.keyRow}>
+                        <Text style={[s.key, { color: muted }]}>TO GO</Text>
+                        <Feather name="edit-2" size={10} color={muted} />
+                      </View>
+                      <Text style={[s.stubVal, { color: ink }]} numberOfLines={1}>{done ? '₹0' : inr(remaining)}</Text>
+                    </Pressable>
+                    <Pressable onPress={openEdit} disabled={done} style={s.stubCell} accessibilityRole="button" accessibilityLabel="Change plan">
+                      <View style={s.keyRow}>
+                        <Text style={[s.key, { color: muted }]}>MONTHLY</Text>
+                        {!done && <Feather name="edit-2" size={10} color={muted} />}
+                      </View>
+                      <Text style={[s.stubVal, { color: ink }]} numberOfLines={1}>{done ? '—' : inr(planMonthly)}</Text>
+                    </Pressable>
+                    <Pressable onPress={openPlaces} style={s.stubCell} accessibilityRole="button" accessibilityLabel={linkedBank ? 'Change account' : 'Link an account'}>
+                      <View style={s.keyRow}>
+                        <Text style={[s.key, { color: muted }]}>KEPT IN</Text>
+                        {!!linkedBank && <Feather name="edit-2" size={10} color={muted} />}
+                      </View>
+                      {places.length > 1 ? (
+                        // Several places: their icons side by side
+                        <View style={s.keptRow} accessibilityLabel={places.map((p) => placeName(p)).join(', ')}>
+                          {places.slice(0, 4).map((p) => {
+                            const b = bankOf(p);
+                            return b ? (
+                              <BankIcon key={p} code={getBankCode(b.bankName)} name={b.bankName} size={22} />
+                            ) : (
+                              <View key={p} style={[s.noBank, { width: 22, height: 22, borderRadius: 11, backgroundColor: pageBg }]}>
+                                <Feather name="slash" size={11} color={muted} />
+                              </View>
+                            );
+                          })}
+                          {places.length > 4 && <Text style={[s.stubVal, { color: muted, marginTop: 0 }]}>+{places.length - 4}</Text>}
+                        </View>
+                      ) : linkedBank && hasBankLogo(getBankCode(linkedBank.bankName), linkedBank.bankName) ? (
+                        // The logo says which bank; the name would repeat it
+                        <View style={s.keptRow} accessibilityLabel={`${linkedBank.bankName}${linkedBank.accountNumberSuffix ? ` ending ${linkedBank.accountNumberSuffix}` : ''}`}>
+                          <BankIcon code={getBankCode(linkedBank.bankName)} name={linkedBank.bankName} size={22} />
+                          {!!linkedBank.accountNumberSuffix && <Text style={[s.stubVal, { color: ink, marginTop: 0 }]} numberOfLines={1}>••{linkedBank.accountNumberSuffix}</Text>}
+                        </View>
+                      ) : (
+                        <Text style={[s.stubVal, { color: ink }]} numberOfLines={1}>
+                          {linkedBank ? `${shortBankName(linkedBank.bankName)}${linkedBank.accountNumberSuffix ? ` ••${linkedBank.accountNumberSuffix}` : ''}` : 'Any account'}
+                        </Text>
+                      )}
+                      {!linkedBank && <Text style={[s.stubLink, { color: green }]}>Link</Text>}
+                    </Pressable>
+                  </View>
                 </Animated.View>
+
+                {/* Is the money really there? Only shown when it isn't (or can't be checked) */}
+                {(!linkedBank || bankSummary?.isOverallocated) && (
+                <Pressable
+                  onPress={openPlaces}
+                  style={({ pressed }) => [s.check, { backgroundColor: surface, borderColor: line }, pressed && { opacity: 0.8 }]}
+                  accessibilityRole="button"
+                >
+                  {summaryBank ? (
+                    <BankIcon code={getBankCode(summaryBank.bankName)} name={summaryBank.bankName} size={32} />
+                  ) : (
+                    <View style={[s.noBank, { backgroundColor: pageBg }]}>
+                      <Feather name="link" size={15} color={muted} />
+                    </View>
+                  )}
+                  <Text style={[s.checkText, { color: bankSummary?.isOverallocated ? red : ink }]} numberOfLines={2}>
+                    {bankSummary?.isOverallocated
+                      ? `Goals need ${formatIndianCompactRupees(bankSummary.deficitAmount)} more than ${summaryBank?.bankName || 'this account'} holds`
+                      : linkedBank
+                        ? <><Text style={{ fontWeight: '700' }}>{inr(linkedBank.currentBalance || 0)}</Text> in {shortBankName(linkedBank.bankName)} covers it</>
+                        : 'Link an account to check the money is there'}
+                  </Text>
+                  {linkedBank && !bankSummary?.isOverallocated ? (
+                    <View style={s.checkRight}>
+                      <Feather name="check-circle" size={16} color={green} />
+                      {!!checkedAgo && <Text style={[s.checkAgo, { color: muted }]}>{checkedAgo}</Text>}
+                    </View>
+                  ) : (
+                    <Text style={[s.link, { color: bankSummary?.isOverallocated ? red : green }]}>{linkedBank ? 'Fix' : 'Link'}</Text>
+                  )}
+                </Pressable>
+                )}
 
                 {/* Stash milestone reached */}
                 {isStash && done && (
@@ -767,45 +1314,6 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
                   </View>
                 )}
 
-                {/* Plan */}
-                {!done && (
-                  <Animated.View entering={FadeIn.delay(160).duration(350)} style={s.plan}>
-                    <View pointerEvents="none" style={s.planRing} />
-                    <Text style={s.planLabel}>Your plan</Text>
-                    <Text style={[s.planBig, heading]}>{inr(requiredMonthly)} a month</Text>
-                    <Text style={s.planSub}>
-                      {targetDateLabel ? `Finishes by ${targetDateLabel}, ${pacing.monthsLeft} month${pacing.monthsLeft === 1 ? '' : 's'} from now` : `${pacing.monthsLeft} months to go`}
-                    </Text>
-                    <Pressable onPress={openEdit} style={s.planBtn} accessibilityRole="button">
-                      <Text style={s.planBtnText}>Change plan</Text>
-                    </Pressable>
-                  </Animated.View>
-                )}
-
-                {/* Account */}
-                <Pressable onPress={() => openSheet('bank')} style={({ pressed }) => [s.card, s.bankRow, { backgroundColor: surface, borderColor: line, marginTop: 12 }, pressed && { opacity: 0.8 }]}>
-                  {linkedBank ? (
-                    <BankIcon code={getBankCode(linkedBank.bankName)} name={linkedBank.bankName} size={40} />
-                  ) : (
-                    <View style={[s.noBank, { width: 40, height: 40, borderRadius: 20, backgroundColor: pageBg }]}>
-                      <Feather name="credit-card" size={17} color={muted} />
-                    </View>
-                  )}
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[s.groupText, { color: ink, flex: 0 }]} numberOfLines={1}>
-                      {linkedBank ? `${linkedBank.bankName}${linkedBank.accountNumberSuffix ? ` •• ${linkedBank.accountNumberSuffix}` : ''}` : 'Kept in any account'}
-                    </Text>
-                    <Text style={[s.groupSub, { color: bankSummary?.isOverallocated ? red : muted }]} numberOfLines={1}>
-                      {bankSummary?.isOverallocated
-                        ? `Goals are ${formatIndianCompactRupees(bankSummary.deficitAmount)} more than this account holds`
-                        : linkedBank
-                          ? `${formatIndianFullRupees(linkedBank.currentBalance || 0)} in the account`
-                          : 'Link one to check the money is really there'}
-                    </Text>
-                  </View>
-                  <Text style={[s.link, { color: green }]}>{linkedBank ? 'Change' : 'Link'}</Text>
-                </Pressable>
-
                 {/* History */}
                 <Text style={[s.section, { color: ink }]}>History</Text>
                 {entries.length === 0 ? (
@@ -813,10 +1321,12 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
                     <Text style={[s.cardText, { color: muted, textAlign: 'center' }]}>Nothing added yet. Your first amount shows up here.</Text>
                   </View>
                 ) : (
-                  <View style={[s.card, { backgroundColor: surface, borderColor: line, paddingVertical: 0 }]}>
+                  <View style={{ paddingLeft: 4 }}>
                     {entries.map((e, i) => {
                       const out = e.type === 'withdraw';
                       const opening = e.type === 'opening';
+                      const lastRow = i === entries.length - 1;
+                      const pay = paymentOf(e);
                       return (
                         <Pressable
                           key={e.id || i}
@@ -824,19 +1334,30 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
                             setSelectedEntry(e);
                             openSheet('entry');
                           }}
-                          style={[s.histRow, i < entries.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: line }]}
+                          style={s.histRow}
                         >
-                          <View style={[s.histIcon, { backgroundColor: out ? (isDark ? 'rgba(224,49,49,0.2)' : '#FFE3E3') : opening ? (isDark ? 'rgba(59,130,246,0.18)' : '#DCEBFF') : softGreen }]}>
-                            <Feather name={out ? 'minus' : opening ? 'flag' : 'plus'} size={16} color={out ? red : opening ? (isDark ? '#93C5FD' : '#1450A3') : accent} />
+                          <View style={[s.histRail, anyLinked && { width: 28 }]}>
+                            {pay ? (
+                              <CategoryIcon category={pay.category} size={28} />
+                            ) : (
+                              <View style={[s.histDot, anyLinked && { marginTop: 4 }, { backgroundColor: out ? red : opening ? surface : accent, borderColor: out ? red : accent }]} />
+                            )}
+                            {!lastRow && <View style={[s.histLine, { backgroundColor: field }]} />}
                           </View>
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text style={[s.histTitle, { color: ink }]} numberOfLines={1}>{e.note || (out ? 'Taken out' : opening ? 'Starting amount' : 'Added')}</Text>
-                            <Text style={[s.histDate, { color: muted }]}>{shortDate(e.at)}</Text>
+                          <View style={[s.histBody, !lastRow && { paddingBottom: 14 }]}>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={[s.histTitle, { color: ink }]} numberOfLines={1}>
+                                {pay ? pay.merchant || pay.source || e.note : e.note || (out ? 'Taken out' : opening ? 'Starting amount' : 'Added')}
+                              </Text>
+                              <Text style={[s.histDate, { color: muted }]}>
+                                {pay ? `${getCategory(pay.category).label} · ${shortDate(e.at)}` : shortDate(e.at)}
+                              </Text>
+                            </View>
+                            <Text style={[s.histAmt, { color: out ? red : green }]}>
+                              {out ? '−' : '+'}
+                              {inr(Number(e.amount))}
+                            </Text>
                           </View>
-                          <Text style={[s.histAmt, { color: out ? red : green }]}>
-                            {out ? '−' : '+'}
-                            {inr(Number(e.amount))}
-                          </Text>
                         </Pressable>
                       );
                     })}
@@ -854,7 +1375,7 @@ export const GoalDetailModal: React.FC<GoalDetailModalProps> = ({ goal, visible,
               ) : null}
               <Pressable onPress={() => openAdd()} style={({ pressed }) => [s.addBtn, { backgroundColor: accent }, pressed && { transform: [{ scale: 0.98 }] }]} accessibilityRole="button">
                 <Feather name="plus" size={18} color={accentFg} />
-                <Text style={[s.addText, { color: accentFg }]}>Add money</Text>
+                <Text style={[s.addText, { color: accentFg }]}>{linkedBank ? 'Set aside' : 'Add money'}</Text>
               </Pressable>
               <Pressable
                 onPress={openWithdraw}
@@ -904,48 +1425,47 @@ const s = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(7, 17, 13, 0.55)', justifyContent: 'flex-end' },
   container: { borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: 'hidden', width: '100%', maxWidth: 640, alignSelf: 'center' },
 
-  hero: { height: 260, width: '100%', overflow: 'hidden' },
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 22, paddingBottom: 14 },
+  topGrabber: { position: 'absolute', top: 8, left: '50%', marginLeft: -20, width: 40, height: 5, borderRadius: 3 },
+  roundBtn: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  statusChip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 28, paddingHorizontal: 12, borderRadius: 14 },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusText: { fontSize: 12, fontWeight: '700' },
+
+  pass: { borderRadius: 26, shadowColor: '#0B1F17', shadowOpacity: 0.08, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 3 },
+  hero: { height: 132, width: '100%', overflow: 'hidden', borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: '#124B37' },
   heroImg: { width: '100%', height: '100%' },
   reveal: { position: 'absolute', top: 0, left: 0, bottom: 0, overflow: 'hidden' },
-  heroGrabber: { position: 'absolute', top: 10, alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.6)' },
-  heroDots: { position: 'absolute', top: 24, right: 16, width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(7,17,13,0.45)', alignItems: 'center', justifyContent: 'center' },
-  heroText: { position: 'absolute', left: 20, right: 20, bottom: 18 },
-  statusChip: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', height: 26, paddingHorizontal: 10, borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.92)' },
-  statusDot: { width: 7, height: 7, borderRadius: 4 },
-  statusText: { fontSize: 12, fontWeight: '700', color: '#0B1F17' },
-  heroName: { color: '#FFFFFF', fontSize: 28, letterSpacing: -0.6, marginTop: 10 },
-  heroAmountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' },
-  heroAmount: { color: '#FFFFFF', fontSize: 36, letterSpacing: -1, fontVariant: ['tabular-nums'] },
-  heroOf: { color: 'rgba(255,255,255,0.8)', fontSize: 15 },
+  heroName: { position: 'absolute', left: 18, right: 18, bottom: 12, color: '#FFFFFF', fontSize: 24, letterSpacing: -0.5 },
+  passBody: { paddingHorizontal: 18, paddingTop: 16, paddingBottom: 12 },
+  passRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 },
+  key: { fontSize: 10.5, fontWeight: '700', letterSpacing: 0.6 },
+  passBig: { fontSize: 26, letterSpacing: -0.6, marginTop: 1, fontVariant: ['tabular-nums'] },
+  stubRow: { flexDirection: 'row', paddingHorizontal: 18, paddingTop: 6, paddingBottom: 16, gap: 8 },
+  stubCell: { flex: 1, minWidth: 0 },
+  keptRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  stubVal: { fontSize: 15, fontWeight: '700', marginTop: 3, fontVariant: ['tabular-nums'] },
+  keyRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  stubLink: { fontSize: 12, fontWeight: '700', marginTop: 2 },
+
+  check: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 12, marginTop: 12 },
+  checkText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  checkRight: { alignItems: 'flex-end', gap: 2 },
+  checkAgo: { fontSize: 11 },
+  noBank: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  link: { fontSize: 13, fontWeight: '700' },
 
   card: { borderWidth: 1, borderRadius: 24, padding: 16 },
   cardTitle: { fontSize: 16, fontWeight: '700' },
   cardText: { fontSize: 14, lineHeight: 20, marginTop: 4 },
 
-  path: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 6 },
-  pathTrack: { position: 'absolute', left: 21, right: 21, top: 14, height: 3, borderRadius: 2, overflow: 'hidden' },
-  pathFill: { height: 3 },
-  node: { alignItems: 'center', gap: 6, width: 32 },
-  nodeDot: { width: 30, height: 30, borderRadius: 15, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
-  nodeLabel: { fontSize: 12 },
-  pathText: { fontSize: 15, lineHeight: 21, marginTop: 16 },
-
-  plan: { marginTop: 12, borderRadius: 24, backgroundColor: FOREST, padding: 18, overflow: 'hidden' },
-  planRing: { position: 'absolute', width: 180, height: 180, borderRadius: 90, borderWidth: 1, borderColor: 'rgba(184,243,107,0.16)', right: -60, top: -80 },
-  planLabel: { color: '#B5CEC1', fontSize: 13 },
-  planBig: { color: '#FFFFFF', fontSize: 26, letterSpacing: -0.5, marginTop: 4 },
-  planSub: { color: '#D9E7DF', fontSize: 14, marginTop: 2 },
-  planBtn: { alignSelf: 'flex-start', height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.12)', justifyContent: 'center', marginTop: 14 },
-  planBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-
-  bankRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
-  noBank: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  link: { fontSize: 13, fontWeight: '600' },
-
   section: { fontSize: 15, fontWeight: '700', paddingHorizontal: 4, paddingTop: 22, paddingBottom: 10 },
   empty: { borderWidth: 1, borderStyle: 'dashed', borderRadius: 20, padding: 18 },
-  histRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
-  histIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  histRow: { flexDirection: 'row', gap: 12 },
+  histRail: { width: 14, alignItems: 'center', paddingTop: 4 },
+  histDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 2 },
+  histLine: { flex: 1, width: 2, marginTop: 2 },
+  histBody: { flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   histTitle: { fontSize: 15, fontWeight: '600' },
   histDate: { fontSize: 12, marginTop: 2 },
   histAmt: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
@@ -969,6 +1489,58 @@ const s = StyleSheet.create({
   chip: { height: 36, paddingHorizontal: 14, borderRadius: 18, borderWidth: 1, justifyContent: 'center' },
   chipText: { fontSize: 13, fontWeight: '600' },
   preview: { fontSize: 13, marginTop: 10, paddingHorizontal: 4 },
+  // No overflow clipping: on Android a clipped, rounded view can come up blank when the sheet's
+  // content is swapped in (from Goal options). The notches are the sheet's colour, so need none.
+  ticket: { borderRadius: 26, marginTop: 8 },
+  ticketTop: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 16 },
+  ticketHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  ticketIcon: { width: 36, height: 36, borderRadius: 12, backgroundColor: 'rgba(184,243,107,0.14)', alignItems: 'center', justifyContent: 'center' },
+  ticketName: { flex: 1, color: '#FFFFFF', fontSize: 15, fontWeight: '700', lineHeight: 20 },
+  ticketCapRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 16 },
+  ticketCap: { color: '#9DB2A7', fontSize: 11, fontWeight: '700', letterSpacing: 0.8, marginTop: 16 },
+  ticketTargetRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
+  ticketRupee: { color: 'rgba(255,255,255,0.6)', fontSize: 28, marginRight: 4 },
+  ticketTarget: { flex: 1, color: '#FFFFFF', fontSize: 38, letterSpacing: -1 },
+  ticketMinus: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
+  ticketPlus: { width: 36, height: 36, borderRadius: 18, backgroundColor: LIME, alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
+  ticketTear: { height: 22, justifyContent: 'center', marginHorizontal: 0 },
+  ticketDash: { marginHorizontal: 18, borderTopWidth: 2, borderStyle: 'dashed', borderColor: 'rgba(255,255,255,0.18)' },
+  ticketNotch: { position: 'absolute', top: 0, width: 22, height: 22, borderRadius: 11 },
+  ticketBottom: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 20, paddingBottom: 18 },
+  ticketSmallRupee: { color: LIME, fontSize: 20, marginRight: 2 },
+  ticketMonthly: { color: LIME, fontSize: 26, fontVariant: ['tabular-nums'], minWidth: 60, paddingVertical: 0 },
+  ticketArrives: { color: '#FFFFFF', fontSize: 22, marginTop: 2 },
+  ruler: { height: 70, marginHorizontal: -20, marginTop: 18, justifyContent: 'flex-start' },
+  rulerTick: { width: RULER_TICK, alignItems: 'center', paddingTop: 8 },
+  rulerLine: { width: 2, borderRadius: 1 },
+  rulerYear: { fontSize: 11, fontWeight: '700', marginTop: 6, width: 40, textAlign: 'center' },
+  rulerNeedle: { position: 'absolute', left: '50%', top: 4, height: 40, width: 2, marginLeft: -1 },
+  rulerNeedleDot: { position: 'absolute', left: '50%', top: 0, width: 10, height: 10, marginLeft: -5, borderRadius: 5, borderWidth: 2 },
+  priRow: { flexDirection: 'row', gap: 8, marginTop: 6, marginBottom: 16 },
+  priPill: { flex: 1, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  priText: { fontSize: 14, fontWeight: '700' },
+  flowCard: { borderWidth: 1, borderRadius: 22, overflow: 'hidden', marginTop: 4 },
+  flowRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 13 },
+  flowIcon: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  flowName: { fontSize: 15, fontWeight: '700' },
+  flowSub: { fontSize: 13, marginTop: 1 },
+  flowAmt: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  flowDivider: { height: 1 },
+  flowArrow: { position: 'absolute', left: 26, top: -12, width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  moveAmountRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 18 },
+  moveRupee: { fontSize: 30, marginRight: 4 },
+  moveAmount: { fontSize: 42, letterSpacing: -1, paddingVertical: 0, minWidth: 40, textAlign: 'center', ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
+  pctRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 10 },
+  pctChip: { height: 36, paddingHorizontal: 16, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  pctText: { fontSize: 14, fontWeight: '700' },
+  typeStrip: { marginHorizontal: -20, marginTop: 20, flexGrow: 0 },
+  typeItem: { width: 64, alignItems: 'center', gap: 6 },
+  typeIcon: { width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  typeLabel: { fontSize: 12, fontWeight: '600' },
+  targetRow: { flexDirection: 'row', alignItems: 'center', height: 52, borderRadius: 16, paddingHorizontal: 16, marginTop: 18, marginBottom: 14 },
+  targetLabel: { flex: 1, fontSize: 15 },
+  targetRupee: { fontSize: 15, fontWeight: '700', marginRight: 2 },
+  targetInput: { fontSize: 15, fontWeight: '700', minWidth: 60, textAlign: 'right' },
   textBox: { height: 50, borderRadius: 16, borderWidth: 1, paddingHorizontal: 14, justifyContent: 'center' },
   textInput: { fontSize: 15, paddingVertical: 0, ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}) },
   primary: { height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginTop: 18 },
@@ -989,6 +1561,7 @@ const s = StyleSheet.create({
   groupSub: { fontSize: 12, marginTop: 2 },
   radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   radioDot: { width: 10, height: 10, borderRadius: 5 },
+  tick: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
 
   segment: { flexDirection: 'row', borderRadius: 14, padding: 4 },
   segBtn: { flex: 1, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },

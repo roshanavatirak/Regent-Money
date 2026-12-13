@@ -1,5 +1,5 @@
 import { Throttle } from '@nestjs/throttler';
-import { Controller, Get, Post, Patch, Body, Req, Res, UseGuards, HttpCode, HttpStatus, Delete, Param, Query, UseInterceptors, UploadedFile, UploadedFiles, BadRequestException, Optional } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Put, Body, Req, Res, UseGuards, HttpCode, HttpStatus, Delete, Param, Query, UseInterceptors, UploadedFile, UploadedFiles, BadRequestException, Optional } from '@nestjs/common';
 import { DataHealthService } from '../health/data-health.service';
 import type { Response } from 'express';
 import { SyncVersionInterceptor } from './sync-version.interceptor';
@@ -330,6 +330,16 @@ export class SyncController {
     return this.syncService.deleteTransactionEntry(userId, id, type);
   }
 
+  /** Self transfer: delete both sides or one, or choose the other account (see SyncService.changeTransfer). */
+  @Patch('transfer')
+  @HttpCode(HttpStatus.OK)
+  async changeTransfer(
+    @Req() req: any,
+    @Body() body: { id: string; type: 'credit' | 'debit'; action: 'delete' | 'set_account'; scope?: 'both' | 'this'; accountId?: string },
+  ) {
+    return this.syncService.changeTransfer(req.user.id, body);
+  }
+
   @Post('upload-screenshot')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_SCREENSHOT_BYTES, files: 1 } }))
   @HttpCode(HttpStatus.OK)
@@ -443,9 +453,10 @@ export class SyncController {
     @Param('id') id: string,
     @Body('amount') amount: number,
     @Body('note') note?: string,
+    @Body('bankId') bankId?: string | null,
   ) {
     const userId = req.user.id;
-    return this.syncService.contributeToGoal(userId, id, amount, note);
+    return this.syncService.contributeToGoal(userId, id, amount, note, bankId);
   }
 
   @Post('goal/:id/withdraw')
@@ -455,9 +466,10 @@ export class SyncController {
     @Param('id') id: string,
     @Body('amount') amount: number,
     @Body('note') note?: string,
+    @Body('bankId') bankId?: string | null,
   ) {
     const userId = req.user.id;
-    return this.syncService.withdrawFromGoal(userId, id, amount, note);
+    return this.syncService.withdrawFromGoal(userId, id, amount, note, bankId);
   }
 
   @Delete('goal/:id/entry/:entryId')
@@ -469,6 +481,14 @@ export class SyncController {
   ) {
     const userId = req.user.id;
     return this.syncService.deleteGoalEntry(userId, goalId, entryId);
+  }
+
+  /** Tag a payment into a goal, change it, or take it off (goalId null). */
+  @Put('goal-link')
+  @HttpCode(HttpStatus.OK)
+  async linkPaymentToGoal(@Req() req: any, @Body() body: any) {
+    const userId = req.user.id;
+    return this.syncService.linkPaymentToGoal(userId, body);
   }
 
   @Get('goal/:id/history')

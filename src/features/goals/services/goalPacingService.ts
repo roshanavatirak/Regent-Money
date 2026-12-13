@@ -37,6 +37,11 @@ export interface SavingsEntry {
   at: string; // yyyy-mm-dd or ISO 8601 string
   type: 'opening' | 'save' | 'withdraw';
   note?: string;
+  /** The payment this entry came from (docs/plans/payment-to-goal.md). */
+  sourceTxnId?: string;
+  sourceKind?: 'transaction' | 'income';
+  /** The account this money is in ('none' = not linked). See features/goals/goalAccounts.ts. */
+  bankId?: string | null;
 }
 
 export interface Goal {
@@ -62,6 +67,8 @@ export interface Goal {
   coverPresetKey?: string;
   coverImageUri?: string;
   linkedBankId?: string;
+  /** Where the money is kept: account ids and/or 'none'. Unset on goals with one account. */
+  keptIn?: string[];
   createdAt: string;
   migratedAt?: string;
   adjustForInflation?: boolean;
@@ -431,15 +438,16 @@ export function getGoalPacing(goal: Goal, today: Date = new Date()): GoalPacing 
   const remainingNow = Math.max(0, effectiveTarget - saved);
   const monthsNeededNow = Math.ceil(remainingNow / actualMonthlyPace);
 
-  // If user already saved enough to finish this month
-  let projectedFinishParts: { year: number; month: number };
-  if (monthsNeededNow <= 1 && loggedThisMonth >= actualMonthlyPace) {
-    projectedFinishParts = currentMonthParts;
-  } else {
-    // Current month counts as 1 saving period
-    const offset = Math.max(0, monthsNeededNow - 1);
-    projectedFinishParts = addCalendarMonths(currentMonthParts, offset);
-  }
+  // This month is the first saving period, unless this month's saving is already in
+  // (opening balances aren't this month's saving). Same rule as the plan and milestone line.
+  const currentMonthKey = formatYearMonth(currentMonthParts);
+  const savedThisMonth = (goal.entries || []).reduce((sum, e) => {
+    if (e.type === 'opening' || toISTYearMonth(e.at) !== currentMonthKey) return sum;
+    return sum + (e.type === 'withdraw' ? -e.amount : e.amount);
+  }, 0);
+  const thisMonthCovered = savedThisMonth >= actualMonthlyPace;
+  const offset = thisMonthCovered ? monthsNeededNow : Math.max(0, monthsNeededNow - 1);
+  const projectedFinishParts = addCalendarMonths(currentMonthParts, offset);
 
   const projectedFinishStr = formatYearMonth(projectedFinishParts);
   const monthsDelta = diffInCalendarMonths(projectedFinishParts, targetMonthParts); // + early, - late

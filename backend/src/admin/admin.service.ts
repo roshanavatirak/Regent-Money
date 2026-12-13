@@ -32,6 +32,9 @@ export const CASCADE_DELETE_TABLES = [
   { schema: 'core', table: 'user_signals', column: 'user_id' },
   { schema: 'core', table: 'user_keys', column: 'user_id' },
   { schema: 'core', table: 'bank_profiles', column: 'user_id' },
+  // Connected mailboxes for email reading and the accounts they feed
+  { schema: 'core', table: 'mailbox_account_links', column: 'user_id' },
+  { schema: 'core', table: 'mailbox_connections', column: 'user_id' },
   { schema: 'finance', table: 'applied_ops', column: 'user_id' },
   { schema: 'finance', table: 'budget_declarations', column: 'user_id' },
   { schema: 'finance', table: 'budget_transaction_exclusions', column: 'user_id' },
@@ -53,6 +56,9 @@ export const CASCADE_DELETE_TABLES = [
   { schema: 'wealth', table: 'goal_history', column: 'user_id' },
   { schema: 'wealth', table: 'liabilities', column: 'user_id' },
   { schema: 'wealth', table: 'net_worth_snapshots', column: 'user_id' },
+  // PF account: entries and details (its account row is in core.bank_profiles)
+  { schema: 'wealth', table: 'pf_entries', column: 'user_id' },
+  { schema: 'wealth', table: 'pf_details', column: 'user_id' },
   { schema: 'wealth', table: 'savings_goals', column: 'user_id' },
   { schema: 'wealth', table: 'scenario_simulations', column: 'user_id' },
   { schema: 'core', table: 'chat_threads', column: 'user_id' },

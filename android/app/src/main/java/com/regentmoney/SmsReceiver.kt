@@ -53,6 +53,13 @@ class SmsReceiver : BroadcastReceiver() {
                     val body = msgList.joinToString(separator = "") { it.displayMessageBody ?: "" }
                     val timestamp = msgList.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
 
+                    // EPFO's own messages: only with an EPFO account, read here, never treated as bank SMS
+                    val pf = EpfoSms.config(context)
+                    if (pf != null && EpfoSms.isEpfoSender(sender, pf.senders)) {
+                        if (!SmsParser.isOtpMessage(body)) EpfoSms.handle(context, body, timestamp, pf)
+                        continue
+                    }
+
                     // Strict on-device filtering: drop non-bank senders before the text is even parsed
                     if (!isAllowedBankSender(context, sender)) {
                         continue
