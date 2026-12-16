@@ -1,6 +1,6 @@
-name: Nightly database backup
+name: Database backup
 
-# Dumps Regent's app data (core, finance and wealth schemas) from Supabase every night,
+# Dumps Regent's app data (core, finance and wealth schemas) from Supabase every 3 hours,
 # encrypts it with an age public key, and keeps it as a private workflow artifact for 14 days.
 # Only someone holding the matching age private key can read a backup.
 #
@@ -8,12 +8,17 @@ name: Nightly database backup
 #   SUPABASE_DB_URL        Supabase "Session pooler" connection string (IPv4), e.g.
 #                          postgresql://postgres.<project-ref>:<password>@aws-0-ap-south-1.pooler.supabase.com:5432/postgres
 #   BACKUP_AGE_PUBLIC_KEY  The public key printed by `age-keygen` (starts with "age1...")
+#   GMAIL_USER             Gmail address that sends the result email
+#   GMAIL_APP_PASSWORD     16-letter Google app password for it (not the normal password)
+#
+# Every run, good or bad, emails its result to ALERT_EMAIL (last step). If the email can't be
+# sent, the run shows a warning; the backup itself still counts.
 #
 # Restore steps: docs/restore.md
 
 on:
   schedule:
-    - cron: '30 20 * * *' # 02:00 IST every night
+    - cron: '30 2-23/3 * * *' # every 3 hours: 02:00, 05:00, 08:00 ... 23:00 IST
   workflow_dispatch: {}
 
 permissions:
@@ -31,6 +36,7 @@ jobs:
 
     steps:
       - name: Check secrets are set
+        id: secrets
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           BACKUP_AGE_PUBLIC_KEY: ${{ secrets.BACKUP_AGE_PUBLIC_KEY }}
@@ -42,6 +48,7 @@ jobs:
           exit $missing
 
       - name: Install PostgreSQL 17 client and age
+        id: install
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -52,6 +59,7 @@ jobs:
           age --version
 
       - name: Dump app schemas
+        id: dump
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -67,6 +75,7 @@ jobs:
           ls -lh backup.dump
 
       - name: Check the dump is complete
+        id: check
         run: |
           set -euo pipefail
           tables=$(pg_restore --list backup.dump | grep -c "TABLE DATA" || true)
@@ -81,6 +90,7 @@ jobs:
               exit 1
             fi
           done
+          echo "tables=$tables" >> "$GITHUB_OUTPUT"
 
       - name: Encrypt and delete the plain copy
         id: encrypt
@@ -93,8 +103,10 @@ jobs:
           shred -u backup.dump
           ls -lh "$name"
           echo "file=$name" >> "$GITHUB_OUTPUT"
+          echo "size=$(du -h "$name" | cut -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Store encrypted backup (14 days)
+        id: store
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.encrypt.outputs.file }}
@@ -113,3 +125,89 @@ jobs:
             echo "- Encrypted with age; kept for 14 days"
             echo "- Restore: see docs/restore.md"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Email the result
+        if: always()
+        continue-on-error: true
+        env:
+          ALERT_EMAIL: roshanawatirak@gmail.com
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          JOB_STATUS: ${{ job.status }}
+          STEPS: ${{ toJSON(steps) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node <<'JS'
+          const { spawnSync } = require('node:child_process');
+          const { ALERT_EMAIL, JOB_STATUS, STEPS, RUN_URL } = process.env;
+          const user = (process.env.GMAIL_USER || '').trim();
+          const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s/g, ''); // Google shows it with spaces
+          const warn = (msg) => console.log(`::warning::Result email not sent: ${msg}`);
+
+          // Step outcomes only. Never put log text in the email: a connection error can quote
+          // part of the database URL.
+          const steps = JSON.parse(STEPS);
+          const reasons = {
+            secrets: 'A GitHub secret is missing or not valid.',
+            install: 'The backup tools could not be installed. This is usually temporary.',
+            dump: 'The database could not be copied. Check the password in SUPABASE_DB_URL and that Supabase is up.',
+            check: 'The copy looked incomplete, so it was not saved.',
+            encrypt: 'The copy could not be encrypted. Check BACKUP_AGE_PUBLIC_KEY.',
+            store: 'The backup could not be saved on GitHub. Artifact storage may be full.',
+          };
+          const ok = JOB_STATUS === 'success';
+          const failed = Object.keys(reasons).find((id) => steps[id]?.outcome === 'failure');
+          const time = new Date().toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit',
+          }) + ' IST';
+
+          const rows = ok
+            ? [
+                ['Time', time],
+                ['File', steps.encrypt.outputs.file],
+                ['Size', steps.encrypt.outputs.size],
+                ['Tables', steps.check.outputs.tables],
+                ['Kept for', '14 days'],
+              ]
+            : [
+                ['Time', time],
+                ['Reason', reasons[failed] || 'The run was cancelled or took too long.'],
+              ];
+          const title = ok ? 'Backup saved' : 'Backup failed';
+          const html = `<div style="font-family:Arial,sans-serif;max-width:480px;color:#0B1F17">
+            <h2 style="color:${ok ? '#0B3D2C' : '#B42E17'}">${title}</h2>
+            <table cellpadding="6" style="font-size:14px">${rows
+              .map(([k, v]) => `<tr><td style="color:#5B6B63;vertical-align:top">${k}</td><td>${v}</td></tr>`)
+              .join('')}</table>
+            <p><a href="${RUN_URL}">Open this run on GitHub</a></p></div>`;
+
+          const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+          const message = [
+            `From: Regent Backup <${user}>`,
+            `To: ${ALERT_EMAIL}`,
+            `Subject: =?UTF-8?B?${b64(`${ok ? '✅' : '❌'} ${title} · ${time}`)}?=`,
+            `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
+            'MIME-Version: 1.0',
+            'Content-Type: text/html; charset=UTF-8',
+            'Content-Transfer-Encoding: base64',
+            '',
+            b64(html).replace(/.{76}/g, '$&\r\n'),
+            '',
+          ].join('\r\n');
+
+          if (!user || !pass) {
+            warn('set the GMAIL_USER and GMAIL_APP_PASSWORD secrets');
+          } else {
+            require('node:fs').writeFileSync('result.eml', message);
+            // The login goes in through stdin so it never shows in the process list.
+            const sent = spawnSync(
+              'curl',
+              ['--silent', '--show-error', '--max-time', '30', '--url', 'smtps://smtp.gmail.com:465',
+                '--mail-from', user, '--mail-rcpt', ALERT_EMAIL, '--upload-file', 'result.eml', '--config', '-'],
+              { input: `user = "${user}:${pass}"\n`, encoding: 'utf8' },
+            );
+            if (sent.status === 0) console.log('Result email sent.');
+            else if (sent.status === 67) warn('Gmail refused the login. Check GMAIL_USER and GMAIL_APP_PASSWORD.');
+            else warn((sent.stderr || sent.error?.message || 'unknown error').trim().slice(0, 200));
+          }
+          JS

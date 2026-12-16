@@ -199,7 +199,7 @@ jobs:
         with:
           name: regent-money-apk
           path: release-dist/*.apk
-          retention-days: 30
+          retention-days: 3
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2

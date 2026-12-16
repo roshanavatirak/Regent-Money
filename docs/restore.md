@@ -1,6 +1,6 @@
 # Database backups and restore
 
-Every night at 02:00 IST, the **Nightly database backup** GitHub Action (`.github/workflows/db-backup.yml`):
+Every 3 hours (02:00, 05:00, 08:00 … 23:00 IST), the **Database backup** GitHub Action (`.github/workflows/db-backup.yml`):
 
 1. dumps the app's data from Supabase (schemas `core`, `finance`, `wealth`),
 2. checks the dump has the main tables (`core.users`, `finance.transactions`, `finance.income_records`),
@@ -38,7 +38,7 @@ postgresql://postgres.<project-ref>:<password>@aws-0-ap-south-1.pooler.supabase.
 
 Use the **Session pooler** one (IPv4). GitHub's runners can't reach the "Direct connection" address.
 
-### 3. Add two repository secrets
+### 3. Add four repository secrets
 
 GitHub → repo **Settings → Secrets and variables → Actions → New repository secret**:
 
@@ -46,10 +46,12 @@ GitHub → repo **Settings → Secrets and variables → Actions → New reposit
 |---|---|
 | `SUPABASE_DB_URL` | the Session pooler URI from step 2 |
 | `BACKUP_AGE_PUBLIC_KEY` | the `age1...` public key from step 1 |
+| `GMAIL_USER` | the Gmail address that sends the result email |
+| `GMAIL_APP_PASSWORD` | a Google app password for that address (myaccount.google.com/apppasswords; needs 2-step verification) |
 
 ### 4. Run it once by hand
 
-GitHub → **Actions → Nightly database backup → Run workflow**. When it's green, the run page shows the backup file under **Artifacts**.
+GitHub → **Actions → Database backup → Run workflow**. When it's green, the run page shows the backup file under **Artifacts**.
 
 ---
 
@@ -94,5 +96,5 @@ To restore a single table instead (for example one user's deleted rows), restore
 
 - **Kept for 14 days.** To keep a backup longer, download it and store it somewhere safe; it stays encrypted.
 - **What's not included:** Supabase's own `auth` and `storage` schemas. Regent doesn't use Supabase Auth or Storage; user accounts live in `core.users`. Screenshots are on Cloudinary.
-- **A failed backup** shows a red run in GitHub Actions, and GitHub emails you by default. The run fails on purpose if the dump looks incomplete.
+- **A failed backup** shows a red run in GitHub Actions, and every run, good or bad, emails its result to `ALERT_EMAIL` in the workflow. If **no** email arrives for several hours, check the Actions page. The run fails on purpose if the dump looks incomplete.
 - **Supabase Pro** adds managed daily backups. Keep this workflow anyway as an independent copy.
