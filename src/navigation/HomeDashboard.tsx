@@ -25,6 +25,8 @@ import Animated, {
   withDelay,
   withSpring,
   Easing,
+  LinearTransition,
+  type EntryAnimationsValues,
 } from 'react-native-reanimated';
 import Svg, { Path, Circle } from 'react-native-svg';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -311,31 +313,57 @@ const PressableScale: React.FC<{
   );
 };
 
-const GrowBar: React.FC<{ height: number; color: string; delay: number }> = ({ height, color, delay }) => {
-  const h = useSharedValue(0);
+/**
+ * One bar of the daily-spending chart.
+ *
+ * The bar's real height is plain React layout, so the native view always ends at the right
+ * size. The grow-in on mount and the resize when the total changes are Reanimated layout
+ * animations, which only animate towards that layout: if one is cut short (app backgrounded,
+ * screen locked, Home rendered off-screen by the tab pager) the bar still lands at its height.
+ * Driving height from a shared value that started at 0 used to leave past days' bars stuck at 0
+ * until their total changed.
+ */
+const BAR_GROW_MS = 520;
+const BAR_EASING = Easing.out(Easing.cubic);
 
-  useEffect(() => {
-    h.value = withDelay(delay, withTiming(height, { duration: 520, easing: Easing.out(Easing.cubic) }));
-  }, [height, delay]);
+const barGrowIn = (delay: number) => (values: EntryAnimationsValues) => {
+  'worklet';
+  // Start as a flat line on the baseline and grow upwards to the laid-out height.
+  return {
+    initialValues: {
+      height: 0,
+      originY: values.targetOriginY + values.targetHeight,
+    },
+    animations: {
+      height: withDelay(delay, withTiming(values.targetHeight, { duration: BAR_GROW_MS, easing: BAR_EASING })),
+      originY: withDelay(delay, withTiming(values.targetOriginY, { duration: BAR_GROW_MS, easing: BAR_EASING })),
+    },
+  };
+};
 
-  const animated = useAnimatedStyle(() => ({ height: h.value }));
+const barResize = LinearTransition.duration(BAR_GROW_MS).easing(BAR_EASING);
+
+const GrowBar: React.FC<{ height: number; color: string; delay: number }> = React.memo(({ height, color, delay }) => {
+  // Built once per bar: the entering animation is read only when the view mounts.
+  const entering = useMemo(() => barGrowIn(delay), [delay]);
 
   return (
     <Animated.View
-      style={[
-        {
-          width: '100%',
-          backgroundColor: color,
-          borderTopLeftRadius: 5,
-          borderTopRightRadius: 5,
-          borderBottomLeftRadius: 2,
-          borderBottomRightRadius: 2,
-        },
-        animated,
-      ]}
+      entering={entering}
+      layout={barResize}
+      style={{
+        width: '100%',
+        height,
+        backgroundColor: color,
+        borderTopLeftRadius: 5,
+        borderTopRightRadius: 5,
+        borderBottomLeftRadius: 2,
+        borderBottomRightRadius: 2,
+      }}
     />
   );
-};
+});
+GrowBar.displayName = 'GrowBar';
 
 /** Smooth sparkline path through points. */
 const buildSparkPath = (values: number[], width: number, height: number, pad = 8) => {

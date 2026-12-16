@@ -1561,7 +1561,12 @@ export class AuthService implements OnModuleInit {
       user.updatedAt = now;
       if (dob) user.dob = dob;
       await this.userRepository.save(user);
-      await this.consent.recordAccept(userId, consent, 'terms_screen', now);
+      const versionsSaved = await this.consent.recordAccept(userId, consent, 'terms_screen', now);
+      // Don't say "saved" when it wasn't: the Terms screen stays open with "try again" instead of
+      // closing and coming back on the next open. (Older apps send no versions to save.)
+      if (consent.versioned && !versionsSaved) {
+        throw new HttpException('We couldn’t save your agreement. Try again.', HttpStatus.SERVICE_UNAVAILABLE);
+      }
       // Older-session status is cached for a minute; drop it so the account works at once.
       await this.redisService.del(`user:status:${userId}`).catch(() => false);
 

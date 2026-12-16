@@ -11,9 +11,8 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  Platform,
-  Switch,
 } from 'react-native';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -244,13 +243,10 @@ export const AdminEmailConfigScreen: React.FC = () => {
             {savingFallback ? (
               <ActivityIndicator size="small" color={accent} style={styles.switchSpinner} />
             ) : (
-              <Switch
+              <ToggleSquash
                 value={!!fallback?.enabled}
                 onValueChange={toggleFallback}
                 disabled={!data || !fallback || !fallback.available}
-                trackColor={{ false: p.line, true: isDark ? LIME : FOREST }}
-                thumbColor={Platform.OS === 'android' ? (fallback?.enabled ? (isDark ? FOREST : '#FFFFFF') : '#FFFFFF') : undefined}
-                ios_backgroundColor={p.line}
                 accessibilityLabel="Share limits when one runs out"
               />
             )}

@@ -67,8 +67,12 @@ export class ConsentService implements OnModuleInit {
     };
   }
 
-  /** Stores the versions on the user and appends the event. Never throws: consent is already saved on the user. */
-  async recordAccept(userId: string, consent: CleanConsent, source: string, at = Date.now()): Promise<void> {
+  /**
+   * Stores the versions on the user and appends the event. Never throws, so a new account is still
+   * created. Returns false when the versions could not be saved: the app would then ask again.
+   */
+  async recordAccept(userId: string, consent: CleanConsent, source: string, at = Date.now()): Promise<boolean> {
+    let saved = true;
     try {
       await this.db.query(
         `UPDATE core.users
@@ -79,9 +83,11 @@ export class ConsentService implements OnModuleInit {
         [userId, consent.termsVersion, consent.privacyVersion, consent.ageConfirmed, at],
       );
     } catch (err: any) {
+      saved = false;
       this.logger.error(`Could not store consent versions for ${userId}: ${err?.message}`);
     }
     await this.append(userId, 'accept', consent, consent.versioned ? source : `${source}_legacy_app`, at);
+    return saved;
   }
 
   /** Withdrawal of consent (asking to delete the account withdraws it for everything). */
@@ -110,8 +116,11 @@ export class ConsentService implements OnModuleInit {
   /**
    * The versions the person last agreed to, for their profile. Read with plain SQL (not the User
    * entity) so the app keeps working even before these columns exist.
+   *
+   * Empty when they can't be read. Nulls would mean "never agreed" and the app would ask again;
+   * with the fields missing it keeps what it already knows.
    */
-  async fieldsFor(userId: string): Promise<{ termsVersion: string | null; privacyVersion: string | null; ageConfirmedAt: number | null }> {
+  async fieldsFor(userId: string): Promise<{ termsVersion?: string | null; privacyVersion?: string | null; ageConfirmedAt?: number | null }> {
     try {
       const rows = await this.db.query(
         `SELECT terms_version, privacy_version, age_confirmed_at FROM core.users WHERE id = $1`,
@@ -123,8 +132,9 @@ export class ConsentService implements OnModuleInit {
         privacyVersion: r?.privacy_version ?? null,
         ageConfirmedAt: r?.age_confirmed_at ? Number(r.age_confirmed_at) : null,
       };
-    } catch {
-      return { termsVersion: null, privacyVersion: null, ageConfirmedAt: null };
+    } catch (err: any) {
+      this.logger.error(`Could not read consent versions for ${userId}: ${err?.message}`);
+      return {};
     }
   }
 

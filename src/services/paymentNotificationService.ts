@@ -10,8 +10,11 @@
 import { NativeModules, Platform } from 'react-native';
 import { mmkvStorage } from '../db/mmkv';
 import { apiFetch } from './apiClient';
+import { joinTwoApps } from '../utils/paymentNotif';
 
 const CONSENT_KEY = 'payment_notif_consent_v1';
+/** MAX_ENTRIES in NotificationShadowStore.kt: all of them, to count payments rather than notifications. */
+const KEPT_ON_PHONE = 200;
 
 /**
  * Whether the feature's entry point (Settings → Payment apps) is shown. Always in debug builds; in other builds only when the build sets
@@ -178,7 +181,9 @@ export const paymentNotificationService = {
     const empty: ShadowSummary = { total: 0, stats: {}, recent: [] };
     if (!Native) return empty;
     try {
-      return JSON.parse(await Native.getShadowSummary(limit));
+      const summary: ShadowSummary = JSON.parse(await Native.getShadowSummary(KEPT_ON_PHONE));
+      const payments = joinTwoApps(summary.recent);
+      return { ...summary, total: payments.length, recent: payments.slice(0, limit) };
     } catch (e) {
       console.warn('[PaymentNotif] getShadowSummary failed:', e);
       return empty;

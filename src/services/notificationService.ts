@@ -2,6 +2,7 @@ import * as Notifications from 'expo-notifications';
 import { isRunningInExpoGo } from 'expo';
 import { Linking, Platform } from 'react-native';
 import { useNotificationStore, useAuthStore } from '../store';
+import { mergeNotifications } from '../utils/notificationMerge';
 import { BACKEND_URL, getBackendUrl } from '../config/api';
 import { mmkvStorage } from '../db/mmkv';
 import { PUSH_TOKEN_KEY } from '../constants/pushToken';
@@ -380,8 +381,7 @@ export const notificationService = {
 
       // Retain local notifications so locally-generated alerts are not wiped
       const current = useNotificationStore.getState().notifications || [];
-      const localOnly = current.filter((c) => c.userId === 'local' || !c.userId || c.id.startsWith('notif_'));
-      const combined = [...mapped, ...localOnly];
+      const combined = mergeNotifications(mapped, current);
 
       useNotificationStore.getState().setNotifications(combined);
     } catch (err: any) {

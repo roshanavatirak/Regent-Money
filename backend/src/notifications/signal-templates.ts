@@ -23,6 +23,7 @@ export interface SignalFacts {
   runwayAmount?: number;
   perDay?: number;
   daysLeft?: number;
+  goalId?: string;
   goalName?: string;
   pct?: number;
   gap?: number;

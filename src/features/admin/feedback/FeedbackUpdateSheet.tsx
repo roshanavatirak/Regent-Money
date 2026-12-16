@@ -2,7 +2,8 @@
 // and choose whether the sender is told about it. The parent remounts it (new key) on each open.
 
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, Modal, Pressable, TouchableOpacity, Switch, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, Modal, Pressable, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { ToggleSquash } from '../../../components/ToggleSquash';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AdminFeedbackItem, FeedbackPriority, FeedbackStatus, FeedbackUpdate } from '../../../services/adminFeedbackService';
@@ -127,13 +128,11 @@ export const FeedbackUpdateSheet: React.FC<{
                     : 'Only sent when the status changes'}
                 </Text>
               </View>
-              <Switch
+              <ToggleSquash
                 value={notify}
                 onValueChange={setNotify}
                 disabled={!statusChanged}
                 accessibilityLabel={`Notify ${firstName}`}
-                trackColor={{ false: p.line, true: isDark ? LIME : FOREST }}
-                thumbColor={notify ? (isDark ? FOREST : LIME) : '#FFFFFF'}
               />
             </View>
           ) : null}

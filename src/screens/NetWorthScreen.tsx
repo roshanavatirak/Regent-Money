@@ -2112,26 +2112,36 @@ const PaceChart: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, theme
   const cy = curV === null ? null : y(curV);
   const ry = refV === null ? null : y(refV);
   const diff = curV !== null && refV !== null ? curV - refV : null;
-  const curOnTop = cy !== null && (ry === null || cy <= ry);
-  const LABEL_H = 24;
-  let upperTop: number | null = null;
-  let lowerTop: number | null = null;
-  const single = cy ?? ry;
-  if (cy !== null && ry !== null) {
-    upperTop = Math.max(0, Math.min(cy, ry) - LABEL_H - 8);
-    lowerTop = Math.min(PACE_H - LABEL_H, Math.max(cy, ry) + 10);
-    if (lowerTop < upperTop + LABEL_H + 4) {
-      lowerTop = Math.min(PACE_H - LABEL_H, upperTop + LABEL_H + 4);
-      upperTop = Math.max(0, lowerTop - LABEL_H - 4);
-    }
-  } else if (single !== null) {
-    upperTop = Math.max(0, single - LABEL_H - 8);
+  // Every amount for the shown day sits in one column beside that day's line, never on the
+  // dots. Each label starts level with its own dot and is pushed apart from the others, so no
+  // two labels ever touch, however close the lines run.
+  const LABEL_H = 22;
+  const LABEL_GAP = 4;
+  const SIDE_GAP = 14;
+  type Tag = { key: 'cur' | 'ref' | 'extra'; anchor: number; w: number; top: number };
+  const tags: Tag[] = [];
+  if (cy !== null && curV !== null) tags.push({ key: 'cur', anchor: cy, w: diff !== null && diff !== 0 ? 124 : 80, top: 0 });
+  if (ry !== null && refV !== null) tags.push({ key: 'ref', anchor: ry, w: 96, top: 0 });
+  if (extra) tags.push({ key: 'extra', anchor: y(extra.v), w: 96, top: 0 });
+  tags.sort((a, b) => a.anchor - b.anchor || (a.key === 'cur' ? -1 : b.key === 'cur' ? 1 : 0));
+  tags.forEach((t, i) => {
+    const want = t.anchor - LABEL_H / 2;
+    t.top = i === 0 ? Math.max(0, want) : Math.max(want, tags[i - 1].top + LABEL_H + LABEL_GAP);
+  });
+  for (let i = tags.length - 1; i >= 0; i--) {
+    const limit = i === tags.length - 1 ? PACE_H - LABEL_H : tags[i + 1].top - LABEL_H - LABEL_GAP;
+    if (tags[i].top > limit) tags[i].top = limit;
   }
-  const curTop = cy === null ? null : ry === null || curOnTop ? upperTop : lowerTop;
-  const refTop = ry === null ? null : cy === null || !curOnTop ? upperTop : lowerTop;
-  // This cycle's label carries the gap too, so it is wider when there is one.
-  const pillW = diff !== null && diff !== 0 ? 124 : 80;
-  const sideLeft = fx > width - 130;
+  const tagW = tags.reduce((m, t) => Math.max(m, t.w), 0);
+  const tagsRight = fx + SIDE_GAP + tagW <= width || fx - SIDE_GAP - tagW < 0;
+  const tagLeft = (w: number) => (tagsRight ? Math.min(fx + SIDE_GAP, width - w) : Math.max(0, fx - SIDE_GAP - w));
+  const tagOf = (k: Tag['key']) => tags.find((t) => t.key === k);
+  // A gridline amount on the right edge gives way to a label that would cover it.
+  const tickHidden = (v: number) => {
+    const t0 = y(v) - 9;
+    const t1 = y(v) + 9;
+    return tags.some((t) => t.top < t1 && t.top + LABEL_H > t0 && tagLeft(t.w) + t.w > width - 46);
+  };
 
   type KeyRow = { key: string; label: string; color: string; mark: 'solid' | 'dash' | 'dot' | 'faint' };
   const legendRows: KeyRow[] = [
@@ -2251,15 +2261,22 @@ const PaceChart: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, theme
             {/* Labels never take the tap: it must reach the chart with chart coordinates. */}
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
               {ticks.map((t) => (
-                <Text key={t} style={[paceStyles.tick, { top: y(t) - 7, color: p.sub }, ff(font.bodySemi, '600')]}>
-                  {hidden ? '' : roundFigure(t)}
-                </Text>
+                tickHidden(t) ? null : (
+                  <Text key={t} style={[paceStyles.tick, { top: y(t) - 7, color: p.sub }, ff(font.bodySemi, '600')]}>
+                    {hidden ? '' : roundFigure(t)}
+                  </Text>
+                )
               ))}
 
-              {cy !== null && curV !== null ? (
+              {tagOf('cur') && curV !== null ? (
                 // This cycle's amount, with the gap to the other line inside the same label so
                 // nothing floats loose over the lines.
-                <View style={[paceStyles.pill, { left: clampX(fx, pillW), top: curTop ?? 0, width: pillW, backgroundColor: FOREST }]}>
+                <View
+                  style={[
+                    paceStyles.pill,
+                    { left: tagLeft(tagOf('cur')!.w), top: tagOf('cur')!.top, width: tagOf('cur')!.w, height: LABEL_H, backgroundColor: FOREST },
+                  ]}
+                >
                   <Text style={[{ fontSize: 12, color: '#FFFFFF' }, ff(font.bodyBold, '800')]} numberOfLines={1}>
                     {fig(curV)}
                   </Text>
@@ -2270,13 +2287,14 @@ const PaceChart: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, theme
                   ) : null}
                 </View>
               ) : null}
-              {ry !== null && refV !== null ? (
+              {tagOf('ref') && refV !== null ? (
                 <View
                   style={[
                     paceStyles.ghostPill,
                     {
-                      left: clampX(fx, 96),
-                      top: refTop ?? 0,
+                      left: tagLeft(tagOf('ref')!.w),
+                      top: tagOf('ref')!.top,
+                      height: LABEL_H,
                       backgroundColor: p.card,
                       borderColor: p.line,
                     },
@@ -2287,15 +2305,21 @@ const PaceChart: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, theme
                   </Text>
                 </View>
               ) : null}
-              {extra ? (
+              {extra && tagOf('extra') ? (
                 <View
                   style={[
                     paceStyles.sidePill,
-                    { top: Math.max(0, Math.min(PACE_H - 22, y(extra.v) - 10)), backgroundColor: p.card, borderColor: p.line },
-                    sideLeft ? { right: width - fx + 12 } : { left: fx + 12 },
+                    {
+                      left: tagLeft(tagOf('extra')!.w),
+                      top: tagOf('extra')!.top,
+                      width: tagOf('extra')!.w,
+                      height: LABEL_H,
+                      backgroundColor: p.card,
+                      borderColor: p.text,
+                    },
                   ]}
                 >
-                  <Text style={[{ fontSize: 11, color: p.text }, ff(font.bodyBold, '700')]} numberOfLines={1}>{`${extra.name} ${fig(extra.v)}`}</Text>
+                  <Text style={[{ fontSize: 11, color: p.text, textAlign: 'center' }, ff(font.bodyBold, '700')]} numberOfLines={1}>{`${extra.name} ${fig(extra.v)}`}</Text>
                 </View>
               ) : null}
             </View>
@@ -2364,11 +2388,10 @@ const paceStyles = StyleSheet.create({
     gap: 6,
     borderRadius: 8,
     paddingHorizontal: 8,
-    paddingVertical: 3,
   },
   dayTag: { position: 'absolute', top: 0, width: 54, borderRadius: 6, paddingVertical: 2 },
-  sidePill: { position: 'absolute', borderRadius: 7, borderWidth: 1, paddingHorizontal: 6, paddingVertical: 2 },
-  ghostPill: { position: 'absolute', width: 96, borderRadius: 8, borderWidth: 1, paddingHorizontal: 6, paddingVertical: 2 },
+  sidePill: { position: 'absolute', justifyContent: 'center', borderRadius: 7, borderWidth: 1, paddingHorizontal: 6 },
+  ghostPill: { position: 'absolute', width: 96, justifyContent: 'center', borderRadius: 8, borderWidth: 1, paddingHorizontal: 6 },
   gapText: { position: 'absolute', fontSize: 11.5 },
   axis: { position: 'absolute', top: 2, fontSize: 10.5 },
   todayTag: { position: 'absolute', width: 48, borderRadius: 6, paddingVertical: 2 },

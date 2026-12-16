@@ -36,6 +36,10 @@ export interface LedgerRowChanges {
   emailId?: string;
   /** The payment-app notification this row was also seen in. */
   notifId?: string;
+  /** Every app that announced it (markNotifSeen in sms-dedupe.util.ts). */
+  notifSeen?: string;
+  /** The amount is counted in the account's balance (isBalanceMoved in sms-dedupe.util.ts). */
+  balanceMoved?: boolean;
   /** Already encrypted (encryptCounterparty): it is bound to the row id, not its version. */
   encCounterparty?: Buffer;
 }
@@ -120,6 +124,8 @@ export async function updateLedgerRowIn(
   if (changes.bankProfileId !== undefined) set('bank_profile_id', changes.bankProfileId);
   if (changes.emailId !== undefined) set('email_id', changes.emailId);
   if (changes.notifId !== undefined) set('notif_id', changes.notifId);
+  if (changes.notifSeen !== undefined) set('notif_seen', changes.notifSeen);
+  if (changes.balanceMoved !== undefined) set('balance_moved', changes.balanceMoved);
   if (changes.encCounterparty !== undefined) set('enc_counterparty', changes.encCounterparty);
   if (!row.enc_amount) {
     // Legacy plaintext row: the new amount / text go in the plain columns

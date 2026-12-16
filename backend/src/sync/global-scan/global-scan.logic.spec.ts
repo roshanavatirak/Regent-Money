@@ -1,4 +1,4 @@
-import { bankKey, findDuplicate, matchAccount, MatchAccount, ScanRow, ExistingRecord, rowEpoch } from './account-matcher';
+import { bankKey, findDuplicates, matchAccount, MatchAccount, ScanRow, ExistingRecord, rowEpoch } from './account-matcher';
 import { pairTransfers } from './transfer-pairing';
 import { normalizeScanHints, normalizeScanSource } from '../../ai/ai.service';
 import { redactFinancialPii } from '../../ai/pii-redaction';
@@ -101,7 +101,9 @@ describe('bankKey', () => {
   });
 });
 
-describe('findDuplicate', () => {
+describe('findDuplicates', () => {
+  const findDuplicate = (r: ScanRow, acct: string | null, ex: ExistingRecord[]) =>
+    findDuplicates([r], () => acct, () => false, ex).get(r.key)?.entry ?? null;
   const saved: ExistingRecord = {
     id: 'tx_sms_1',
     kind: 'debit',
@@ -116,12 +118,12 @@ describe('findDuplicate', () => {
     expect(findDuplicate(row({ amount: 214, merchant: 'Uber', time: '09:12' }), 'hdfc', [saved])?.id).toBe('tx_sms_1');
   });
 
-  it('ignores other accounts, other amounts and different references', () => {
-    expect(findDuplicate(row({ amount: 214, merchant: 'Uber', time: '09:12' }), 'sbi', [saved])).toBeNull();
+  it('marks another account as possible only; ignores other amounts and different UPI references', () => {
+    expect(findDuplicates([row({ amount: 214, merchant: 'Uber', time: '09:12' })], () => 'sbi', () => false, [saved]).get('r1')?.level).toBe('possible');
     expect(findDuplicate(row({ amount: 215, merchant: 'Uber', time: '09:12' }), 'hdfc', [saved])).toBeNull();
-    const withRef = { ...saved, referenceId: '111' };
-    expect(findDuplicate(row({ amount: 214, merchant: 'Uber', referenceId: '222' }), 'hdfc', [withRef])).toBeNull();
-    expect(findDuplicate(row({ amount: 214, merchant: 'Uber', referenceId: '111', time: '20:00' }), 'hdfc', [withRef])?.id).toBe('tx_sms_1');
+    const withRef = { ...saved, referenceId: '629349830111' };
+    expect(findDuplicate(row({ amount: 214, merchant: 'Uber', referenceId: '629349830222' }), 'hdfc', [withRef])).toBeNull();
+    expect(findDuplicate(row({ amount: 214, merchant: 'Uber', referenceId: '629349830111', time: '20:00' }), 'hdfc', [withRef])?.id).toBe('tx_sms_1');
   });
 });
 

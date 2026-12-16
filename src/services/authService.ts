@@ -23,6 +23,7 @@ import { BACKEND_URL, getBackendUrl } from '../config/api';
 import { tokenStore } from './tokenStore';
 import Constants from 'expo-constants';
 import { PRIVACY_VERSION, TERMS_VERSION } from '../constants/legalContent';
+import { withoutConsent } from './consentVersions';
 import { useLegalLanguageStore } from '../store/legalLanguageStore';
 import { useMoneyCycleStore } from '../store/moneyCycleStore';
 
@@ -680,13 +681,16 @@ export const authService = {
   async fetchProfile(): Promise<UserProfile | null> {
     const token = this.getAccessToken();
     if (!token) return null;
+    const agreedAtStart = useAuthStore.getState().user?.termsAcceptedAt ?? null;
 
     try {
       const res = await fetch(`${BACKEND_URL}/auth/profile`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
-        const profile = await res.json();
+        let profile = await res.json();
+        // Agreed to the Terms while this was loading: the reply may be from before that
+        if ((useAuthStore.getState().user?.termsAcceptedAt ?? null) !== agreedAtStart) profile = withoutConsent(profile);
         useAuthStore.getState().updateUser(profile);
         return profile;
       } else if (res.status === 403 || res.status === 401) {
@@ -962,6 +966,7 @@ export const authService = {
       useBankStore.getState().setBankProfiles([]);
       // Loaded here, not at the top: pfService uses apiClient, which uses this file
       require('../features/pf/pfService').usePfStore.getState().clear();
+      require('../features/creditCards/creditCardService').useCreditCardStore.getState().clear();
       useBudgetStore.getState().setBudgets([]);
       useGoalsStore.getState().setGoals([]);
       useAnalyticsStore.getState().setSnapshots([]);

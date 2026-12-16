@@ -25,6 +25,7 @@ export function goalDateToMs(value: unknown): number | null {
   throw new BadRequestException('Enter a valid target date for this goal.');
 }
 import { isErasedRow } from './erased-rows.util';
+import { ENTRY_SOURCES, SCAN_SOURCES, fromApp, fromMailbox, pickSource, storedSource } from './detected-from.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In, EntityManager, Brackets } from 'typeorm';
 import {
@@ -33,6 +34,10 @@ import {
   isSmsIdentity,
   LedgerRow,
   NOTIF_SMS_WINDOW_MS,
+  isBalanceMoved,
+  isNotificationOnly,
+  isRealName,
+  markNotifSeen,
   EMAIL_WINDOW_MS,
   classifyEmail,
   classifyNotification,
@@ -56,6 +61,8 @@ interface SmsLedgerItem extends SmsCandidate {
   notifId?: string;
   /** Set when the item comes from a bank alert email (`mail_<hash>`). */
   emailId?: string;
+  /** Where it came from, when not an SMS (see detected-from.util.ts). */
+  detectedFrom?: string;
   /** What the SMS is about (SmsKind), decided by the parser; picks the tag when no text is sent. */
   kind?: string;
   /** 0–1 from the parser; a low score holds a credit for review. */
@@ -82,6 +89,7 @@ import { UserMerchantTag } from './entities/user-merchant-tag.entity';
 import { BudgetTransactionExclusion } from './entities/budget-exclusion.entity';
 import { User } from '../users/entities/user.entity';
 import { OcrSyncDto } from './dto/ocr-sync.dto';
+import { cleanBillDueDay, cleanCreditLimit } from './credit-card.util';
 import { ManualTransactionDto } from './dto/manual-transaction.dto';
 import { ConfirmDuplicateDto } from './dto/confirm-duplicate.dto';
 import type { PDFExtractOptions } from 'pdf.js-extract';
@@ -112,6 +120,7 @@ import { TransferLinker, transferLinkerEnabled } from './transfers/transfer-link
 import { adjustBankBalanceIn, LedgerRowChanges, Queryable, updateLedgerRowIn } from './ledger-row';
 import { parseGoalLink, savedFromEntries, statusFor, withoutPayment, type GoalLinkInput } from './goal-link';
 import { NOT_LINKED, freeInAccount, heldByPlace, parsePlaces, placeIncreases, placeOfEntry, placesOf, primaryAccount } from './goal-places';
+import { IST_OFFSET_MS, indexSaved, matchDuplicates, readClock } from './duplicate-match';
 
 // Enable BigInt serialization to JSON (prevents TypeError: Do not know how to serialize a BigInt on row_version)
 if (typeof BigInt !== 'undefined' && !(BigInt.prototype as any).toJSON) {
@@ -221,6 +230,7 @@ const ENTITIES = {
       templateKey: 'template_key',
       counterpartyId: 'counterparty_id',
       transferGroupId: 'transfer_group_id',
+      detectedFrom: 'detected_from',
     },
   },
   income: {
@@ -237,6 +247,7 @@ const ENTITIES = {
       templateKey: 'template_key',
       counterpartyId: 'counterparty_id',
       transferGroupId: 'transfer_group_id',
+      detectedFrom: 'detected_from',
     },
   },
 } as const;
@@ -475,6 +486,13 @@ export class SyncService implements OnModuleInit {
       `);
       await this.dataSource.query(`
         ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS custom_keywords TEXT;
+      `);
+      // Credit cards (credit-card.util.ts): limit and bill due day
+      await this.dataSource.query(`
+        ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS credit_limit NUMERIC;
+      `);
+      await this.dataSource.query(`
+        ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS bill_due_day SMALLINT;
       `);
       // Statement passwords are never stored (the privacy policy says so). Older versions saved
       // them in plain text; wipe any left over. Migration 1730000019000 then drops the column.
@@ -801,6 +819,12 @@ export class SyncService implements OnModuleInit {
       // Notification identity (see migration AddNotificationIdentity1730000016000)
       for (const table of ['finance.transactions', 'finance.income_records']) {
         await this.dataSource.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS notif_id TEXT;`);
+        // See migration AddBalanceMoved1730000027000
+        await this.dataSource.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS balance_moved BOOLEAN;`);
+        // See migration AddDetectedFrom1730000028000
+        await this.dataSource.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS detected_from TEXT;`);
+        // See migration AddNotifSeen1730000029000
+        await this.dataSource.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS notif_seen TEXT;`);
       }
       await this.dataSource.query(`
         CREATE INDEX IF NOT EXISTS idx_transactions_user_notif_id
@@ -1315,6 +1339,8 @@ export class SyncService implements OnModuleInit {
       upiId?: string;
       customKeywords?: string;
       smsConsent?: boolean;
+      creditLimit?: number | null;
+      billDueDay?: number | null;
     },
   ) {
     this.logger.log(`Creating/updating bank profile for user: ${userId} (${data.id})`);
@@ -1338,6 +1364,8 @@ export class SyncService implements OnModuleInit {
       if (data.smsConsent !== undefined) {
         existing.smsConsent = data.smsConsent;
       }
+      if (data.creditLimit !== undefined) existing.creditLimit = cleanCreditLimit(data.creditLimit);
+      if (data.billDueDay !== undefined) existing.billDueDay = cleanBillDueDay(data.billDueDay);
       existing.updatedAt = Date.now();
       await this.invalidateUserSyncCache(userId);
       return this.bankProfileRepository.save(existing);
@@ -1355,6 +1383,8 @@ export class SyncService implements OnModuleInit {
       upiId: data.upiId || null,
       customKeywords: data.customKeywords || null,
       smsConsent: data.smsConsent !== undefined ? data.smsConsent : true,
+      creditLimit: cleanCreditLimit(data.creditLimit),
+      billDueDay: cleanBillDueDay(data.billDueDay),
       lastSyncTimestamp: Date.now(),
       updatedAt: Date.now(),
       isDeleted: false,
@@ -1673,7 +1703,8 @@ export class SyncService implements OnModuleInit {
     });
   }
 
-  async syncOcrTransactions(userId: string, data: OcrSyncDto) {
+  async syncOcrTransactions(userId: string, data: OcrSyncDto, from?: string) {
+    const detectedFrom = pickSource(from, SCAN_SOURCES);
     // App builds before /sync/sms-catchup send inbox re-scans here. SMS rows carry a text hash;
     // statement and screenshot rows never do. Route them to SMS rules (outside the lock: it takes its own).
     if (data.transactions?.length > 0 && data.transactions.every((t) => !!t.contentId)) {
@@ -1705,6 +1736,20 @@ export class SyncService implements OnModuleInit {
             : { userId, bankProfileId: data.bankProfileId, isDeleted: false },
         }),
       ]);
+
+      // The same bank reference may already be saved in another account (or with none)
+      const refs = Array.from(
+        new Set(data.transactions.filter((t) => t.referenceId).map((t) => `ref_${String(t.referenceId).trim()}`)),
+      );
+      if (refs.length > 0 && !isUnassigned) {
+        const [refTxs, refIncome] = await Promise.all([
+          this.transactionRepository.find({ where: { userId, smsId: In(refs), isDeleted: false } }),
+          this.incomeRecordRepository.find({ where: { userId, smsId: In(refs), isDeleted: false } }),
+        ]);
+        const have = new Set([...existingTxs, ...existingIncome].map((r) => r.id));
+        existingTxs.push(...refTxs.filter((r) => !have.has(r.id)));
+        existingIncome.push(...refIncome.filter((r) => !have.has(r.id)));
+      }
 
       // Existing rows must be READ before the duplicate check: an unread row looks like no row,
       // and the import would add a copy. Any row that can't be read stops the import (503).
@@ -1747,12 +1792,13 @@ export class SyncService implements OnModuleInit {
         }
         if (!dateStr) return Date.now();
 
-        const now = new Date();
-        const currentYear = now.getFullYear();
+        // Printed dates and times are Indian time, whatever time zone this server runs in
+        const now = new Date(Date.now() + IST_OFFSET_MS);
+        const currentYear = now.getUTCFullYear();
 
         let year = currentYear;
-        let month = now.getMonth();
-        let day = now.getDate();
+        let month = now.getUTCMonth();
+        let day = now.getUTCDate();
 
         const trimmed = dateStr.trim();
         const isoMatch = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
@@ -1776,7 +1822,7 @@ export class SyncService implements OnModuleInit {
         } else if (textMatch) {
           day = parseInt(textMatch[1], 10);
           const mStr = textMatch[2].toLowerCase().slice(0, 3);
-          month = MONTH_MAP[mStr] !== undefined ? MONTH_MAP[mStr] : now.getMonth();
+          month = MONTH_MAP[mStr] !== undefined ? MONTH_MAP[mStr] : now.getUTCMonth();
           if (textMatch[3]) {
             let yVal = parseInt(textMatch[3], 10);
             if (yVal < 100) yVal += 2000;
@@ -1803,20 +1849,11 @@ export class SyncService implements OnModuleInit {
         let seconds = 0;
 
         if (timeStr && timeStr.trim()) {
-          const rawTime = timeStr.trim();
-          const ampmMatch = rawTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
-          if (ampmMatch) {
-            let h = parseInt(ampmMatch[1], 10);
-            const m = parseInt(ampmMatch[2], 10);
-            const s = ampmMatch[3] ? parseInt(ampmMatch[3], 10) : (index % 60);
-            const ampm = ampmMatch[4]?.toLowerCase();
-            if (ampm === 'pm' && h < 12) h += 12;
-            if (ampm === 'am' && h === 12) h = 0;
-            if (!isNaN(h) && !isNaN(m)) {
-              hours = h;
-              minutes = m;
-              seconds = isNaN(s) ? (index % 60) : s;
-            }
+          const clock = readClock(timeStr);
+          if (clock) {
+            hours = clock.h;
+            minutes = clock.m;
+            seconds = clock.s ?? index % 60;
           }
         } else {
           // Statements without times: distribute by 1-second index offset to preserve exact statement sequence
@@ -1825,39 +1862,71 @@ export class SyncService implements OnModuleInit {
           hours = 12 + Math.floor(index / 3600);
         }
 
-        const resDate = new Date(year, month, day, hours, minutes, seconds);
-        return isNaN(resDate.getTime()) ? (Date.now() + index * 1000) : resDate.getTime();
+        const ms = Date.UTC(year, month, day, hours, minutes, seconds) - IST_OFFSET_MS;
+        return isNaN(ms) ? Date.now() + index * 1000 : ms;
       };
+
+      // Rows already saved (rules in duplicate-match.ts, the same ones the review page uses). Only
+      // certain repeats are held back here; a "possible" one was the user's to decide there.
+      const stamps = data.transactions.map((t, i) => parseExactTimestamp(t.date, t.time, t.timestamp, i));
+      const refOf = (smsId?: string | null) => (smsId && smsId.startsWith('ref_') ? smsId : null);
+      const repeats = matchDuplicates(
+        data.transactions
+          .map((t, i) => ({
+            key: String(i),
+            type: t.type,
+            amount: Number(t.amount),
+            date: new Date(stamps[i] + IST_OFFSET_MS).toISOString().slice(0, 10),
+            time: t.time,
+            name: t.merchant,
+            referenceId: t.referenceId,
+            accountId: isUnassigned ? null : data.bankProfileId,
+            transfer: !!t.transferGroupId,
+          }))
+          .filter((_, i) => !data.transactions[i].addAnyway),
+        indexSaved([
+          ...existingTxs.map((tx) => ({
+            id: tx.id, kind: 'debit' as const, bankProfileId: tx.bankProfileId, amount: Number(tx.amount), timestamp: Number(tx.timestamp),
+            referenceId: refOf(tx.smsId), name: tx.merchant, transfer: !!tx.transferGroupId,
+          })),
+          ...existingIncome.map((inc) => ({
+            id: inc.id, kind: 'credit' as const, bankProfileId: inc.bankProfileId, amount: Number(inc.amount), timestamp: Number(inc.timestamp),
+            referenceId: refOf(inc.smsId), name: inc.source, transfer: !!inc.transferGroupId,
+          })),
+        ]),
+      );
 
       for (let idx = 0; idx < data.transactions.length; idx++) {
         const item = data.transactions[idx];
         const amount = parseFloat(String(item.amount));
         if (isNaN(amount) || amount <= 0) continue;
 
-        const exactTimestamp = parseExactTimestamp(item.date, item.time, item.timestamp, idx);
+        const exactTimestamp = stamps[idx];
         const parsedDate = new Date(exactTimestamp);
         if (isNaN(parsedDate.getTime())) continue;
 
-        const startOfDay = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate(), 0, 0, 0, 0).getTime();
-        const endOfDay = new Date(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate(), 23, 59, 59, 999).getTime();
-
         const itemRef = item.referenceId ? String(item.referenceId).trim() : undefined;
-        const itemSmsId = item.smsId || (itemRef ? `ref_${itemRef}` : undefined);
-        const normItemMerchant = (item.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        // Added anyway: a reference that is already saved is left off, or the full sync would drop this as a repeat
+        const refTaken = !!itemRef && [...existingTxs, ...existingIncome, ...newTransactions, ...newIncomeRecords].some((r) => r.smsId === `ref_${itemRef}`);
+        const itemSmsId = item.addAnyway && (!itemRef || refTaken)
+          ? `user_confirmed_${exactTimestamp}_${Math.random().toString(36).slice(2, 8)}`
+          : item.smsId || (itemRef ? `ref_${itemRef}` : undefined);
+        const isDuplicate = repeats.get(String(idx))?.level === 'certain';
         const isSameSms = (storedSmsId?: string | null): boolean =>
           !!storedSmsId &&
           ((!!item.smsId && storedSmsId === item.smsId) || (!!item.contentId && storedSmsId === item.contentId));
 
-        const itemDate = new Date(exactTimestamp);
-        const hasExplicitItemTime = !!(item.time && item.time.trim());
-
+        // Rows of other accounts are only here for `repeats`, which also checks the amount
+        const thisAccount = (r: { bankProfileId?: string | null }) => isUnassigned || r.bankProfileId === data.bankProfileId;
         const isIdenticalDebit = (tx: Transaction): boolean => {
+          if (!thisAccount(tx)) return false;
           if (isSameSms(tx.smsId)) return true;
           if (itemRef && (tx.smsId === `ref_${itemRef}` || tx.smsId === itemRef || (tx as any).referenceId === itemRef)) return true;
           return false;
         };
 
         const isIdenticalCredit = (inc: IncomeRecord): boolean => {
+          if (!thisAccount(inc)) return false;
           if (isSameSms((inc as any).smsId)) return true;
           if (itemRef && ((inc as any).smsId === `ref_${itemRef}` || (inc as any).smsId === itemRef || (inc as any).referenceId === itemRef)) return true;
           return false;
@@ -1865,48 +1934,9 @@ export class SyncService implements OnModuleInit {
 
         if (item.type === 'debit') {
           // Exact same SMS or Reference ID already processed — silently skip as idempotent no-op!
-          if (existingTxs.some(isIdenticalDebit) || newTransactions.some(isIdenticalDebit)) {
+          if (!item.addAnyway && (existingTxs.some(isIdenticalDebit) || newTransactions.some(isIdenticalDebit))) {
             continue;
           }
-
-          const checkDebitDuplicate = (tx: Transaction, isBatchCheck = false): boolean => {
-            if (itemRef && tx.smsId && tx.smsId.startsWith('ref_') && tx.smsId !== `ref_${itemRef}`) return false;
-
-            // 2. Intra-statement check (Comparing against another transaction from the same upload batch):
-            if (isBatchCheck) {
-              // Mathematical proof: if running balances differ, they are distinct ledger entries
-              if (item.balanceAfter != null && (tx as any)._balanceAfter != null) {
-                if (Math.abs(item.balanceAfter - (tx as any)._balanceAfter) > 0.01) {
-                  return false;
-                }
-              }
-              // Separate rows in the same certified statement without matching reference IDs are genuine distinct payments
-              return false;
-            }
-
-            // 3. Historical check against existing database transactions:
-            const txTime = Number(tx.timestamp);
-            const sameAmount = Math.abs(tx.amount - amount) < 0.01;
-            // Strict calendar day check: different calendar days are NEVER duplicates
-            const isSameDay = txTime >= startOfDay && txTime <= endOfDay;
-            if (!sameAmount || !isSameDay) return false;
-
-            const normTxMerchant = (tx.merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-            if (normTxMerchant && normItemMerchant && normTxMerchant !== normItemMerchant) return false;
-
-            // If both transactions have explicit times (to the minute) and differ by > 2 minutes, NOT a duplicate
-            const txDate = new Date(txTime);
-            const hasExplicitTxTime = txDate.getHours() !== 12 || txDate.getMinutes() !== 0 || txDate.getSeconds() !== 0;
-            if (hasExplicitTxTime && hasExplicitItemTime) {
-              const diffMinutes = Math.abs(txTime - exactTimestamp) / 60000;
-              if (diffMinutes > 2) return false;
-            }
-
-            return true;
-          };
-
-          const isDuplicate = existingTxs.some((tx) => checkDebitDuplicate(tx, false)) ||
-                              newTransactions.some((tx) => checkDebitDuplicate(tx, true));
 
           if (!isDuplicate) {
             const txId = 'tx_ocr_' + Math.random().toString(36).substr(2, 9);
@@ -1920,6 +1950,7 @@ export class SyncService implements OnModuleInit {
               bankProfileId: isUnassigned ? null : data.bankProfileId,
               smsId: itemSmsId || 'ocr_extracted',
               transferGroupId: item.transferGroupId || null,
+              detectedFrom,
               isAnomaly: amount > 5000,
               status: 'cleared',
               updatedAt: Date.now(),
@@ -1931,7 +1962,7 @@ export class SyncService implements OnModuleInit {
             netBalanceChange -= amount;
           } else {
             // Do NOT silently drop! Dispatch an interactive duplicate alert under 'To review'
-            const timeStr = new Date(exactTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const timeStr = new Date(exactTimestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
             this.notificationsService.sendNotification(userId, {
               title: `Potential Duplicate: ₹${amount}`,
               body: `We noticed another ₹${amount} at ${item.merchant || 'Merchant'} around ${timeStr} in your uploaded statement. Add this transaction?`,
@@ -1947,6 +1978,7 @@ export class SyncService implements OnModuleInit {
                   timestamp: exactTimestamp,
                   bankProfileId: isUnassigned ? null : data.bankProfileId,
                   smsId: itemSmsId || 'ocr_duplicate_review',
+                  detectedFrom: detectedFrom ?? undefined,
                   referenceId: itemRef || undefined,
                   balanceAfter: item.balanceAfter != null ? item.balanceAfter : undefined,
                 },
@@ -1955,43 +1987,9 @@ export class SyncService implements OnModuleInit {
           }
         } else if (item.type === 'credit') {
           // Exact same SMS or Reference ID already processed — silently skip as idempotent no-op!
-          if (existingIncome.some(isIdenticalCredit) || newIncomeRecords.some(isIdenticalCredit)) {
+          if (!item.addAnyway && (existingIncome.some(isIdenticalCredit) || newIncomeRecords.some(isIdenticalCredit))) {
             continue;
           }
-
-          const checkCreditDuplicate = (inc: IncomeRecord, isBatchCheck = false): boolean => {
-            if (itemRef && (inc as any).smsId && (inc as any).smsId.startsWith('ref_') && (inc as any).smsId !== `ref_${itemRef}`) return false;
-
-            if (isBatchCheck) {
-              if (item.balanceAfter != null && (inc as any)._balanceAfter != null) {
-                if (Math.abs(item.balanceAfter - (inc as any)._balanceAfter) > 0.01) {
-                  return false;
-                }
-              }
-              return false;
-            }
-
-            const incTime = Number(inc.timestamp);
-            const sameAmount = Math.abs(inc.amount - amount) < 0.01;
-            // Strict calendar day check: different calendar days are NEVER duplicates
-            const isSameDay = incTime >= startOfDay && incTime <= endOfDay;
-            if (!sameAmount || !isSameDay) return false;
-
-            const normIncSource = (inc.source || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-            if (normIncSource && normItemMerchant && normIncSource !== normItemMerchant) return false;
-
-            const incDate = new Date(incTime);
-            const hasExplicitIncTime = incDate.getHours() !== 12 || incDate.getMinutes() !== 0 || incDate.getSeconds() !== 0;
-            if (hasExplicitIncTime && hasExplicitItemTime) {
-              const diffMinutes = Math.abs(incTime - exactTimestamp) / 60000;
-              if (diffMinutes > 2) return false;
-            }
-
-            return true;
-          };
-
-          const isDuplicate = existingIncome.some((inc) => checkCreditDuplicate(inc, false)) ||
-                              newIncomeRecords.some((inc) => checkCreditDuplicate(inc, true));
 
           if (!isDuplicate) {
             const incId = 'income_ocr_' + Math.random().toString(36).substr(2, 9);
@@ -2003,7 +2001,10 @@ export class SyncService implements OnModuleInit {
               category: item.category ? item.category.toLowerCase() : 'money_received',
               timestamp: exactTimestamp,
               bankProfileId: isUnassigned ? null : data.bankProfileId,
+              // The reference, so the same credit is recognised next time
+              smsId: itemSmsId || null,
               transferGroupId: item.transferGroupId || null,
+              detectedFrom,
               updatedAt: Date.now(),
               isDeleted: false,
             });
@@ -2012,7 +2013,7 @@ export class SyncService implements OnModuleInit {
             addedIncomeCount++;
             netBalanceChange += amount;
           } else {
-            const timeStr = new Date(exactTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const timeStr = new Date(exactTimestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
             this.notificationsService.sendNotification(userId, {
               title: `Potential Duplicate: ₹${amount}`,
               body: `We noticed another credit of ₹${amount} from ${item.merchant || 'Direct Credit'} around ${timeStr}. Add this income?`,
@@ -2028,6 +2029,7 @@ export class SyncService implements OnModuleInit {
                   timestamp: exactTimestamp,
                   bankProfileId: isUnassigned ? null : data.bankProfileId,
                   smsId: itemSmsId || 'ocr_duplicate_review',
+                  detectedFrom: detectedFrom ?? undefined,
                   referenceId: itemRef || undefined,
                   balanceAfter: item.balanceAfter != null ? item.balanceAfter : undefined,
                 },
@@ -2372,7 +2374,7 @@ export class SyncService implements OnModuleInit {
    * and the balance change are saved together, and the same request arriving twice (a retry
    * after a slow reply) is saved only once.
    */
-  async addManualTransaction(userId: string, data: ManualTransactionDto) {
+  async addManualTransaction(userId: string, data: ManualTransactionDto, from?: string) {
     return this.withUserLock(userId, async () => {
       this.logger.log(`Adding manual ${data.type} transaction for user ${userId}, bank: ${data.bankProfileId}`);
 
@@ -2404,6 +2406,7 @@ export class SyncService implements OnModuleInit {
         .update([userId, bank.id, data.type, amount, category, note, timestamp, Math.floor(now / 120_000)].join('|'))
         .digest('hex');
       const entityId = (isDebit ? 'tx_manual_' : 'inc_manual_') + fingerprint.slice(0, 24);
+      const detectedFrom = pickSource(from, ENTRY_SOURCES);
 
       const result = await this.applyLegacyOp(userId, {
         idemKey: 'op_manual_' + fingerprint.slice(0, 40),
@@ -2416,6 +2419,7 @@ export class SyncService implements OnModuleInit {
           [isDebit ? 'merchant' : 'source']: note,
           timestamp,
           bankProfileId: bank.id,
+          ...(detectedFrom ? { detectedFrom } : {}),
           updatedAt: now,
         },
       });
@@ -2433,6 +2437,7 @@ export class SyncService implements OnModuleInit {
         category,
         timestamp,
         bankProfileId: bank.id,
+        detectedFrom,
         updatedAt: now,
         isDeleted: false,
       };
@@ -3371,7 +3376,9 @@ export class SyncService implements OnModuleInit {
         bankProfileId: entity.bankProfileId ?? null,
         isDeleted: !!entity.isDeleted,
         notifId: entity.notifId ?? null,
+        notifSeen: entity.notifSeen ?? null,
         emailId: entity.emailId ?? null,
+        balanceMoved: entity.balanceMoved ?? null,
       });
     }
     return { entities, rows };
@@ -3383,9 +3390,9 @@ export class SyncService implements OnModuleInit {
    * - Row stored before SMS identities existed → claimed: the SMS identity is written onto it.
    * - A different SMS, same amount and merchant within 2 minutes → one duplicate review, asked once.
    * - Completes a row created from a payment notification (merged): identity + account written,
-   *   amount counted in insertedTotal because the notification never moved the balance.
+   *   amount counted in insertedTotal only if the notification didn't move the balance already.
    * - Otherwise → new row.
-   * Callers hold the user lock and apply balance changes for the rows returned in `inserted`.
+   * Callers hold the user lock and move the balance by `insertedTotal` (what isn't in it yet).
    */
   private async ingestSmsItems(
     userId: string,
@@ -3472,15 +3479,19 @@ export class SyncService implements OnModuleInit {
 
       if (match.kind === 'merge') {
         // The payment notification came first; this SMS confirms it. Write the SMS identity and
-        // account onto that row. The notification never moved a balance, so this SMS does.
+        // account onto that row. It moves the balance only if the notification didn't (it hadn't
+        // said which account).
         claimed.add(match.row.id);
+        const alreadyMoved = isBalanceMoved(match.row);
         const patch: {
           smsId?: string;
           contentId?: string;
           bankProfileId?: string;
           timestamp?: number;
           encCounterparty?: Buffer;
+          balanceMoved?: boolean;
         } = {};
+        if (item.bankProfileId && !alreadyMoved) patch.balanceMoved = true;
         if (item.smsId) patch.smsId = item.smsId;
         if (item.contentId) {
           patch.contentId = item.contentId;
@@ -3506,7 +3517,8 @@ export class SyncService implements OnModuleInit {
           if (patch.timestamp) match.row.timestamp = patch.timestamp;
         }
         recordedKeys.push(...smsReviewKeys(item));
-        insertedTotal += item.amount;
+        if (patch.balanceMoved) match.row.balanceMoved = true;
+        if (!alreadyMoved) insertedTotal += item.amount;
         outcomes[idx] = 'merged';
         continue;
       }
@@ -3605,6 +3617,7 @@ export class SyncService implements OnModuleInit {
         isAnomaly: item.amount > 5000,
         status: options.status || 'cleared',
         templateKey: item.templateKey ?? null,
+        detectedFrom: item.detectedFrom ?? null,
         updatedAt: Date.now(),
         isDeleted,
       });
@@ -3638,6 +3651,7 @@ export class SyncService implements OnModuleInit {
       contentId: item.contentId ?? null,
       status: options.status === 'needs_review' ? 'needs_review' : null,
       templateKey: item.templateKey ?? null,
+      detectedFrom: item.detectedFrom ?? null,
       updatedAt: Date.now(),
       isDeleted,
     });
@@ -3672,6 +3686,7 @@ export class SyncService implements OnModuleInit {
           contentId: item.contentId,
           referenceId: item.referenceId || undefined,
           source: 'sms',
+          detectedFrom: item.detectedFrom,
         },
       },
     });
@@ -3777,8 +3792,9 @@ export class SyncService implements OnModuleInit {
               )
               .catch(() => undefined);
           }
-        } else if (addedTransactionsCount > 0 || addedIncomeCount > 0) {
-          // Only rows actually inserted move the balance (not credits held for review)
+        } else {
+          // Only amounts not counted yet: rows inserted, and rows an SMS completed (not credits
+          // held for review)
           const change = credits.insertedTotal - debits.insertedTotal;
           if (change !== 0) {
             bank.currentBalance = Math.round((parseFloat(String(bank.currentBalance || 0)) + change) * 100) / 100;
@@ -3939,7 +3955,7 @@ export class SyncService implements OnModuleInit {
     }
 
     const ledger = parsed.type === 'debit' ? 'transactions' : 'income';
-    const { outcomes } = await this.ingestSmsItems(
+    const { outcomes, insertedTotal } = await this.ingestSmsItems(
       userId,
       ledger,
       [smsItem],
@@ -3968,7 +3984,7 @@ export class SyncService implements OnModuleInit {
     const balanceChange =
       statedBalance !== undefined
         ? { absolute: statedBalance }
-        : needsReview && outcome !== 'merged'
+        : (needsReview && outcome !== 'merged') || (outcome === 'merged' && insertedTotal === 0) // the notification moved it
           ? null
           : { delta: parsed.type === 'debit' ? -parsed.amount : parsed.amount };
     const newBalance = balanceChange
@@ -4008,7 +4024,9 @@ export class SyncService implements OnModuleInit {
    *  - already announced (retry, or a second app with the same UPI reference) → no-op
    *  - SMS already stored → the notification is attached to that row
    *  - otherwise → a new row, which the SMS completes when it arrives (`merged`)
-   * Notifications never move a balance: the bank SMS carries the real one.
+   * A new row moves the balance of its account when that is known, and is marked `balanceMoved` so
+   * the SMS or email that follows doesn't count it twice (many small payments never get one).
+   * Without an account, the SMS or email that names it moves the balance.
    */
   async ingestDirectNotification(userId: string, data: DirectNotificationDto) {
     return this.withUserLock(userId, async () => {
@@ -4055,6 +4073,7 @@ export class SyncService implements OnModuleInit {
         bankProfileId: matchedBank ? matchedBank.id : null,
         counterpartyKey: cleanCounterpartyKey(parsed.counterpartyKey),
         notifId: data.notifId,
+        detectedFrom: fromApp(data.source),
       };
 
       const { rows, entities } = await this.loadSmsLedgerRows(userId, ledger, [item]);
@@ -4062,17 +4081,50 @@ export class SyncService implements OnModuleInit {
         amount: item.amount,
         timestamp,
         notifId: data.notifId,
+        app: data.source,
+        merchant: item.merchant,
         referenceId: ref,
         bankProfileId: item.bankProfileId,
       });
       const repo: Repository<any> = ledger === 'transactions' ? this.transactionRepository : this.incomeRecordRepository;
 
+      const moveBalance = (bank: BankProfile) =>
+        this.applySmsBalance(userId, bank, timestamp, { delta: parsed.type === 'debit' ? -parsed.amount : parsed.amount });
+
+      // PhonePe announced it first without saying the account; the bank's own app names it now
+      const namesAccount =
+        match.kind !== 'new' && !!matchedBank && !match.row.bankProfileId && !match.row.isDeleted && isNotificationOnly(match.row);
+
       if (match.kind === 'same') {
+        if (matchedBank && namesAccount) {
+          await this.updateLedgerRow(userId, ledger, match.row.id, { bankProfileId: matchedBank.id, balanceMoved: true });
+          await moveBalance(matchedBank);
+          await this.invalidateUserSyncCache(userId);
+        }
         return { success: true, duplicate: true, idempotent: true };
       }
 
-      if (match.kind === 'attach') {
-        const patch: LedgerRowChanges = { notifId: data.notifId };
+      if (match.kind === 'attach' || match.kind === 'join') {
+        const patch: LedgerRowChanges = { notifSeen: markNotifSeen(match.row.notifSeen, data.source, data.notifId) };
+        if (match.kind === 'attach') {
+          patch.notifId = data.notifId;
+          // Already counted when it was saved: keep that known now that it carries a notification
+          if (isBalanceMoved(match.row)) patch.balanceMoved = true;
+        } else if (!match.row.isDeleted) {
+          if (matchedBank && namesAccount) {
+            patch.bankProfileId = matchedBank.id;
+            patch.balanceMoved = true;
+          }
+          // The bank SMS will carry the same reference
+          if (ref && isNotificationOnly(match.row) && !match.row.smsId?.startsWith('ref_')) patch.smsId = `ref_${ref}`;
+          // A bank app often says no name where the UPI app does
+          if (isRealName(item.merchant) && !isRealName(match.row.party)) {
+            patch.text = item.merchant;
+            if (ledger === 'transactions' && entities.get(match.row.id)?.category === 'miscellaneous') {
+              patch.category = await this.classifyCategory(item.merchant, userId);
+            }
+          }
+        }
         const stored = entities.get(match.row.id);
         if (item.counterpartyKey && stored && !stored.encCounterparty) {
           patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(
@@ -4083,6 +4135,7 @@ export class SyncService implements OnModuleInit {
           );
         }
         await this.updateLedgerRow(userId, ledger, match.row.id, patch);
+        if (matchedBank && match.kind === 'join' && namesAccount) await moveBalance(matchedBank);
         await this.invalidateUserSyncCache(userId);
         return { success: true, duplicate: true, merged: true };
       }
@@ -4092,7 +4145,10 @@ export class SyncService implements OnModuleInit {
         idPrefix: ledger === 'transactions' ? 'tx_notif_' : 'income_notif_',
       });
       entity.notifId = data.notifId;
+      entity.notifSeen = markNotifSeen(null, data.source, data.notifId);
+      entity.balanceMoved = !!matchedBank;
       await repo.save(entity);
+      const updatedBalance = matchedBank ? await moveBalance(matchedBank) : null;
       await this.invalidateUserSyncCache(userId);
 
       return {
@@ -4102,6 +4158,7 @@ export class SyncService implements OnModuleInit {
         amount: parsed.amount,
         merchant: parsed.merchant,
         appName: source.appName,
+        updatedBalance,
         bankName: matchedBank ? matchedBank.bankName : null,
         accountSuffix: matchedBank ? matchedBank.accountNumberSuffix : null,
       };
@@ -4203,6 +4260,7 @@ export class SyncService implements OnModuleInit {
             confidence: e.confidence,
             templateKey: e.templateKey,
             emailId: e.emailId,
+            detectedFrom: fromMailbox(mailbox.provider),
           },
           timeApprox: !!e.timeApprox,
           held: decision === 'review',
@@ -4264,6 +4322,8 @@ export class SyncService implements OnModuleInit {
             const patch: LedgerRowChanges & { emailId: string } = {
               emailId: item.emailId!,
             };
+            const movesBalance = match.kind === 'merge' && !!item.bankProfileId && !isBalanceMoved(match.row);
+            if (movesBalance) patch.balanceMoved = true;
             // Only a merge moves the balance, so only a merge may give the row its account
             if (match.kind === 'merge' && item.bankProfileId && !match.row.bankProfileId) {
               patch.bankProfileId = item.bankProfileId;
@@ -4275,10 +4335,10 @@ export class SyncService implements OnModuleInit {
             await this.updateLedgerRow(userId, ledger, match.row.id, patch);
             match.row.emailId = item.emailId!;
             if (patch.bankProfileId) match.row.bankProfileId = patch.bankProfileId;
+            if (patch.balanceMoved) match.row.balanceMoved = true;
             recordedKeys.push(...smsReviewKeys(item));
             if (match.kind === 'merge') counts.merged++;
             else counts.attached++;
-            const movesBalance = match.kind === 'merge' && !!(match.row.bankProfileId || item.bankProfileId);
             noteMove(p, ledger, movesBalance);
             continue;
           }
@@ -4790,6 +4850,7 @@ export class SyncService implements OnModuleInit {
           bankProfileId: bank ? bank.id : null,
           smsId: uniqueConfirmedSmsId,
           contentId: confirmedContentId,
+          detectedFrom: storedSource(txData.detectedFrom),
           isAnomaly: amount > 5000,
           status: 'cleared',
           updatedAt: Date.now(),
@@ -4839,6 +4900,7 @@ export class SyncService implements OnModuleInit {
           bankProfileId: bank ? bank.id : null,
           smsId: uniqueConfirmedSmsId,
           contentId: confirmedContentId,
+          detectedFrom: storedSource(txData.detectedFrom),
           updatedAt: Date.now(),
           isDeleted: false,
         });
@@ -5077,11 +5139,26 @@ export class SyncService implements OnModuleInit {
     // 2. Lock the row so two devices editing it are serialized, then check ownership.
     const [row] = await m.query(
       `SELECT user_id, updated_at, row_version, amount, ${spec.textField} as text_field, enc_amount, ${textCol} as enc_text, bank_profile_id, is_deleted, status, timestamp,
-              category, transfer_group_id, transfer_origin
+              category, transfer_group_id, transfer_origin, sms_id, content_id, notif_id, email_id, balance_moved
          FROM ${spec.table} WHERE id=$1 FOR UPDATE`,
       [op.entityId],
     );
     if (row && row.user_id !== userId) throw new RejectOp('forbidden');
+    // False only for a notification's row whose amount never reached the account's balance
+    const inBalance =
+      !!row &&
+      isBalanceMoved({
+        id: op.entityId,
+        amount: null,
+        timestamp: 0,
+        isDeleted: false,
+        bankProfileId: row.bank_profile_id,
+        smsId: row.sms_id,
+        contentId: row.content_id,
+        notifId: row.notif_id,
+        emailId: row.email_id,
+        balanceMoved: row.balance_moved,
+      });
 
     // An edit for a row the 30-day purge already erased (e.g. from a phone that was offline
     // for weeks) is dropped: "applied" so the phone clears it, the next pull removes the local copy.
@@ -5144,8 +5221,9 @@ export class SyncService implements OnModuleInit {
 
         // Same balance effect as deleteTransactionEntry: a removed spend goes back to the
         // account, a removed income comes off it. Skipped if the row was already deleted, and
-        // for a credit still under review: its amount was never added to the balance.
-        const neverCounted = op.entity === 'income' && row.status === 'needs_review';
+        // for an amount never counted in the balance: a credit still under review, or a
+        // notification's row still waiting for its SMS.
+        const neverCounted = !inBalance || (op.entity === 'income' && row.status === 'needs_review');
         if (!wasDeleted && rowBankProfileId && !neverCounted) {
           const amount = await this.outboxRowAmount(userId, op.entity, op.entityId, row, expectedRowVersion);
           if (amount) {
@@ -5250,6 +5328,9 @@ export class SyncService implements OnModuleInit {
         ? 0
         : await this.outboxRowAmount(userId, op.entity, op.entityId, row, expectedRowVersion);
       const oldBankId: string | null = row.bank_profile_id ?? null;
+      const newBankId: string | null = 'bankProfileId' in f ? f.bankProfileId ?? null : oldBankId;
+      // Given an account by this edit: the balance moves below, so its SMS must not move it again
+      const marksMoved = !!newBankId && newBankId !== oldBankId;
       let targetAmount = f.amount;
       let targetText = f[spec.textField];
 
@@ -5325,7 +5406,7 @@ export class SyncService implements OnModuleInit {
       const expectedVerParam = vals.length + 8;
       const upd = await m.query(
         `UPDATE ${spec.table}
-         SET ${set ? set + ',' : ''} updated_at=$3, row_version=$4, enc_amount=$5, ${textCol}=$6, ${idxCol}=$7, is_deleted=false
+         SET ${set ? set + ',' : ''} updated_at=$3, row_version=$4, enc_amount=$5, ${textCol}=$6, ${idxCol}=$7, is_deleted=false${marksMoved ? ', balance_moved=true' : ''}
          WHERE id=$1 AND user_id=$2 AND row_version=$${expectedVerParam} RETURNING 1`,
         [op.entityId, userId, updatedAt, nextRowVersion.toString(), encAmount, encText, textIdx, ...vals, expectedRowVersion.toString()],
       );
@@ -5333,15 +5414,15 @@ export class SyncService implements OnModuleInit {
 
       // An edit that changes the amount or the account moves the balance by the difference
       // (a spend takes money off the account, an income adds it). A row that was deleted had
-      // its effect removed already, so only the new amount applies.
+      // its effect removed already, so only the new amount applies. An amount never counted in
+      // the old account isn't given back to it, and stays uncounted while the account is the same.
       const sign = op.entity === 'transaction' ? -1 : 1;
       const cents = (n: number) => Math.round(n * 100) / 100;
-      const newBankId: string | null = 'bankProfileId' in f ? f.bankProfileId ?? null : oldBankId;
       const newAmount = Math.abs(Number(targetAmount) || 0);
       if (oldBankId === newBankId) {
-        if (newBankId) await this.adjustBankBalance(m, userId, newBankId, cents(sign * (newAmount - oldAmount)));
+        if (newBankId && inBalance) await this.adjustBankBalance(m, userId, newBankId, cents(sign * (newAmount - oldAmount)));
       } else {
-        if (oldBankId) await this.adjustBankBalance(m, userId, oldBankId, cents(-sign * oldAmount));
+        if (oldBankId && inBalance) await this.adjustBankBalance(m, userId, oldBankId, cents(-sign * oldAmount));
         if (newBankId) await this.adjustBankBalance(m, userId, newBankId, cents(sign * newAmount));
       }
 
@@ -5448,6 +5529,9 @@ export class SyncService implements OnModuleInit {
     }
     str('category', 40, isInsert);
     str(spec.textField, 120, isInsert);
+    // Where an entry came from is decided once, when it is added
+    const detectedFrom = isInsert ? pickSource(p.detectedFrom, ENTRY_SOURCES) : null;
+    if (detectedFrom) out.detectedFrom = detectedFrom;
     if (spec.table === 'finance.transactions' && p.status != null) {
       if (!['cleared', 'pending', 'needs_review_counted'].includes(p.status)) throw new RejectOp('bad_status');
       out.status = p.status;

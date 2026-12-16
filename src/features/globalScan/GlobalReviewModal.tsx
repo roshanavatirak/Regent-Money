@@ -3,7 +3,8 @@
 // transfers as one row (HDFC → SBI), and each account's balance before and after.
 
 import React, { useMemo, useState } from 'react';
-import { Modal, View, Text, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet, Platform, useWindowDimensions, Switch } from 'react-native';
+import { Modal, View, Text, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet, Platform, useWindowDimensions } from 'react-native';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown, LinearTransition } from 'react-native-reanimated';
 import { SuccessCheck } from '../../components/SuccessCheck';
@@ -11,7 +12,8 @@ import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useBankStore, useGoalsStore } from '../../store';
+import { useTheme, useBankStore, useGoalsStore, useTransactionStore, useIncomeStore } from '../../store';
+import { savedEntries } from '../../utils/savedEntries';
 import { goalService } from '../../services/goalService';
 import { syncService } from '../../services/syncService';
 import { CategoryIcon } from '../../components/CategoryIcon';
@@ -21,6 +23,7 @@ import { DateTimePickerSheet } from '../../components/DateTimePickerSheet';
 import { getCategory } from '../../constants/categories';
 import { getBankCode, niceName } from '../../constants/bankBrand';
 import { isCashProfile } from '../../services/cashService';
+import { SavedEntryNote } from '../../components/SavedEntryNote';
 import { AccountPickerSheet } from './AccountPickerSheet';
 import { saveGlobal, type ScanRowResult } from './globalScanService';
 import {
@@ -28,6 +31,7 @@ import {
   buildReviewItems,
   buildSavePayload,
   itemProblem,
+  markDuplicates,
   shortAccount,
   totals,
   type ReviewItem,
@@ -52,11 +56,12 @@ type Props = {
   rows: ScanRowResult[];
   /** "From 3 screenshots" */
   sourceLabel: string;
+  importedFrom: 'image' | 'statement';
   onClose: () => void;
   onLinkAccount?: () => void;
 };
 
-export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel, onClose, onLinkAccount }) => {
+export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel, importedFrom, onClose, onLinkAccount }) => {
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
@@ -67,7 +72,12 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
   const goals = useGoalsStore((s) => s.goals);
 
   // Mounted fresh for each scan (AddTransactionHub renders it only while reviewing)
-  const [items, setItems] = useState<ReviewItem[]>(() => buildReviewItems(rows));
+  const transactions = useTransactionStore((s) => s.transactions);
+  const income = useIncomeStore((s) => s.incomeRecords);
+  const saved = useMemo(() => savedEntries(transactions, income), [transactions, income]);
+  const [items, setRawItems] = useState<ReviewItem[]>(() => markDuplicates(buildReviewItems(rows), saved));
+  // Every edit (account, amount, date, name) checks again for entries already saved
+  const setItems = (change: (prev: ReviewItem[]) => ReviewItem[]) => setRawItems((prev) => markDuplicates(change(prev), saved));
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [updateBalance, setUpdateBalance] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -94,7 +104,8 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
   const sums = useMemo(() => totals(items), [items]);
   const flows = useMemo(() => balanceFlows(items, accounts as any), [items, accounts]);
   const needCount = items.filter((i) => i.kind === 'row' && i.accountState !== 'confirmed').length;
-  const dupCount = items.filter((i) => i.duplicate).length;
+  const dupCount = items.filter((i) => i.duplicate === 'certain').length;
+  const maybeCount = items.filter((i) => i.duplicate === 'possible').length;
   const unclearCount = items.filter((i) => i.uncertain.length > 0).length;
 
   /* ---------------- Actions ---------------- */
@@ -119,7 +130,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
           if (it.key === target.key) return { ...it, accountId: id, accountState: 'confirmed', accountReason: 'You picked this account', selected: !it.duplicate || it.selected };
           // Same merchant still waiting: use the same account
           if (it.kind === 'row' && it.accountState !== 'confirmed' && merchant && normMerchant(it.merchant) === merchant) {
-            return { ...it, accountId: id, accountState: 'confirmed', accountReason: 'Same as your other pick', selected: !it.duplicate };
+            return { ...it, accountId: id, accountState: 'confirmed', accountReason: 'Same as your other pick', selected: !it.duplicate || it.selected };
           }
           return it;
         }),
@@ -131,7 +142,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
       const patch: Partial<ReviewItem> =
         picker.side === 'from' ? { fromId: id, existingDebitId: null } : { toId: id, existingCreditId: null };
       const next = { ...target, ...patch };
-      update(target.key, { ...patch, selected: !itemProblem(next) });
+      update(target.key, { ...patch, selected: !itemProblem(next) && (!target.duplicate || target.selected) });
     }
     setPicker(null);
   };
@@ -144,7 +155,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
   /** "Not a transfer": back to separate entries (a side already saved stays as it is). */
   const splitTransfer = (it: ReviewItem) => {
     const parts: ReviewItem[] = [];
-    const common = { ...it, kind: 'row' as const, existingDebitId: null, existingCreditId: null, fromId: null, toId: null, evidence: [] };
+    const common = { ...it, kind: 'row' as const, existingDebitId: null, existingCreditId: null, fromId: null, toId: null, evidence: [], duplicate: null, duplicateOf: null, scanned: undefined };
     if (!it.existingDebitId) {
       parts.push({ ...common, key: `${it.key}_out`, type: 'debit', merchant: 'Transfer', category: 'money_transfer', accountId: it.fromId, accountState: it.fromId ? 'confirmed' : 'missing', accountReason: '', selected: !!it.fromId });
     }
@@ -170,7 +181,8 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
       balanceAfter: null,
       uncertain: [],
       selected: true,
-      duplicate: false,
+      duplicate: null,
+      duplicateOf: null,
       accountId: null,
       accountState: 'missing',
       accountReason: '',
@@ -190,9 +202,12 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
     if (expandedKey === key) setExpandedKey(null);
   };
 
+  const fresh = items.filter((i) => !i.duplicate);
+  const allOn = fresh.length > 0 ? fresh.every((i) => i.selected) : items.some((i) => i.selected);
+
   const toggleAll = () => {
-    const allOn = items.every((i) => i.selected);
-    setItems((prev) => prev.map((i) => ({ ...i, selected: allOn ? false : !itemProblem(i) })));
+    // "Select all" leaves out what is already saved; those are ticked one by one
+    setItems((prev) => prev.map((i) => ({ ...i, selected: allOn ? false : i.selected || (!i.duplicate && !itemProblem(i)) })));
   };
 
   const save = async () => {
@@ -208,7 +223,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
     setSaving(true);
     setErrorText('');
     try {
-      const res = await saveGlobal(buildSavePayload(items, updateBalance, Object.values(rules)));
+      const res = await saveGlobal(buildSavePayload(items, updateBalance, Object.values(rules)), importedFrom);
       await syncService.syncAfterWrite();
       // Rows tagged into a goal: link the rows the server just saved
       await goalService
@@ -343,8 +358,8 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
           <View style={{ flex: 1, minWidth: 0 }}>
             <View style={s.nameRow}>
               <Text style={[s.name, { color: it.merchant ? ink : muted }]} numberOfLines={1}>{niceName(it.merchant) || 'Add a name'}</Text>
-              {isTransfer && <Tag text="Not spending" />}
-              {it.duplicate && <Tag text="Already added?" warn />}
+              {isTransfer && !it.duplicate && <Tag text="Not spending" />}
+              {it.duplicate && <Tag text={it.duplicate === 'certain' ? 'Already added' : 'Possible duplicate'} warn />}
               {!!unclear && <Tag text={unclear} warn />}
             </View>
             <View style={s.metaRow}>
@@ -362,6 +377,7 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
 
         {open && (
           <Animated.View entering={FadeIn.duration(200)} style={[s.editor, { backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : '#FBFCFB' }]}>
+            {it.duplicateOf && <SavedEntryNote entry={it.duplicateOf} account={short(it.duplicateOf.bankProfileId)} isDark={isDark} />}
             {!isTransfer && (
               <View style={s.editRow}>
                 <View style={[s.input, { flex: 1, backgroundColor: surface, borderColor: bad && !it.merchant.trim() ? red : field }]}>
@@ -545,12 +561,10 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
                       <View pointerEvents="none" style={s.balanceRing} />
                       <View style={s.balanceHead}>
                         <Text style={s.balanceTitle}>Update account balance{flows.length === 1 ? '' : 's'}</Text>
-                        <Switch
+                        <ToggleSquash
+                          onDark
                           value={updateBalance}
                           onValueChange={setUpdateBalance}
-                          trackColor={{ false: 'rgba(255,255,255,0.25)', true: LIME }}
-                          thumbColor={updateBalance ? FOREST : '#FFFFFF'}
-                          ios_backgroundColor="rgba(255,255,255,0.25)"
                           accessibilityLabel="Update account balances"
                         />
                       </View>
@@ -571,13 +585,14 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
                     </Animated.View>
                   )}
 
-                  {(needCount > 0 || dupCount > 0 || unclearCount > 0) && (
+                  {(needCount > 0 || dupCount > 0 || maybeCount > 0 || unclearCount > 0) && (
                     <View style={[s.note, { backgroundColor: isDark ? 'rgba(245,159,0,0.14)' : '#FFF4E0' }]}>
                       <Text style={[s.noteText, { color: ink }]}>
                         <Text style={{ fontWeight: '700' }}>
                           {[
                             needCount > 0 ? `${needCount} need${needCount === 1 ? 's' : ''} an account` : '',
-                            dupCount > 0 ? `${dupCount} look${dupCount === 1 ? 's' : ''} already added` : '',
+                            dupCount > 0 ? `${dupCount} already added` : '',
+                            maybeCount > 0 ? `${maybeCount} possible duplicate${maybeCount === 1 ? '' : 's'}` : '',
                             unclearCount > 0 ? `${unclearCount} couldn’t be read clearly` : '',
                           ]
                             .filter(Boolean)
@@ -593,9 +608,9 @@ export const GlobalReviewModal: React.FC<Props> = ({ visible, rows, sourceLabel,
                     <Text style={[s.listCount, { color: muted }]}>
                       {selected.length} of {items.length} selected{transferCount ? ` · ${transferCount} transfer${transferCount === 1 ? '' : 's'}` : ''}
                     </Text>
-                    {items.length > 0 && (
+                    {(fresh.length > 0 || allOn) && (
                       <Pressable onPress={toggleAll} hitSlop={8}>
-                        <Text style={[s.link, { color: green }]}>{items.every((i) => i.selected) ? 'Clear all' : 'Select all'}</Text>
+                        <Text style={[s.link, { color: green }]}>{allOn ? 'Clear all' : 'Select all'}</Text>
                       </Pressable>
                     )}
                   </View>

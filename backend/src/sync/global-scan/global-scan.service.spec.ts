@@ -23,7 +23,7 @@ const make = (opts: { savedDebits?: any[]; savedCredits?: any[]; ocr?: any } = {
     update: jest.fn(async (crit: any, patch: any) => updates.push({ crit, patch })),
   });
   const syncService = {
-    syncOcrTransactions: jest.fn(async (_u: string, data: any) => {
+    syncOcrTransactions: jest.fn(async (_u: string, data: any, _from?: string) => {
       syncCalls.push(data);
       return { success: true, addedTransactionsCount: data.transactions.filter((t: any) => t.type === 'debit').length, addedIncomeCount: data.transactions.filter((t: any) => t.type === 'credit').length, updatedBalance: 100 };
     }),
@@ -64,6 +64,13 @@ describe('GlobalScanService.save', () => {
     expect(syncCalls.map((c) => [c.bankProfileId, c.transactions.length])).toEqual([['hdfc', 2], ['sbi', 1]]);
     expect(syncCalls.every((c) => c.applyBalanceChange === true)).toBe(true);
     expect(res).toMatchObject({ success: true, addedTransactionsCount: 2, addedIncomeCount: 1 });
+  });
+
+  it('passes on whether it was a photo or a statement', async () => {
+    const { service, syncService } = make();
+    const rows = [{ bankProfileId: 'hdfc', amount: 520, type: 'debit' as const, date: '2026-11-25', merchant: 'Zomato', category: 'food' }];
+    await service.save('u1', { rows }, 'image');
+    expect(syncService.syncOcrTransactions).toHaveBeenCalledWith('u1', expect.anything(), 'image');
   });
 
   it('a self transfer adds a debit and an income record sharing one transfer group', async () => {

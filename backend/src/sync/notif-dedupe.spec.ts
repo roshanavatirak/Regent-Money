@@ -119,6 +119,34 @@ describe('classifyNotification', () => {
     ).toBe('new');
   });
 
+  describe('two apps', () => {
+    const fromPaytm = (over: Partial<LedgerRow> = {}) =>
+      notifRow({ amount: 2000, party: 'Kartik Gopal Avatirak', notifSeen: 'net.one97.paytm=notif_111', ...over });
+    const fromKotak = (over: Partial<NotificationCandidate> = {}) =>
+      notif({ amount: 2000, notifId: 'notif_222', app: 'com.kotak811', merchant: 'KARTIK GOPAL AVATIRAK', bankProfileId: 'bank_1', timestamp: T0 + 20_000, ...over });
+    const kind = (r: LedgerRow, n: NotificationCandidate) => classifyNotification([r], n).kind;
+
+    it('announcing one payment without a shared reference join', () => {
+      expect(kind(fromPaytm(), fromKotak())).toBe('join');
+      expect(kind(fromPaytm({ smsId: 'ref_432112345678' }), fromKotak())).toBe('join');
+      expect(kind(fromPaytm(), fromKotak({ merchant: 'Credits' }))).toBe('join');
+    });
+
+    it('stay two payments when anything says so', () => {
+      expect(kind(fromPaytm(), fromKotak({ app: 'net.one97.paytm' }))).toBe('new');
+      expect(kind(fromPaytm(), fromKotak({ merchant: 'Neha Sharma' }))).toBe('new');
+      expect(kind(fromPaytm(), fromKotak({ timestamp: T0 + 3 * MIN }))).toBe('new');
+      expect(kind(fromPaytm({ bankProfileId: 'bank_2' }), fromKotak())).toBe('new');
+      expect(kind(fromPaytm({ smsId: 'ref_999999999999' }), fromKotak({ referenceId: '432112345678' }))).toBe('new');
+      expect(kind(fromPaytm({ notifSeen: null }), fromKotak())).toBe('new');
+    });
+
+    it('a retry of the second app is recognised', () => {
+      const joined = fromPaytm({ notifSeen: 'net.one97.paytm=notif_111 com.kotak811=notif_222' });
+      expect(kind(joined, fromKotak())).toBe('same');
+    });
+  });
+
   it('a different amount, a far-off time, or another account is new', () => {
     expect(classifyNotification([row({ amount: 121 })], notif({})).kind).toBe(
       'new',

@@ -13,10 +13,10 @@ import {
   ActivityIndicator,
   Modal,
   Platform,
-  Switch,
   useWindowDimensions,
   Animated,
 } from 'react-native';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -399,11 +399,9 @@ export const AdminHomeCardsScreen: React.FC = () => {
                         </View>
                       </View>
                     </TouchableOpacity>
-                    <Switch
+                    <ToggleSquash
                       value={c.enabled}
                       onValueChange={(v) => update(c.id, { enabled: v })}
-                      trackColor={{ false: p.line, true: p.success }}
-                      thumbColor="#FFFFFF"
                       accessibilityLabel="Show this card"
                     />
                   </Animated.View>
@@ -670,7 +668,7 @@ function CardEditor({
               <Text style={t.semi}>Show on Home</Text>
               <Text style={t.small}>Off keeps the card here without showing it.</Text>
             </View>
-            <Switch value={card.enabled} onValueChange={(v) => onChange({ enabled: v })} trackColor={{ false: p.line, true: p.success }} thumbColor="#FFFFFF" />
+            <ToggleSquash value={card.enabled} onValueChange={(v) => onChange({ enabled: v })} />
           </View>
 
           <View>

@@ -125,6 +125,7 @@ describe('NotificationsService - Live Broadcast Engine', () => {
             runSignalsDispatchJob: jest.fn(),
             evaluateUserSignals: jest.fn(),
             triggerUserDispatch: jest.fn(),
+            withoutDeletedGoals: jest.fn(async (_u: string, list: any[]) => list),
           },
         },
         { provide: DataSource, useValue: dataSource },

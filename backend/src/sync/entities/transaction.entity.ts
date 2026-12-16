@@ -46,6 +46,18 @@ export class Transaction {
   @Column({ name: 'notif_id', type: 'text', nullable: true })
   notifId?: string | null;
 
+  /** Every app that announced this payment: "<package>=<notif id> ..." (markNotifSeen). */
+  @Column({ name: 'notif_seen', type: 'text', nullable: true })
+  notifSeen?: string | null;
+
+  /** The amount is already in the account's balance, for a row seen in a notification (isBalanceMoved). */
+  @Column({ name: 'balance_moved', type: 'boolean', nullable: true })
+  balanceMoved?: boolean | null;
+
+  /** How this row first reached the app: "app:<package>", "email:gmail", "voice"... (detected-from.util.ts). */
+  @Column({ name: 'detected_from', type: 'text', nullable: true })
+  detectedFrom?: string | null;
+
   /** `mail_<hash>` of the bank alert email matched to this row (see sms-dedupe.util.ts, classifyEmail). */
   @Column({ name: 'email_id', type: 'text', nullable: true })
   emailId?: string | null;

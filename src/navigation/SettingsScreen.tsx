@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,8 +8,8 @@ import {
   Platform,
   Modal,
   Pressable,
-  Animated,
 } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
@@ -65,7 +65,6 @@ const getPalette = (colors: any, isDark: boolean) => ({
   danger: isDark ? '#FF8A6B' : '#B42E17',
   backIcon: isDark ? LIME : FOREST,
   trackOff: isDark ? 'rgba(250, 251, 252, 0.18)' : '#D5DFD9',
-  knobOff: isDark ? '#C9CED2' : '#FFFFFF',
   tones: {
     mint: isDark ? { bg: 'rgba(184, 243, 107, 0.16)', fg: LIME } : { bg: '#E3F2E8', fg: FOREST },
     blue: isDark ? { bg: 'rgba(59, 130, 246, 0.18)', fg: '#93C5FD' } : { bg: '#DCEBFF', fg: '#1450A3' },
@@ -203,8 +202,6 @@ const NewPill: React.FC = () => {
   );
 };
 
-const KNOB_TRAVEL = 18;
-
 const ToggleSwitch: React.FC<{
   value: boolean;
   onValueChange: (v: boolean) => void;
@@ -212,34 +209,8 @@ const ToggleSwitch: React.FC<{
   label: string;
 }> = ({ value, onValueChange, loading, label }) => {
   const { p } = useSettingsTheme();
-  const anim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-  useEffect(() => {
-    Animated.timing(anim, { toValue: value ? 1 : 0, duration: 160, useNativeDriver: true }).start();
-  }, [value, anim]);
-
   if (loading) return <ActivityIndicator size="small" color={p.muted} style={styles.switchSpinner} />;
-
-  return (
-    <Pressable
-      onPress={() => onValueChange(!value)}
-      accessibilityRole="switch"
-      accessibilityState={{ checked: value }}
-      accessibilityLabel={label}
-      hitSlop={8}
-      style={[styles.switchTrack, { backgroundColor: value ? p.primary : p.trackOff }]}
-    >
-      <Animated.View
-        style={[
-          styles.switchKnob,
-          {
-            backgroundColor: value ? (p.primary === LIME ? FOREST : LIME) : p.knobOff,
-            transform: [{ translateX: anim.interpolate({ inputRange: [0, 1], outputRange: [0, KNOB_TRAVEL] }) }],
-          },
-        ]}
-      />
-    </Pressable>
-  );
+  return <ToggleSquash value={value} onValueChange={onValueChange} accessibilityLabel={label} />;
 };
 
 const PillButton: React.FC<{
@@ -862,8 +833,6 @@ const styles = StyleSheet.create({
   allowedText: { fontSize: 13 },
 
   // Switch
-  switchTrack: { width: 46, height: 28, borderRadius: 14, padding: 3, justifyContent: 'center' },
-  switchKnob: { width: 22, height: 22, borderRadius: 11 },
   switchSpinner: { width: 46 },
 
   // Pill button

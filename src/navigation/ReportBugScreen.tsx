@@ -5,6 +5,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Platform, Image } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { SuccessCheck } from '../components/SuccessCheck';
@@ -28,7 +29,6 @@ import {
   DropdownOption,
   Dot,
   TextCard,
-  FormSwitch,
   SendButton,
 } from '../components/FeedbackFormKit';
 
@@ -263,7 +263,7 @@ export const ReportBugScreen: React.FC = () => {
                 v{version} · {phone} · {themeLabel}
               </Text>
             </View>
-            <FormSwitch value={includeDevice} onValueChange={setIncludeDevice} label="Include device info" />
+            <ToggleSquash value={includeDevice} onValueChange={setIncludeDevice} accessibilityLabel="Include device info" />
           </View>
 
           {errorText ? (

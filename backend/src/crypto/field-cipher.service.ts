@@ -432,6 +432,8 @@ export class FieldCipherService implements OnModuleDestroy {
       throw new Error(`Transaction ${tx.id} has no enc_amount envelope`);
     }
 
+    // Which step failed, so the log can tell a missing or unreadable key from altered data.
+    let stage = 'amount key';
     try {
       // 1. Amount
       const amountCtx: FieldContext = {
@@ -442,6 +444,7 @@ export class FieldCipherService implements OnModuleDestroy {
         rowVersion: tx.rowVersion,
       };
       const session = await this.getKeySession(userId, tx.encAmount.readUInt32BE(4));
+      stage = 'amount';
       const ptAmount = decryptField(() => session.kEnc, tx.encAmount, amountCtx);
       const paise = decodeAmount(ptAmount);
       const amount = paiseToRupees(paise);
@@ -456,7 +459,9 @@ export class FieldCipherService implements OnModuleDestroy {
           rowId: tx.id,
           rowVersion: tx.rowVersion,
         };
+        stage = 'merchant key';
         const merchantSession = await this.getKeySession(userId, tx.encMerchant.readUInt32BE(4));
+        stage = 'merchant';
         const ptMerchant = decryptField(() => merchantSession.kEnc, tx.encMerchant, merchantCtx);
         merchant = unpadText(ptMerchant);
       }
@@ -471,14 +476,17 @@ export class FieldCipherService implements OnModuleDestroy {
           rowId: tx.id,
           rowVersion: tx.rowVersion,
         };
+        stage = 'note key';
         const noteSession = await this.getKeySession(userId, tx.encNote.readUInt32BE(4));
+        stage = 'note';
         const ptNote = decryptField(() => noteSession.kEnc, tx.encNote, noteCtx);
         note = unpadText(ptNote);
       }
 
       return { amount, paise, merchant, note };
     } catch (err) {
-      this.logger.error(`Tampering alert: Failed to decrypt transaction row ${tx.id}`, err);
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Tampering alert: Failed to decrypt transaction row ${tx.id} (failed at: ${stage}; cause: ${reason})`);
       throw new DecryptionTamperingException(tx.id, AAD_TABLE.transactions, err);
     }
   }
@@ -557,6 +565,8 @@ export class FieldCipherService implements OnModuleDestroy {
       throw new Error(`IncomeRecord ${inc.id} has no enc_amount envelope`);
     }
 
+    // Which step failed, so the log can tell a missing or unreadable key from altered data.
+    let stage = 'amount key';
     try {
       // 1. Amount
       const amountCtx: FieldContext = {
@@ -567,6 +577,7 @@ export class FieldCipherService implements OnModuleDestroy {
         rowVersion: inc.rowVersion,
       };
       const session = await this.getKeySession(userId, inc.encAmount.readUInt32BE(4));
+      stage = 'amount';
       const ptAmount = decryptField(() => session.kEnc, inc.encAmount, amountCtx);
       const paise = decodeAmount(ptAmount);
       const amount = paiseToRupees(paise);
@@ -581,7 +592,9 @@ export class FieldCipherService implements OnModuleDestroy {
           rowId: inc.id,
           rowVersion: inc.rowVersion,
         };
+        stage = 'source key';
         const sourceSession = await this.getKeySession(userId, inc.encSource.readUInt32BE(4));
+        stage = 'source';
         const ptSource = decryptField(() => sourceSession.kEnc, inc.encSource, sourceCtx);
         source = unpadText(ptSource);
       }
@@ -596,14 +609,17 @@ export class FieldCipherService implements OnModuleDestroy {
           rowId: inc.id,
           rowVersion: inc.rowVersion,
         };
+        stage = 'note key';
         const noteSession = await this.getKeySession(userId, inc.encNote.readUInt32BE(4));
+        stage = 'note';
         const ptNote = decryptField(() => noteSession.kEnc, inc.encNote, noteCtx);
         note = unpadText(ptNote);
       }
 
       return { amount, paise, source, note };
     } catch (err) {
-      this.logger.error(`Tampering alert: Failed to decrypt income record row ${inc.id}`, err);
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Tampering alert: Failed to decrypt income record row ${inc.id} (failed at: ${stage}; cause: ${reason})`);
       throw new DecryptionTamperingException(inc.id, AAD_TABLE.incomeRecords, err);
     }
   }

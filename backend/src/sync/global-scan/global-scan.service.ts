@@ -20,7 +20,7 @@ import {
   HistoryEntry,
   MatchAccount,
   ScanRow,
-  findDuplicate,
+  findDuplicates,
   isCashAccount,
   matchAccount,
   normalizeMerchant,
@@ -28,6 +28,8 @@ import {
 } from './account-matcher';
 import { TransferInfo, pairTransfers } from './transfer-pairing';
 import { isPfAccount } from '../pf/pf.util';
+import type { DuplicateLevel } from '../duplicate-match';
+import { isCreditCardAccount } from '../credit-card.util';
 
 export type GlobalScanKind = 'screenshot' | 'statement' | 'diary';
 export const MAX_GLOBAL_FILES = 5;
@@ -51,8 +53,17 @@ export interface GlobalScanRowResult {
   paymentMode: string;
   uncertain: string[];
   match: AccountMatch;
-  /** Already saved in that account (SMS or an earlier upload): the app starts it unticked. */
-  duplicateOf: { id: string; kind: 'debit' | 'credit' } | null;
+  /** Already saved, or maybe (SMS or an earlier upload): the app starts it unticked and shows the saved one. */
+  duplicateOf: {
+    id: string;
+    kind: 'debit' | 'credit';
+    level: DuplicateLevel;
+    name: string;
+    amount: number;
+    timestamp: number;
+    bankProfileId: string | null;
+    transfer: boolean;
+  } | null;
   transfer: TransferInfo | null;
 }
 
@@ -188,6 +199,12 @@ export class GlobalScanService implements OnModuleInit {
       matches.set(row.key, matchAccount(row, fileCtx.get(row.fileIndex) || {}, { accounts, rules, history, forcedAccountId }));
     }
     const transfers = pairTransfers(rows, matches, accounts, existing);
+    const duplicates = findDuplicates(
+      rows,
+      (r) => matches.get(r.key)?.bankProfileId ?? null,
+      (r) => transfers.get(r.key)?.kind === 'self',
+      existing,
+    );
 
     return {
       files: results.map((r) => ({
@@ -199,7 +216,7 @@ export class GlobalScanService implements OnModuleInit {
       })),
       rows: rows.map((row) => {
         const match = matches.get(row.key)!;
-        const dup = findDuplicate(row, match.bankProfileId, existing);
+        const dup = duplicates.get(row.key);
         return {
           key: row.key,
           fileIndex: row.fileIndex,
@@ -214,7 +231,18 @@ export class GlobalScanService implements OnModuleInit {
           paymentMode: row.paymentMode || 'unknown',
           uncertain: row.uncertain || [],
           match,
-          duplicateOf: dup ? { id: dup.id, kind: dup.kind } : null,
+          duplicateOf: dup
+            ? {
+                id: dup.entry.id,
+                kind: dup.entry.kind,
+                level: dup.level,
+                name: dup.entry.name || '',
+                amount: dup.entry.amount,
+                timestamp: dup.entry.timestamp,
+                bankProfileId: dup.entry.bankProfileId,
+                transfer: !!dup.entry.transfer,
+              }
+            : null,
           transfer: transfers.get(row.key) ?? null,
         };
       }),
@@ -254,8 +282,8 @@ export class GlobalScanService implements OnModuleInit {
 
   private async loadAccounts(userId: string): Promise<MatchAccount[]> {
     const banks = await this.bankRepo.find({ where: { userId, isDeleted: false } });
-    // The PF account never receives scanned payments
-    return banks.filter((b) => !isPfAccount(b)).map((b) => ({
+    // The PF account and credit cards never receive scanned payments
+    return banks.filter((b) => !isPfAccount(b) && !isCreditCardAccount(b)).map((b) => ({
       id: b.id,
       bankName: b.bankName || 'Bank',
       accountType: b.accountType,
@@ -307,6 +335,7 @@ export class GlobalScanService implements OnModuleInit {
         timestamp: Number(tx.timestamp),
         referenceId: refOf(tx.smsId),
         merchantNormalized: normalizeMerchant(d.merchant),
+        name: d.merchant,
         category: tx.category,
         transferGroupId: tx.transferGroupId ?? null,
       });
@@ -321,6 +350,7 @@ export class GlobalScanService implements OnModuleInit {
         timestamp: Number(inc.timestamp),
         referenceId: refOf(inc.smsId),
         merchantNormalized: normalizeMerchant(d.source),
+        name: d.source,
         category: inc.category,
         transferGroupId: inc.transferGroupId ?? null,
       });
@@ -370,7 +400,7 @@ export class GlobalScanService implements OnModuleInit {
    * debit in one account and an income record in the other, sharing a transfer group; a side
    * that is already saved is linked instead of added.
    */
-  async save(userId: string, dto: GlobalSyncDto) {
+  async save(userId: string, dto: GlobalSyncDto, from?: string) {
     const accounts = await this.loadAccounts(userId);
     const byId = new Map(accounts.map((a) => [a.id, a]));
     const need = (id: string | undefined | null) => {
@@ -396,6 +426,7 @@ export class GlobalScanService implements OnModuleInit {
         category: r.category,
         referenceId: r.referenceId,
         balanceAfter: r.balanceAfter ?? null,
+        addAnyway: r.addAnyway,
       } as OcrSyncTransactionDto);
     }
 
@@ -427,7 +458,7 @@ export class GlobalScanService implements OnModuleInit {
       const to = toId ? need(toId) : null;
 
       const group = `xfer_${randomBytes(9).toString('hex')}`;
-      const base = { amount: t.amount, date: t.date, time: t.time ?? null, timestamp: t.timestamp, referenceId: t.referenceId, category: 'self_transfer', transferGroupId: group };
+      const base = { amount: t.amount, date: t.date, time: t.time ?? null, timestamp: t.timestamp, referenceId: t.referenceId, category: 'self_transfer', transferGroupId: group, addAnyway: t.addAnyway };
       if (t.existingDebitId) debitLinks.push({ id: t.existingDebitId, group });
       else plannedLegs.push({ bankId: from!.id, item: { ...base, type: 'debit', merchant: to ? `To ${to.isCash ? 'Cash' : to.bankName}` : 'Self transfer' } as OcrSyncTransactionDto });
       if (t.existingCreditId) creditLinks.push({ id: t.existingCreditId, group });
@@ -454,7 +485,7 @@ export class GlobalScanService implements OnModuleInit {
         bankProfileId,
         transactions,
         applyBalanceChange: dto.applyBalanceChange !== false,
-      });
+      }, from);
       perAccount.push({
         bankProfileId,
         addedTransactionsCount: res.addedTransactionsCount || 0,

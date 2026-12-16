@@ -12,6 +12,7 @@
  *   none    the user picks
  */
 import type { ScanAccountHint, ScanCounterpartyHint, ScanPaymentMode, ScanSourceType } from '../../ai/ai.service';
+import { DuplicateMatch, IST_OFFSET_MS, indexSaved, matchDuplicates, rowMoment } from '../duplicate-match';
 
 export interface MatchAccount {
   id: string;
@@ -284,21 +285,14 @@ export interface ExistingRecord {
   /** The bank reference when known (stored as smsId "ref_<ref>"). */
   referenceId: string | null;
   merchantNormalized: string;
+  /** As saved, for the review page. */
+  name?: string | null;
   category?: string | null;
   transferGroupId?: string | null;
 }
 
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-
 /** The row's moment, read as Indian time (what the screen shows). null time = midday. */
-export const rowEpoch = (row: Pick<ScanRow, 'date' | 'time'>): number | null => {
-  const d = String(row.date || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (!d) return null;
-  const t = String(row.time || '').match(/^(\d{1,2}):(\d{2})/);
-  const h = t ? +t[1] : 12;
-  const m = t ? +t[2] : 0;
-  return Date.UTC(+d[1], +d[2] - 1, +d[3], h, m) - IST_OFFSET_MS;
-};
+export const rowEpoch = (row: Pick<ScanRow, 'date' | 'time'>): number | null => rowMoment(row.date, row.time);
 
 const istDay = (ms: number) => new Date(ms + IST_OFFSET_MS).toISOString().slice(0, 10);
 
@@ -309,21 +303,26 @@ export const sameMoment = (row: ScanRow, otherMs: number, windowMs = 10 * 60 * 1
   return Math.abs(ms - otherMs) <= windowMs;
 };
 
-/** An existing record in the same account that is this row (same reference, or same amount, day and name). */
-export function findDuplicate(row: ScanRow, accountId: string | null, existing: ExistingRecord[]): ExistingRecord | null {
-  if (!accountId) return null;
-  const ref = row.referenceId ? String(row.referenceId).trim() : '';
-  const merchant = normalizeMerchant(row.merchant).replace(/\s/g, '');
-  for (const e of existing) {
-    if (e.bankProfileId !== accountId || e.kind !== row.type) continue;
-    if (Math.abs(e.amount - row.amount) >= 0.01) continue;
-    if (ref && e.referenceId) {
-      if (e.referenceId === ref) return e;
-      continue;
-    }
-    const em = e.merchantNormalized.replace(/\s/g, '');
-    if (merchant && em && merchant !== em) continue;
-    if (sameMoment(row, e.timestamp, 2 * 60 * 1000)) return e;
-  }
-  return null;
+/** The saved record each scanned row repeats, if any (rules in ../duplicate-match.ts). */
+export function findDuplicates(
+  rows: ScanRow[],
+  accountOf: (row: ScanRow) => string | null,
+  isTransfer: (row: ScanRow) => boolean,
+  existing: ExistingRecord[],
+): Map<string, DuplicateMatch> {
+  return matchDuplicates(
+    rows.map((r) => ({
+      key: r.key,
+      group: r.fileIndex,
+      type: r.type,
+      amount: r.amount,
+      date: r.date,
+      time: r.time,
+      name: r.merchant,
+      referenceId: r.referenceId,
+      accountId: accountOf(r),
+      transfer: isTransfer(r),
+    })),
+    indexSaved(existing.map((e) => ({ ...e, name: e.name ?? e.merchantNormalized, transfer: !!e.transferGroupId }))),
+  );
 }

@@ -20,6 +20,7 @@ import { BudgetDeclaration } from '../sync/entities/budget-declaration.entity';
 import { SavingsGoal } from '../sync/entities/savings-goal.entity';
 import { BankProfile } from '../sync/entities/bank-profile.entity';
 import { isPfAccount } from '../sync/pf/pf.util';
+import { isCreditCardAccount } from '../sync/credit-card.util';
 import { IncomeRecord } from '../sync/entities/income-record.entity';
 import { NotificationLog } from './entities/notification-log.entity';
 import { UserSignals } from './entities/user-signals.entity';
@@ -215,6 +216,29 @@ export class SignalsService {
   }
 
   /**
+   * The inbox without messages about goals the user has deleted. Messages sent before `goalId` was
+   * kept are matched by the goal's name.
+   */
+  async withoutDeletedGoals(userId: string, list: Notification[]): Promise<Notification[]> {
+    const goalOf = (n: Notification): SignalFacts | null => {
+      const facts = n.payload?.deepLink === 'goals' ? n.payload.numbersUsed : null;
+      return facts?.goalId || facts?.goalName ? facts : null;
+    };
+    if (!list.some(goalOf)) return list;
+    let goals: SavingsGoal[];
+    try {
+      goals = await this.goalRepository.find({ where: { userId, isDeleted: false } });
+    } catch (e: any) {
+      this.logger.warn(`Could not check goals for the inbox of user ${userId}: ${e?.message}`);
+      return list;
+    }
+    return list.filter((n) => {
+      const facts = goalOf(n);
+      return !facts || goals.some((g) => (facts.goalId ? g.id === facts.goalId : g.name === facts.goalName));
+    });
+  }
+
+  /**
    * Evaluates all 6 core financial signals for a specific user from existing data.
    */
   async computeSignalsForUser(user: User): Promise<SignalCandidate[]> {
@@ -359,9 +383,10 @@ export class SignalsService {
       /* 3. RUNWAY SIGNAL: Liquid bank balance / days until month end       */
       /* ------------------------------------------------------------------ */
       const banks = await this.bankRepository.find({
-        where: { userId: user.id },
+        where: { userId: user.id, isDeleted: false },
       });
-      const totalLiquid = banks.reduce((sum, b) => sum + (isPfAccount(b) ? 0 : Number(b.currentBalance) || 0), 0);
+      // PF can't be spent; a credit card's balance is money owed, not money held
+      const totalLiquid = banks.reduce((sum, b) => sum + (isPfAccount(b) || isCreditCardAccount(b) ? 0 : Number(b.currentBalance) || 0), 0);
       // Days to the user's payday when they've set one, otherwise to month end.
       const schedule = parsePaySchedule(user.paySchedule);
       const scheduleDays = daysToNextPayoutIST(schedule, nowMs);
@@ -484,7 +509,7 @@ export class SignalsService {
       /* 5. WIN SIGNAL: Savings goal milestone or no-spend streaks          */
       /* ------------------------------------------------------------------ */
       const goals = await this.goalRepository.find({
-        where: { userId: user.id },
+        where: { userId: user.id, isDeleted: false },
       });
 
       for (const g of goals) {
@@ -505,6 +530,7 @@ export class SignalsService {
               deepLink: 'goals',
               facts: {
                 name: userName,
+                goalId: g.id,
                 goalName: g.name,
                 pct,
                 gap,

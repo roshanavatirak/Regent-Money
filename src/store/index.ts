@@ -8,6 +8,7 @@ import type { Goal, SavingsEntry } from '../features/goals/services/goalPacingSe
 import { applyPaymentLink } from '../features/goals/goalLink';
 import { registerBudgetCategoryLabels } from '../constants/categories';
 import { isPfProfile } from '../features/pf/pfLogic';
+import { isCreditCardProfile } from '../features/creditCards/creditCardLogic';
 
 // Ensure one-time partition of legacy single blobs into monthly shards
 migrateBlobToShards();
@@ -138,6 +139,8 @@ export interface IncomeRecordType {
   /** SMS identity: matches the row to its message when older rows are re-checked. */
   smsId?: string;
   contentId?: string;
+  /** How it reached the app (see utils/transactionSource.ts). */
+  detectedFrom?: string;
 }
 
 export interface IncomeState {
@@ -691,6 +694,10 @@ export interface BankProfileType {
   debitCardSuffixes?: string[];
   /** Cash wallet only: ATM withdrawals from this time on are added to the wallet by the server. */
   cashTrackingSince?: number;
+  /** Credit cards only: the card's limit in rupees (see features/creditCards). */
+  creditLimit?: number | null;
+  /** Credit cards only: day of the month the bill is due (1-31). */
+  billDueDay?: number | null;
 }
 
 export { parseDebitCardSuffixes } from '../services/bankMatching';
@@ -710,16 +717,17 @@ export const useBankStore = create<BankState>((set) => ({
   bankProfiles: loadCached<BankProfileType[]>('cache_bank_profiles', []),
   activeBankModalId: null,
   setActiveBankModalId: (activeBankModalId) => set({ activeBankModalId }),
-  // The PF account never joins this list (see src/features/pf/pfService.ts): every account
-  // picker, budget and SMS matcher reads it, and none of them may use PF.
+  // The PF account and credit cards never join this list (see src/features/pf/pfService.ts and
+  // src/features/creditCards): every account picker, budget and SMS matcher reads it, and none
+  // of them may use PF, and a card's balance is money owed, not money held.
   setBankProfiles: (profiles) => {
-    const bankProfiles = profiles.filter((b) => !isPfProfile(b));
+    const bankProfiles = profiles.filter((b) => !isPfProfile(b) && !isCreditCardProfile(b));
     mmkvStorage.setObject('cache_bank_profiles', bankProfiles);
     set({ bankProfiles });
   },
   addBankProfileState: (profile) =>
     set((state) => {
-      if (isPfProfile(profile)) return {};
+      if (isPfProfile(profile) || isCreditCardProfile(profile)) return {};
       const updated = [profile, ...state.bankProfiles];
       mmkvStorage.setObject('cache_bank_profiles', updated);
       return { bankProfiles: updated };

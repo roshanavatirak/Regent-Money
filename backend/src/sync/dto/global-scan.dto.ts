@@ -53,6 +53,11 @@ export class GlobalSyncRowDto {
   @IsOptional()
   @IsNumber()
   balanceAfter?: number | null;
+
+  /** The user saw it marked as already added and ticked it anyway: no duplicate check. */
+  @IsOptional()
+  @IsBoolean()
+  addAnyway?: boolean;
 }
 
 /**
@@ -99,6 +104,11 @@ export class GlobalTransferDto {
   @IsString()
   @MaxLength(120)
   existingCreditId?: string;
+
+  /** The user saw it marked as already added and ticked it anyway: no duplicate check. */
+  @IsOptional()
+  @IsBoolean()
+  addAnyway?: boolean;
 }
 
 /** "Always use this account for <merchant>". */

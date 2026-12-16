@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import { test } from 'node:test';
-import { compareVersions, consentIsOutdated } from './consentVersions.ts';
+import { compareVersions, consentIsOutdated, withoutConsent } from './consentVersions.ts';
 
 const NOW = { terms: '2.4', privacy: '2.8' };
 
@@ -25,4 +25,13 @@ test('asks people who agreed to older versions or never confirmed 18+', () => {
 test('does not ask when current, or newer from another phone', () => {
   assert.equal(consentIsOutdated({ termsVersion: '2.4', privacyVersion: '2.8', ageConfirmedAt: 1 }, NOW), false);
   assert.equal(consentIsOutdated({ termsVersion: '2.5', privacyVersion: '2.9', ageConfirmedAt: 1 }, NOW), false);
+});
+
+test('a profile that loaded before the person agreed does not undo the agreement', () => {
+  const onPhone = { name: 'A', termsAccepted: true, termsAcceptedAt: 2, termsVersion: '2.4', privacyVersion: '2.8', ageConfirmedAt: 1 };
+  const stale = { name: 'B', termsAccepted: false, termsAcceptedAt: null, termsVersion: '2.3', privacyVersion: '2.7', ageConfirmedAt: null };
+  const merged = { ...onPhone, ...withoutConsent(stale) };
+  assert.equal(merged.name, 'B');
+  assert.equal(merged.termsAccepted, true);
+  assert.equal(consentIsOutdated(merged, NOW), false);
 });

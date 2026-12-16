@@ -9,6 +9,8 @@ import { tagLearningService } from './tagLearningService';
 import { checkAndDispatchBudgetAlert } from './budgetService';
 
 import { mmkvStorage } from '../db/mmkv';
+import { isPfProfile } from '../features/pf/pfLogic';
+import { isCreditCardProfile } from '../features/creditCards/creditCardLogic';
 
 const BACKEND_URL = getBackendUrl();
 const SMS_LAST_APP_OPEN_KEY = 'sms_last_app_open_timestamp';
@@ -109,7 +111,8 @@ async function scanInbox(
       });
       if (syncRes.ok) {
         const syncData = await syncRes.json();
-        bankProfiles = syncData.bankProfiles || [];
+        // Only real bank accounts: never PF or a credit card
+        bankProfiles = (syncData.bankProfiles || []).filter((b: any) => !isPfProfile(b) && !isCreditCardProfile(b));
       }
     } catch {
       // ignore

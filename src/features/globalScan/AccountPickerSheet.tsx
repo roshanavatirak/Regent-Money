@@ -3,7 +3,8 @@
 // "Always use this for <merchant>", and "Not mine — skip".
 
 import React, { useState } from 'react';
-import { Modal, View, Text, Pressable, ScrollView, StyleSheet, Switch } from 'react-native';
+import { Modal, View, Text, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
@@ -112,11 +113,9 @@ export const AccountPickerSheet: React.FC<Props> = ({
                 <Text style={[s.rememberTitle, { color: ink }]} numberOfLines={1}>Always use this for {rememberFor}</Text>
                 <Text style={[s.rememberSub, { color: muted }]}>Next scans pick it for you</Text>
               </View>
-              <Switch
+              <ToggleSquash
                 value={remember}
                 onValueChange={setRemember}
-                trackColor={{ false: isDark ? 'rgba(255,255,255,0.25)' : '#C9D4CE', true: accent }}
-                thumbColor={remember ? (isDark ? FOREST : LIME) : '#FFFFFF'}
                 accessibilityLabel={`Always use this account for ${rememberFor}`}
               />
             </View>

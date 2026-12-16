@@ -2,9 +2,9 @@
 //
 // Shared pieces for the Report a problem and Suggest a feature screens:
 // theme palette, an anchored dropdown field, a combined title + details card,
-// a forest/lime switch and the send button.
+// and the send button.
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -13,7 +13,6 @@ import {
   Modal,
   TextInput,
   ActivityIndicator,
-  Animated,
   Platform,
   useWindowDimensions,
 } from 'react-native';
@@ -306,44 +305,6 @@ export const TextCard: React.FC<{
 };
 
 /* ------------------------------------------------------------------ */
-/* Switch                                                              */
-/* ------------------------------------------------------------------ */
-
-export const FormSwitch: React.FC<{ value: boolean; onValueChange: (v: boolean) => void; label: string }> = ({
-  value,
-  onValueChange,
-  label,
-}) => {
-  const { p } = useFeedbackTheme();
-  const anim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-  useEffect(() => {
-    Animated.timing(anim, { toValue: value ? 1 : 0, duration: 160, useNativeDriver: true }).start();
-  }, [value, anim]);
-
-  return (
-    <Pressable
-      onPress={() => onValueChange(!value)}
-      accessibilityRole="switch"
-      accessibilityState={{ checked: value }}
-      accessibilityLabel={label}
-      hitSlop={8}
-      style={[k.switchTrack, { backgroundColor: value ? p.primary : p.trackOff }]}
-    >
-      <Animated.View
-        style={[
-          k.switchKnob,
-          {
-            backgroundColor: value ? (p.isDark ? FOREST : LIME) : '#FFFFFF',
-            transform: [{ translateX: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 18] }) }],
-          },
-        ]}
-      />
-    </Pressable>
-  );
-};
-
-/* ------------------------------------------------------------------ */
 /* Send button                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -451,9 +412,6 @@ export const k = StyleSheet.create({
     paddingTop: 4,
     paddingBottom: 14,
   },
-
-  switchTrack: { width: 46, height: 28, borderRadius: 14, padding: 3, justifyContent: 'center' },
-  switchKnob: { width: 22, height: 22, borderRadius: 11 },
 
   footer: { paddingHorizontal: 20, paddingTop: 12 },
   cta: { height: 54, borderRadius: 999, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },

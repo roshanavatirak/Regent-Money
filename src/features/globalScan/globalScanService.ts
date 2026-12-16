@@ -5,6 +5,7 @@
 import { authService } from '../../services/authService';
 import { getBackendUrl } from '../../config/api';
 import { uploadFiles, UploadError } from '../../services/uploadFile';
+import type { DuplicateLevel } from '../../utils/duplicateMatch';
 
 const BACKEND_URL = getBackendUrl();
 
@@ -43,7 +44,17 @@ export interface ScanRowResult {
   paymentMode: string;
   uncertain: string[];
   match: ScanMatch;
-  duplicateOf: { id: string; kind: 'debit' | 'credit' } | null;
+  /** Already saved ('certain') or maybe ('possible'). Servers before 17 Dec 2026 send only id and kind. */
+  duplicateOf: {
+    id: string;
+    kind: 'debit' | 'credit';
+    level?: DuplicateLevel;
+    name?: string;
+    amount?: number;
+    timestamp?: number;
+    bankProfileId?: string | null;
+    transfer?: boolean;
+  } | null;
   transfer: ScanTransfer | null;
 }
 
@@ -102,6 +113,8 @@ export interface GlobalSavePayload {
     category?: string;
     referenceId?: string;
     balanceAfter?: number | null;
+    /** Marked as already added and ticked anyway. Sent only then. */
+    addAnyway?: boolean;
   }[];
   transfers: {
     fromBankProfileId?: string;
@@ -113,6 +126,7 @@ export interface GlobalSavePayload {
     referenceId?: string;
     existingDebitId?: string;
     existingCreditId?: string;
+    addAnyway?: boolean;
   }[];
   rememberRules: { merchant: string; bankProfileId: string }[];
 }
@@ -126,8 +140,8 @@ export interface GlobalSaveResult {
   linkedExisting: number;
 }
 
-export async function saveGlobal(payload: GlobalSavePayload): Promise<GlobalSaveResult> {
-  const res = await fetch(`${BACKEND_URL}/sync/ocr-sync-global`, {
+export async function saveGlobal(payload: GlobalSavePayload, importedFrom: 'image' | 'statement'): Promise<GlobalSaveResult> {
+  const res = await fetch(`${BACKEND_URL}/sync/ocr-sync-global?from=${importedFrom}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

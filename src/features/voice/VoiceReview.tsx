@@ -303,6 +303,7 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
         category,
         note: note.trim(),
         timestamp,
+        detectedFrom: 'voice',
         goal: validGoalLink(goals, { type, accountId: selectedBank.id, tag: getCategory(category).id, amount: parsedAmount }, goalLink, {
           balanceOf: (id) => (Number(bankProfiles.find((b) => b.id === id)?.currentBalance) || 0) + parsedAmount,
         }),

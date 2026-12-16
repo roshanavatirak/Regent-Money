@@ -94,6 +94,7 @@ function makeService() {
       smsId: item.smsId || item.contentId || null,
       contentId: item.contentId ?? null,
       party: item.merchant,
+      detectedFrom: item.detectedFrom ?? null,
       isDeleted: !!options.isDeleted,
       status: options.status || 'cleared',
     }),
@@ -115,6 +116,8 @@ function makeService() {
           bankProfileId: r.bankProfileId ?? null,
           isDeleted: !!r.isDeleted,
           notifId: r.notifId ?? null,
+          notifSeen: r.notifSeen ?? null,
+          balanceMoved: r.balanceMoved ?? null,
         });
       }
       return { rows, entities };
@@ -165,7 +168,7 @@ describe('Notification then SMS for one payment', () => {
       bankName: null,
     });
     expect(ledgers.transactions.size).toBe(1);
-    expect(balanceCalls).toHaveLength(0); // notifications never move a balance
+    expect(balanceCalls).toHaveLength(0); // PhonePe didn't say the account
 
     const second: any = await svc.ingestDirectSms(USER, kotakSms() as any);
     expect(second).toMatchObject({
@@ -518,5 +521,164 @@ describe('Flagging an older spend from the phone', () => {
     expect(validate({ status: 'needs_review_counted' }).status).toBe('needs_review_counted');
     expect(validate({ status: 'cleared' }).status).toBe('cleared');
     expect(() => validate({ status: 'needs_review' })).toThrow();
+  });
+});
+
+describe('Balance from a notification', () => {
+  const kotakApp = (over: any = {}) => ({
+    ...phonepe({ accountSuffix: '1234', bankName: 'Kotak', merchant: 'Spends', amount: 4.07, ...over }),
+    source: 'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+    notifId: 'notif_811',
+  });
+
+  it('moves the known account at once (no SMS needed)', async () => {
+    const { svc, ledgers, balanceCalls } = makeService();
+    await svc.ingestDirectNotification(USER, kotakApp());
+    expect(balanceCalls).toEqual([{ delta: -4.07 }]);
+    expect([...ledgers.transactions.values()][0]).toMatchObject({ bankProfileId: 'bank_kotak', balanceMoved: true });
+
+    await svc.ingestDirectNotification(USER, kotakApp()); // retried
+    expect(balanceCalls).toHaveLength(1);
+  });
+
+  it('remembers the app, and keeps it when the SMS completes the row', async () => {
+    const { svc, ledgers } = makeService();
+    await svc.ingestDirectNotification(USER, phonepe());
+    await svc.ingestDirectSms(USER, kotakSms());
+    const rows = [...ledgers.transactions.values()];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ contentId: 'sms_900', detectedFrom: 'app:com.phonepe.app' });
+  });
+
+  it('money received adds to it', async () => {
+    const { svc, balanceCalls } = makeService();
+    await svc.ingestDirectNotification(USER, kotakApp({ type: 'credit', amount: 500 }));
+    expect(balanceCalls).toEqual([{ delta: 500 }]);
+  });
+
+  it('the SMS that follows does not count it again', async () => {
+    const { svc, ledgers, balanceCalls } = makeService();
+    await svc.ingestDirectNotification(USER, kotakApp());
+    const res: any = await svc.ingestDirectSms(USER, kotakSms({ amount: 4.07 }) as any);
+    expect(res.merged).toBe(true);
+    expect(ledgers.transactions.size).toBe(1);
+    expect(balanceCalls).toEqual([{ delta: -4.07 }]);
+  });
+
+  it('the SMS that follows still sets a balance the bank states', async () => {
+    const { svc, balanceCalls } = makeService();
+    await svc.ingestDirectNotification(USER, kotakApp());
+    await svc.ingestDirectSms(USER, kotakSms({ amount: 4.07, availableBalance: 990 }) as any);
+    expect(balanceCalls).toEqual([{ delta: -4.07 }, { absolute: 990 }]);
+  });
+
+  it('a row saved before this fix is counted by its SMS, once', async () => {
+    const { svc, ledgers, balanceCalls } = makeService();
+    await svc.ingestDirectNotification(USER, kotakApp());
+    [...ledgers.transactions.values()][0].balanceMoved = null;
+    balanceCalls.length = 0;
+    await svc.ingestDirectSms(USER, kotakSms({ amount: 4.07 }) as any);
+    await svc.ingestDirectSms(USER, kotakSms({ amount: 4.07 }) as any);
+    expect(balanceCalls).toEqual([{ delta: -4.07 }]);
+  });
+
+  it('PhonePe without the account, then the bank app with the same reference: one row, counted once', async () => {
+    const { svc, ledgers, balanceCalls } = makeService();
+    await svc.ingestDirectNotification(USER, phonepe({ amount: 4.07, referenceId: '432112345678' }));
+    expect(balanceCalls).toEqual([]);
+    await svc.ingestDirectNotification(USER, kotakApp({ referenceId: '432112345678' }));
+    expect(ledgers.transactions.size).toBe(1);
+    expect(balanceCalls).toEqual([{ delta: -4.07 }]);
+  });
+
+  describe('two apps, no shared reference', () => {
+    const paytm = (id: string, at: number) => ({
+      ...phonepe({ type: 'credit', amount: 2000, merchant: 'Kartik Gopal Avatirak' }), source: 'net.one97.paytm', notifId: id, timestamp: at,
+    });
+    const kotak = (id: string, at: number) => ({
+      ...kotakApp({ type: 'credit', amount: 2000, merchant: 'KARTIK GOPAL AVATIRAK' }), notifId: id, timestamp: at,
+    });
+
+    it.each([['Paytm first', true], ['Kotak first', false]])('%s: one payment, counted once, also after a retry and the SMS', async (_n, paytmFirst) => {
+      const { svc, ledgers, balanceCalls } = makeService();
+      const a = paytm('notif_p', T0), b = kotak('notif_k', T0 + 15_000);
+      for (const n of paytmFirst ? [a, b, b, a] : [b, a, a, b]) await svc.ingestDirectNotification(USER, n);
+      await svc.ingestDirectSms(USER, kotakSms({ type: 'credit', amount: 2000 }) as any);
+      expect(ledgers.income.size).toBe(1);
+      expect([...ledgers.income.values()][0]).toMatchObject({ bankProfileId: 'bank_kotak', balanceMoved: true });
+      expect(balanceCalls).toEqual([{ delta: 2000 }]);
+    });
+
+    it('two real payments seen by both apps stay two', async () => {
+      const { svc, ledgers, balanceCalls } = makeService();
+      await svc.ingestDirectNotification(USER, paytm('p1', T0));
+      await svc.ingestDirectNotification(USER, kotak('k1', T0 + 10_000));
+      await svc.ingestDirectNotification(USER, paytm('p2', T0 + 60_000));
+      await svc.ingestDirectNotification(USER, kotak('k2', T0 + 70_000));
+      expect(ledgers.income.size).toBe(2);
+      expect(balanceCalls).toEqual([{ delta: 2000 }, { delta: 2000 }]);
+    });
+
+    it('a payment the user deleted is not brought back by the second app', async () => {
+      const { svc, ledgers, balanceCalls } = makeService();
+      await svc.ingestDirectNotification(USER, paytm('p1', T0));
+      [...ledgers.income.values()][0].isDeleted = true;
+      await svc.ingestDirectNotification(USER, kotak('k1', T0 + 10_000));
+      expect(ledgers.income.size).toBe(1);
+      expect(balanceCalls).toEqual([]);
+    });
+
+    it('the UPI app gives the name and tag the bank app left out', async () => {
+      const { svc, ledgers } = makeService();
+      (svc as any).classifyCategory = jest.fn(async () => 'food');
+      await svc.ingestDirectNotification(USER, kotakApp({ amount: 120 }));
+      [...ledgers.transactions.values()][0].category = 'miscellaneous';
+      await svc.ingestDirectNotification(USER, phonepe());
+      expect(ledgers.transactions.size).toBe(1);
+      expect([...ledgers.transactions.values()][0]).toMatchObject({ text: 'Sharma Tea Stall', category: 'food' });
+    });
+  });
+
+  it('a typed payment that gets a notification, then its SMS, stays counted once', async () => {
+    const { svc, ledgers, balanceCalls } = makeService();
+    ledgers.transactions.set('tx_manual_1', {
+      id: 'tx_manual_1', amount: 4.07, timestamp: T0, smsId: 'manual_entry', bankProfileId: 'bank_kotak', party: 'Tea', isDeleted: false,
+    });
+    await svc.ingestDirectNotification(USER, kotakApp());
+    await svc.ingestDirectSms(USER, kotakSms({ amount: 4.07 }) as any);
+    expect(ledgers.transactions.size).toBe(1);
+    expect(balanceCalls).toEqual([]);
+  });
+
+  describe('inbox catch-up', () => {
+    const catchup = (svc: any) =>
+      svc.syncSmsCatchup(USER, {
+        bankProfileId: 'bank_kotak',
+        transactions: [{ type: 'debit', amount: 120, merchant: 'SHARMATEA', timestamp: T0 + 40_000, smsId: 'sms_900', contentId: 'sms_900' }],
+      });
+    const withBank = () => {
+      const made = makeService();
+      const bank = { ...KOTAK };
+      (made.svc as any).bankProfileRepository.findOne = jest.fn(async () => bank);
+      (made.svc as any).bankProfileRepository.save = jest.fn(async (b: any) => b);
+      (made.svc as any).userMerchantTagRepository = { find: jest.fn(async () => []) };
+      return { ...made, bank };
+    };
+
+    it('counts a payment whose notification did not name the account', async () => {
+      const { svc, bank } = withBank();
+      await svc.ingestDirectNotification(USER, phonepe());
+      await catchup(svc);
+      await catchup(svc);
+      expect(bank.currentBalance).toBe(880);
+    });
+
+    it('leaves one already counted alone', async () => {
+      const { svc, bank, balanceCalls } = withBank();
+      await svc.ingestDirectNotification(USER, kotakApp({ amount: 120 }));
+      await catchup(svc);
+      expect(balanceCalls).toEqual([{ delta: -120 }]);
+      expect(bank.currentBalance).toBe(1000);
+    });
   });
 });

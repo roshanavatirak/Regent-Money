@@ -98,6 +98,9 @@ export class SyncController {
       smsSenderId?: string;
       upiId?: string;
       customKeywords?: string;
+      smsConsent?: boolean;
+      creditLimit?: number | null;
+      billDueDay?: number | null;
     },
   ) {
     const userId = req.user.id;
@@ -227,9 +230,10 @@ export class SyncController {
   async syncOcrTransactions(
     @Req() req: any,
     @Body() body: OcrSyncDto,
+    @Query('from') from?: string,
   ) {
     const userId = req.user.id;
-    return this.syncService.syncOcrTransactions(userId, body);
+    return this.syncService.syncOcrTransactions(userId, body, from);
   }
 
   /** Inbox re-scan of bank SMS: identical SMS are no-ops, only distinct look-alikes are reviewed. */
@@ -295,9 +299,10 @@ export class SyncController {
   async addManualTransaction(
     @Req() req: any,
     @Body() body: ManualTransactionDto,
+    @Query('from') from?: string,
   ) {
     const userId = req.user.id;
-    return this.syncService.addManualTransaction(userId, body);
+    return this.syncService.addManualTransaction(userId, body, from);
   }
 
   @Patch('transaction-entry')
@@ -418,8 +423,8 @@ export class SyncController {
   /** Saves a confirmed global scan: rows per account, self transfers, and "always use" rules. */
   @Post('ocr-sync-global')
   @HttpCode(HttpStatus.OK)
-  async syncGlobal(@Req() req: any, @Body() body: GlobalSyncDto) {
-    return this.globalScanService.save(req.user.id, body);
+  async syncGlobal(@Req() req: any, @Body() body: GlobalSyncDto, @Query('from') from?: string) {
+    return this.globalScanService.save(req.user.id, body, from);
   }
 
   @Patch('bank-profile/:id/consent')

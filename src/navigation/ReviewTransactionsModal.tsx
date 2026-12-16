@@ -5,14 +5,18 @@
 // to fix it, see the balance before and after, then import.
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { Modal, View, Text, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet, Platform, useWindowDimensions, Switch } from 'react-native';
+import { Modal, View, Text, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet, Platform, useWindowDimensions } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown, LinearTransition } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
 import { format } from 'date-fns';
-import { useTheme, useTransactionStore, useIncomeStore, useGoalsStore } from '../store';
+import { useTheme, useTransactionStore, useIncomeStore, useGoalsStore, useBankStore } from '../store';
+import { matchDuplicates, type DuplicateLevel, type SavedEntry, type SavedIndex } from '../utils/duplicateMatch';
+import { savedEntries } from '../utils/savedEntries';
+import { SavedEntryNote } from '../components/SavedEntryNote';
 import { goalService } from '../services/goalService';
 import type { PaymentGoalLink } from '../features/goals/goalLink';
 import { authService } from '../services/authService';
@@ -49,7 +53,11 @@ export interface EditableTransactionItem {
   sourceTimestamp?: number;
   sourceWhen?: string;
   selected: boolean;
-  duplicate: boolean;
+  /** 'certain' = already added, 'possible' = the user decides. Both start unticked. */
+  duplicate: DuplicateLevel | null;
+  duplicateOf: SavedEntry | null;
+  /** The source of the rows already knew this one is saved. */
+  foundAsSaved?: boolean;
   /** Picked on the tag sheet: add to / take out of a goal kept in this account. */
   goal?: PaymentGoalLink | null;
 }
@@ -78,6 +86,8 @@ export interface ReviewTransactionsModalProps {
   detectedFinalBalance?: number | null;
   /** 'sms': rows from missed bank messages, saved with SMS duplicate rules. Default 'import'. */
   source?: 'import' | 'sms';
+  /** What was imported, shown as the source on each transaction's page. */
+  importedFrom?: 'image' | 'statement';
   onConfirmSuccess: (summary: { addedTransactionsCount: number; addedIncomeCount: number; updatedBalance: number }) => void;
 }
 
@@ -150,6 +160,30 @@ const parseRowDate = (dateStr: string, timeStr: string, idx: number) => {
   };
 };
 
+/** Marks rows already saved; ticks and unticks only rows whose match changed. */
+const markRows = (list: EditableTransactionItem[], accountId: string | null, saved: SavedIndex): EditableTransactionItem[] => {
+  const found = matchDuplicates(
+    list.map((i, idx) => ({
+      key: i.id,
+      type: i.type,
+      amount: parseFloat(i.amount),
+      date: parseRowDate(i.date, i.time, idx).normalizedDate,
+      time: i.time,
+      name: i.merchant,
+      referenceId: i.referenceId,
+      accountId,
+    })),
+    saved,
+  );
+  return list.map((i) => {
+    const match = found.get(i.id);
+    const level = match?.level ?? (i.foundAsSaved ? 'certain' : null);
+    if (level === i.duplicate && match?.entry.id === i.duplicateOf?.id) return i;
+    const sameEntry = !!i.duplicate && match?.entry.id === i.duplicateOf?.id;
+    return { ...i, duplicate: level, duplicateOf: match?.entry ?? null, selected: sameEntry ? i.selected : !level };
+  });
+};
+
 const money = (n: number) => `₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 /* ------------------------------------------------------------------ */
@@ -164,6 +198,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
   detectedFinalBalance,
   onConfirmSuccess,
   source = 'import',
+  importedFrom = 'statement',
 }) => {
   const fromSms = source === 'sms';
   const verb = fromSms ? 'add' : 'import';
@@ -176,6 +211,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
   const existing = useTransactionStore((s) => s.transactions);
   const existingIncome = useIncomeStore((s) => s.incomeRecords);
   const goals = useGoalsStore((s) => s.goals);
+  const accounts = useBankStore((s) => s.bankProfiles);
   const [items, setItems] = useState<EditableTransactionItem[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [updateBalance, setUpdateBalance] = useState(true);
@@ -188,21 +224,8 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
   const [dateFor, setDateFor] = useState<string | null>(null);
   const [tagFor, setTagFor] = useState<string | null>(null);
 
-  const isDuplicate = (amount: string, merchant: string, date: string, type: 'debit' | 'credit') => {
-    const amt = parseFloat(amount);
-    const norm = (merchant || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (isNaN(amt) || amt <= 0 || !norm) return false;
-    // Money in is saved as income, money out as transactions
-    const ledger: any[] = type === 'credit' ? existingIncome : existing;
-    return ledger.some((tx) => {
-      if (Math.abs(Number(tx.amount) - amt) >= 0.01) return false;
-      if ((tx.merchant || tx.source || '').toLowerCase().replace(/[^a-z0-9]/g, '') !== norm) return false;
-      const td = new Date(Number(tx.timestamp));
-      if (isNaN(td.getTime())) return false;
-      const key = `${td.getFullYear()}-${String(td.getMonth() + 1).padStart(2, '0')}-${String(td.getDate()).padStart(2, '0')}`;
-      return date.includes(key) || key.includes(date.trim());
-    });
-  };
+  const saved = useMemo(() => savedEntries(existing, existingIncome), [existing, existingIncome]);
+  const mark = (list: EditableTransactionItem[]) => markRows(list, bank?.id ?? null, saved);
 
   useEffect(() => {
     if (!visible || !rawTransactions) return;
@@ -215,8 +238,6 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
       const date = tx.date || format(new Date(), 'yyyy-MM-dd');
       const amount = String(tx.amount || '');
       const merchant = tx.merchant || '';
-      const type: 'debit' | 'credit' = tx.type === 'credit' ? 'credit' : 'debit';
-      const dup = !!tx.duplicate || isDuplicate(amount, merchant, date, type);
       return {
         id: tx.id || `item_${Date.now()}_${idx}`,
         date,
@@ -232,11 +253,13 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
         counterpartyKey: tx.counterpartyKey,
         sourceTimestamp: tx.timestamp ? Number(tx.timestamp) : undefined,
         sourceWhen: `${date} ${time}`,
-        selected: !dup,
-        duplicate: dup,
+        selected: !tx.duplicate,
+        duplicate: null,
+        duplicateOf: null,
+        foundAsSaved: !!tx.duplicate,
       } as EditableTransactionItem;
     });
-    setItems(mapped);
+    setItems(mark(mapped));
     setExpandedId(null);
     setErrorText('');
     setInvalidId(null);
@@ -255,7 +278,8 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
   }, [visible, rawTransactions, detectedFinalBalance]);
 
   const update = (id: string, patch: Partial<EditableTransactionItem>) => {
-    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+    // An edit can make a row match (or stop matching) something already saved
+    setItems((prev) => mark(prev.map((it) => (it.id === id ? { ...it, ...patch } : it))));
     if (invalidId === id) {
       setInvalidId(null);
       setErrorText('');
@@ -274,7 +298,8 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
     });
     return { out, inn };
   }, [items]);
-  const dupCount = items.filter((i) => i.duplicate).length;
+  const dupCount = items.filter((i) => i.duplicate === 'certain').length;
+  const maybeCount = items.filter((i) => i.duplicate === 'possible').length;
 
   const current = Number(bank?.currentBalance) || 0;
   const projected = current + totals.inn - totals.out;
@@ -295,7 +320,8 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
       category: 'miscellaneous',
       balanceAfter: '',
       selected: true,
-      duplicate: false,
+      duplicate: null,
+      duplicateOf: null,
     };
     setItems((prev) => [...prev, row]);
     setExpandedId(row.id);
@@ -306,9 +332,12 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
     if (expandedId === id) setExpandedId(null);
   };
 
+  const fresh = items.filter((i) => !i.duplicate);
+  const allOn = fresh.length > 0 ? fresh.every((i) => i.selected) : items.some((i) => i.selected);
+
   const toggleAll = () => {
-    const allOn = items.every((i) => i.selected);
-    setItems((prev) => prev.map((i) => ({ ...i, selected: !allOn })));
+    // "Select all" leaves out what is already saved; those are ticked one by one
+    setItems((prev) => prev.map((i) => ({ ...i, selected: allOn ? false : i.selected || !i.duplicate })));
   };
 
   const save = async () => {
@@ -347,6 +376,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
             category: it.category,
             balanceAfter: it.balanceAfter.trim() ? parseFloat(it.balanceAfter) : null,
             referenceId: it.referenceId ? it.referenceId.trim() : undefined,
+            ...(!fromSms && it.duplicate ? { addAnyway: true } : {}),
             ...(fromSms && it.smsId ? { smsId: it.smsId } : {}),
             ...(fromSms && it.contentId ? { contentId: it.contentId } : {}),
             ...(fromSms && it.counterpartyKey ? { counterpartyKey: it.counterpartyKey } : {}),
@@ -355,7 +385,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
         updatedBalance: updateBalance ? after : undefined,
       };
       // Missed SMS use the same duplicate rules as automatic SMS tracking
-      const res = await fetch(`${BACKEND_URL}/sync/${fromSms ? 'sms-catchup' : 'ocr-sync'}`, {
+      const res = await fetch(`${BACKEND_URL}/sync/${fromSms ? 'sms-catchup' : `ocr-sync?from=${importedFrom}`}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -442,7 +472,7 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
               <Text style={[s.name, { color: it.merchant ? ink : muted }]} numberOfLines={1}>{niceName(it.merchant) || 'Add a name'}</Text>
               {it.duplicate && (
                 <View style={[s.dupTag, { backgroundColor: isDark ? 'rgba(245,159,0,0.18)' : '#FFF1D6' }]}>
-                  <Text style={[s.dupText, { color: isDark ? '#FFD27A' : '#8A5A00' }]}>Already added?</Text>
+                  <Text style={[s.dupText, { color: isDark ? '#FFD27A' : '#8A5A00' }]}>{it.duplicate === 'certain' ? 'Already added' : 'Possible duplicate'}</Text>
                 </View>
               )}
             </View>
@@ -455,6 +485,13 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
 
         {open && (
           <Animated.View entering={FadeIn.duration(200)} style={[s.editor, { backgroundColor: isDark ? 'rgba(255,255,255,0.02)' : '#FBFCFB' }]}>
+            {it.duplicateOf && (
+              <SavedEntryNote
+                entry={it.duplicateOf}
+                account={accounts.find((a) => a.id === it.duplicateOf?.bankProfileId)?.bankName || ''}
+                isDark={isDark}
+              />
+            )}
             <View style={s.editRow}>
               <View style={[s.input, { flex: 1, backgroundColor: surface, borderColor: bad && !it.merchant.trim() ? red : field }]}>
                 <TextInput value={it.merchant} onChangeText={(v) => update(it.id, { merchant: v })} placeholder="Name, like Swiggy" placeholderTextColor={muted} style={[s.inputText, { color: ink }]} />
@@ -558,12 +595,10 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
                 <View pointerEvents="none" style={s.balanceRing} />
                 <View style={s.balanceHead}>
                   <Text style={s.balanceTitle}>Update account balance</Text>
-                  <Switch
+                  <ToggleSquash
+                    onDark
                     value={updateBalance}
                     onValueChange={setUpdateBalance}
-                    trackColor={{ false: 'rgba(255,255,255,0.25)', true: LIME }}
-                    thumbColor={updateBalance ? FOREST : '#FFFFFF'}
-                    ios_backgroundColor="rgba(255,255,255,0.25)"
                   />
                 </View>
                 {updateBalance ? (
@@ -623,13 +658,19 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
               </Animated.View>
 
               {/* Duplicates */}
-              {dupCount > 0 && (
+              {dupCount + maybeCount > 0 && (
                 <View style={[s.dupNote, { backgroundColor: isDark ? 'rgba(245,159,0,0.14)' : '#FFF4E0' }]}>
                   <Text style={[s.dupNoteText, { color: ink }]}>
                     <Text style={{ fontWeight: '700' }}>
-                      {dupCount} look{dupCount === 1 ? 's' : ''} like {dupCount === 1 ? 'one' : 'ones'} you already have,
+                      {[
+                        dupCount > 0 ? `${dupCount} already added` : '',
+                        maybeCount > 0 ? `${maybeCount} possible duplicate${maybeCount === 1 ? '' : 's'}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
+                      .
                     </Text>{' '}
-                    so {dupCount === 1 ? 'it’s' : 'they’re'} unticked. Tick to {verb} anyway.
+                    Tap a row to check it.
                   </Text>
                 </View>
               )}
@@ -639,9 +680,9 @@ export const ReviewTransactionsModal: React.FC<ReviewTransactionsModalProps> = (
                 <Text style={[s.listCount, { color: muted }]}>
                   {selected.length} of {items.length} selected
                 </Text>
-                {items.length > 0 && (
+                {(fresh.length > 0 || allOn) && (
                   <Pressable onPress={toggleAll} hitSlop={8}>
-                    <Text style={[s.link, { color: green }]}>{items.every((i) => i.selected) ? 'Clear all' : 'Select all'}</Text>
+                    <Text style={[s.link, { color: green }]}>{allOn ? 'Clear all' : 'Select all'}</Text>
                   </Pressable>
                 )}
               </View>

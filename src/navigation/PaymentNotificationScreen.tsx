@@ -13,17 +13,18 @@ import {
   StyleSheet,
   Pressable,
   ScrollView,
-  Switch,
   StatusBar,
   AppState,
   ActivityIndicator,
   Alert,
 } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import Animated, { FadeIn, FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import * as Font from 'expo-font';
+import { PaymentAppIcon } from '../components/PaymentAppIcon';
 import { useTheme, usePrivacyModalStore } from '../store';
 import {
   paymentNotificationService,
@@ -48,17 +49,6 @@ const fonts = () => ({
 });
 const ff = (family: string | undefined, weight: '500' | '600' | '700' | '800') =>
   family ? { fontFamily: family } : { fontWeight: weight };
-
-const inr = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
-
-const timeAgo = (t: number) => {
-  const m = Math.round((Date.now() - t) / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m} min ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h} h ago`;
-  return new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-};
 
 type Palette = { soft: string; accent: string; onAccent: string; ink: string };
 type Fonts = ReturnType<typeof fonts>;
@@ -106,7 +96,6 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
     warnFg: isDark ? '#FFC24D' : '#9A5B00',
     danger: isDark ? '#FF8A6B' : '#B42E17',
     bubble: isDark ? 'rgba(255,255,255,0.06)' : '#F1F5F2',
-    trackOff: isDark ? 'rgba(250, 251, 252, 0.18)' : '#D5DFD9',
   };
 
   const [status, setStatus] = useState<PaymentNotifStatus | null>(null);
@@ -121,7 +110,7 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
     const [st, src, sum] = await Promise.all([
       paymentNotificationService.getStatus(),
       paymentNotificationService.getSources(),
-      paymentNotificationService.getShadowSummary(8),
+      paymentNotificationService.getShadowSummary(),
     ]);
     await paymentNotificationService.alignLiveSync(st);
     setStatus({ ...st, liveSync: st.enabled ? PAYMENT_NOTIF_LIVE_SYNC : st.liveSync });
@@ -182,7 +171,7 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
     Alert.alert(
       'Clear detection history?',
       status?.liveSync
-        ? `This clears the list of ${summary.total === 1 ? '1 payment' : `${summary.total} payments`} detected on this phone. Transactions already added to Regent stay; delete those from your transactions.`
+        ? `This clears the record of ${summary.total === 1 ? '1 payment' : `${summary.total} payments`} detected on this phone. Transactions already added to Regent stay; delete those from your transactions.`
         : `This removes ${summary.total === 1 ? 'the 1 payment' : `all ${summary.total} payments`} detected from notifications on this phone. It can't be undone.`,
       [
         { text: 'Cancel', style: 'cancel' },
@@ -333,7 +322,7 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
   /* ---------------------------------------------------------------- */
   /* Opted in: needs access, or running                                */
   /* ---------------------------------------------------------------- */
-  const { parsed, missed } = parseRate(summary.stats);
+  const { missed } = parseRate(summary.stats);
 
   return (
     <View style={[s.container, { backgroundColor: p.page }]}>
@@ -408,34 +397,6 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
           </Animated.View>
         )}
 
-        {/* Recent detections */}
-        {status.active && summary.recent.length > 0 && (
-          <View style={s.section}>
-            <Text style={[s.sectionTitle, { color: p.muted }, ff(font.semi, '600')]}>Recently detected</Text>
-            <View style={[s.group, { backgroundColor: p.card, borderColor: p.border }]}>
-              {summary.recent.map((tx, i) => (
-                <View key={tx.id} style={[s.row, i > 0 && { borderTopWidth: 1, borderTopColor: p.divider }]}>
-                  <View style={[s.rowIcon, { backgroundColor: p.soft }]}>
-                    <Feather name={tx.type === 'credit' ? 'arrow-down-left' : 'arrow-up-right'} size={16} color={p.accent} />
-                  </View>
-                  <View style={s.rowText}>
-                    <Text style={[s.rowTitle, { color: p.ink }, ff(font.bold, '700')]} numberOfLines={1}>
-                      {tx.merchant}
-                    </Text>
-                    <Text style={[s.rowSub, { color: p.muted }, ff(font.body, '500')]} numberOfLines={1}>
-                      {tx.app} · {timeAgo(tx.postTime)}
-                    </Text>
-                  </View>
-                  <Text style={[s.amount, { color: tx.type === 'credit' ? (isDark ? LIME : '#15803D') : p.ink }, ff(font.bold, '700')]}>
-                    {tx.type === 'credit' ? '+' : '−'}
-                    {inr(tx.amount)}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </View>
-        )}
-
         {/* Apps */}
         <View style={s.section}>
           <Text style={[s.sectionTitle, { color: p.muted }, ff(font.semi, '600')]}>
@@ -446,9 +407,14 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
               const count = summary.stats[src.pkg]?.parsed ?? 0;
               return (
                 <View key={src.pkg} style={[s.row, i > 0 && { borderTopWidth: 1, borderTopColor: p.divider }, !src.installed && { opacity: 0.55 }]}>
-                  <View style={[s.rowIcon, { backgroundColor: p.soft }]}>
-                    <Feather name={src.kind === 'bank' ? 'home' : 'smartphone'} size={16} color={p.accent} />
-                  </View>
+                  <PaymentAppIcon
+                    pkg={src.pkg}
+                    fallback={
+                      <View style={[s.rowIcon, { backgroundColor: p.soft }]}>
+                        <Feather name={src.kind === 'bank' ? 'home' : 'smartphone'} size={16} color={p.accent} />
+                      </View>
+                    }
+                  />
                   <View style={s.rowText}>
                     <Text style={[s.rowTitle, { color: p.ink }, ff(font.bold, '700')]} numberOfLines={1}>
                       {src.appName}
@@ -467,11 +433,9 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
                                 : 'UPI app'}
                     </Text>
                   </View>
-                  <Switch
+                  <ToggleSquash
                     value={src.enabled}
                     onValueChange={(v) => toggleSource(src.pkg, v)}
-                    trackColor={{ false: p.trackOff, true: p.accent }}
-                    thumbColor={src.enabled ? p.onAccent : '#FFFFFF'}
                     accessibilityLabel={`Read ${src.appName} notifications`}
                   />
                 </View>
@@ -498,7 +462,7 @@ export const PaymentNotificationScreen: React.FC<Props> = ({ navigation }) => {
               <View style={s.rowText}>
                 <Text style={[s.rowTitle, { color: p.ink }, ff(font.bold, '700')]}>Clear detection history</Text>
                 <Text style={[s.rowSub, { color: p.muted }, ff(font.body, '500')]}>
-                  {status.liveSync ? 'The on-phone list only; transactions stay in Regent' : 'Only on this phone'} · {parsed} so far
+                  {status.liveSync ? 'Transactions stay in Regent' : 'Only on this phone'}
                 </Text>
               </View>
             </Pressable>
@@ -577,5 +541,4 @@ const s = StyleSheet.create({
   rowText: { flex: 1, minWidth: 0 },
   rowTitle: { fontSize: 15 },
   rowSub: { fontSize: 12.5, marginTop: 2 },
-  amount: { fontSize: 15, fontVariant: ['tabular-nums'] },
 });

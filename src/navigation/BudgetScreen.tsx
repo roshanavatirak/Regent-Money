@@ -15,12 +15,12 @@ import {
   Modal,
   Platform,
   ActivityIndicator,
-  Switch,
   BackHandler,
   AccessibilityInfo,
   Animated as RNAnimated,
   useWindowDimensions,
 } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -1538,12 +1538,9 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ AppTopBarComponent }
                   <Text style={[s.menuLabel, { color: ink }]}>Track spending</Text>
                   <Text style={[s.catSub, { color: muted }]}>{menuBudget.isPaused ? 'Paused. Payments don’t count.' : 'Payments count toward this budget.'}</Text>
                 </View>
-                <Switch
+                <ToggleSquash
                   value={!menuBudget.isPaused}
                   onValueChange={() => togglePause(menuBudget)}
-                  trackColor={{ false: isDark ? '#3A3A3C' : '#D1D5DB', true: '#16A34A' }}
-                  thumbColor="#FFFFFF"
-                  ios_backgroundColor={isDark ? '#3A3A3C' : '#D1D5DB'}
                 />
               </View>
 

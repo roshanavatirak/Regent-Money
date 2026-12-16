@@ -11,7 +11,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { adminService, type AdminMaintenanceState } from '../../services/adminService';
 import { checkMaintenance } from '../../services/maintenanceService';
-import { BrandSwitch } from '../../components/BrandSwitch';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { DateTimePickerSheet } from '../../components/DateTimePickerSheet';
 import { KeyboardSheetModal } from '../../components/KeyboardSheetModal';
 import { MaintenanceView } from '../../components/MaintenanceScreen';
@@ -195,7 +195,7 @@ export const AdminMaintenanceScreen: React.FC = () => {
                 {saving ? (
                   <ActivityIndicator color={accent} />
                 ) : (
-                  <BrandSwitch
+                  <ToggleSquash
                     value={adminOn}
                     onValueChange={(v) => (v ? setConfirming(true) : save(false))}
                     accessibilityLabel="Maintenance mode"

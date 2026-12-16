@@ -24,6 +24,8 @@ export interface NewTransactionInput {
   timestamp: number;
   /** Tagged into a goal kept in this account (docs/plans/payment-to-goal.md). */
   goal?: PaymentGoalLink | null;
+  /** Said out loud rather than typed: shown as the source on the transaction's page. */
+  detectedFrom?: 'voice';
 }
 
 export interface NewTransactionResult {
@@ -36,7 +38,7 @@ import { countTypedPayment } from '../features/tour/useHomeTour';
 const randomPart = () => Math.random().toString(36).substring(2, 9);
 
 export async function addTransaction(input: NewTransactionInput): Promise<NewTransactionResult> {
-  const { bankProfileId, type, category, timestamp } = input;
+  const { bankProfileId, type, category, timestamp, detectedFrom } = input;
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!(amount > 0)) throw new Error('Enter an amount above ₹0.');
 
@@ -74,6 +76,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
         timestamp,
         bankProfileId,
         status: 'cleared',
+        ...(detectedFrom ? { detectedFrom } : {}),
         ...(goal
           ? { goalLink: { goalId: goal.goalId, amount: goal.amount, type: goal.direction === 'take' ? 'withdraw' : 'save', entryId: goal.entryId, at: goal.at, note: goal.note } }
           : {}),
@@ -94,6 +97,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
       bankProfileId,
       type,
       status: 'cleared',
+      detectedFrom,
       updatedAt: Date.now(),
     };
     if (type === 'credit') {
@@ -110,7 +114,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
     return { id: entityId, updatedBalance: newBal };
   }
 
-  const response = await fetch(`${getBackendUrl()}/sync/manual-transaction`, {
+  const response = await fetch(`${getBackendUrl()}/sync/manual-transaction${detectedFrom ? `?from=${detectedFrom}` : ''}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ bankProfileId, type, amount, category, note: note || undefined, timestamp }),
@@ -136,6 +140,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
         source: label,
         timestamp: recordTs,
         bankProfileId,
+        detectedFrom,
         updatedAt: Date.now(),
         type: 'credit',
       } as any);
@@ -150,6 +155,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<NewTra
       bankProfileId,
       type: 'debit',
       status: 'confirmed',
+      detectedFrom,
     } as any);
   }
   usePeerStore.getState().syncWithTransactionTag(

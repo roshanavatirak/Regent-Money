@@ -55,6 +55,17 @@ export class BankProfile {
   }})
   cashTrackingSince?: number | null;
 
+  /** Credit cards only: the card's limit in rupees (see credit-card.util.ts). */
+  @Column({ name: 'credit_limit', type: 'numeric', nullable: true, transformer: {
+    to: (value: number | null) => value,
+    from: (value: string | null) => value != null ? parseFloat(value) : null
+  }})
+  creditLimit?: number | null;
+
+  /** Credit cards only: day of the month the bill is due (1-31). */
+  @Column({ name: 'bill_due_day', type: 'smallint', nullable: true })
+  billDueDay?: number | null;
+
   @Column({ name: 'updated_at', type: 'bigint', transformer: {
     to: (value: number) => value ? String(value) : null,
     from: (value: string) => value ? Number(value) : null

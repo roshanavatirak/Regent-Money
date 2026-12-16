@@ -106,6 +106,7 @@ function makeService() {
       smsId: item.smsId || item.contentId || null,
       contentId: item.contentId ?? null,
       party: item.merchant,
+      detectedFrom: item.detectedFrom ?? null,
       isDeleted: !!options.isDeleted,
       status: options.status || 'cleared',
     }),
@@ -127,6 +128,8 @@ function makeService() {
           bankProfileId: r.bankProfileId ?? null,
           isDeleted: !!r.isDeleted,
           notifId: r.notifId ?? null,
+          notifSeen: r.notifSeen ?? null,
+          balanceMoved: r.balanceMoved ?? null,
           emailId: r.emailId ?? null,
         });
       }
@@ -191,7 +194,7 @@ describe('Email reading through the real ingest code', () => {
     const res: any = await svc.ingestEmailItems(USER, kotakEmail());
     expect(res).toMatchObject({ success: true, added: 1 });
     const row = [...ledgers.transactions.values()][0];
-    expect(row).toMatchObject({ bankProfileId: 'bank_kotak', emailId: 'mail_00000000000000aa' });
+    expect(row).toMatchObject({ bankProfileId: 'bank_kotak', emailId: 'mail_00000000000000aa', detectedFrom: 'email:gmail' });
     expect(row.id.startsWith('tx_mail_')).toBe(true);
     expect(balanceCalls).toEqual([{ delta: -120 }]);
   });

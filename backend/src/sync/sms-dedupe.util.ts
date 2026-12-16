@@ -15,6 +15,8 @@ export const DUPLICATE_WINDOW_MS = 2 * 60_000;
  * (the notification usually first, the SMS seconds to minutes later; sometimes the other way).
  */
 export const NOTIF_SMS_WINDOW_MS = 10 * 60_000;
+/** Two apps (the UPI app and the bank's own) announce the same payment this close together. */
+export const TWO_APPS_WINDOW_MS = 2 * 60_000;
 /**
  * A bank alert email and the SMS / notification for the same payment: the email can arrive hours
  * later, and when it states no exact time the row holds the time it was received.
@@ -47,8 +49,12 @@ export interface LedgerRow {
   isDeleted: boolean;
   /** `notif_<hash>` of the payment-app notification matched to this row, if any. */
   notifId?: string | null;
+  /** Every app that announced this payment, with its notification (markNotifSeen). */
+  notifSeen?: string | null;
   /** `mail_<hash>` of the bank alert email matched to this row, if any. */
   emailId?: string | null;
+  /** Stored mark: the amount is already in the account's balance (isBalanceMoved). */
+  balanceMoved?: boolean | null;
 }
 
 export type SmsMatch =
@@ -206,11 +212,23 @@ const hasSmsText = (row: LedgerRow): boolean =>
   (row.contentId || '').startsWith('sms_') || (row.smsId || '').startsWith('sms_');
 
 /**
- * Created from a payment notification and no SMS (or bank email) has been matched to it yet:
- * its amount hasn't moved the balance.
+ * Seen in a payment notification and no SMS (or bank email) has been matched to it yet.
+ * Whether its amount is in the balance is a separate question: isBalanceMoved.
  */
 export function isNotificationOnly(row: LedgerRow): boolean {
   return !!row.notifId && !row.emailId && !hasSmsText(row);
+}
+
+/**
+ * True when this row's amount is already counted in its account's balance, so its SMS or email
+ * must not count it again, and deleting it gives the amount back.
+ * A row made from a notification is counted when its account is known (`balanceMoved`); one saved
+ * without an account, or before notifications moved balances, is not until an SMS or email completes it.
+ */
+export function isBalanceMoved(row: LedgerRow): boolean {
+  if (!row.bankProfileId) return false;
+  if (row.balanceMoved) return true;
+  return !(/^(tx|income)_notif_/.test(row.id) && isNotificationOnly(row));
 }
 
 /** Created from (or completed by) a bank alert email, and no SMS has been matched to it yet. */
@@ -236,16 +254,52 @@ export interface NotificationCandidate {
   timestamp: number;
   /** `notif_<hash>` computed on the phone from app + text + minute. */
   notifId: string;
+  /** Android package of the app that posted it. */
+  app?: string;
+  merchant?: string | null;
   referenceId?: string | null;
   bankProfileId?: string | null;
 }
 
 export type NotificationMatch =
-  /** This payment already has a notification (a retry, or a second app announcing it): nothing to do. */
+  /** This exact notification was handled before (a retry): nothing to do. */
   | { kind: 'same'; row: LedgerRow }
   /** Stored from the bank SMS (or entered by hand): attach the notification to it. */
   | { kind: 'attach'; row: LedgerRow }
+  /** Another app already announced this payment: fill in what this one knows, add nothing. */
+  | { kind: 'join'; row: LedgerRow }
   | { kind: 'new' };
+
+/** `notif_seen` with one more app's notification added. */
+export function markNotifSeen(seen: string | null | undefined, app: string, notifId: string): string {
+  const entry = `${app}=${notifId}`;
+  const all = (seen || '').split(' ').filter(Boolean);
+  return (all.includes(entry) ? all : [...all, entry]).join(' ');
+}
+
+const seenEntries = (row: LedgerRow) => (row.notifSeen || '').split(' ').filter(Boolean).map((e) => e.split('='));
+
+/** Announced by other apps but not by this one. Rows that don't say which app are left alone. */
+const onlyOtherApps = (row: LedgerRow, app?: string): boolean => {
+  const apps = seenEntries(row).map(([a]) => a);
+  return !!app && apps.length > 0 && !apps.includes(app);
+};
+
+/** What the app or the parser writes when there is no name. */
+const NO_NAME = new Set(['', 'spends', 'credits', 'merchant', 'directcredit', 'payment', 'moneyreceived', 'upi']);
+
+/** False for "Spends", "Credits" and ids made of digits: they don't say who it was. */
+export const isRealName = (name?: string | null): boolean => !NO_NAME.has(normalize(name)) && !/\d{4,}/.test(name || '');
+
+/** Two spellings of one name ("SHARMATEA" / "Sharma Tea Stall"), or at least one side without a name. */
+export function namesAgree(a?: string | null, b?: string | null): boolean {
+  if (!isRealName(a) || !isRealName(b)) return true;
+  const [na, nb] = [normalize(a), normalize(b)];
+  if (na.includes(nb) || nb.includes(na)) return true;
+  const words = (s?: string | null) => (s || '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  const inB = new Set(words(b));
+  return words(a).some((w) => inB.has(w) || nb.includes(w)) || [...inB].some((w) => na.includes(w));
+}
 
 /**
  * Classifies a payment-app notification against stored rows. Deleted rows count, so a payment
@@ -257,30 +311,36 @@ export function classifyNotification(
   claimed: Set<string> = new Set(),
 ): NotificationMatch {
   // 1. Exactly this notification again (WorkManager retry)
-  const same = rows.find((row) => row.notifId === item.notifId);
+  const same = rows.find((row) => row.notifId === item.notifId || seenEntries(row).some(([, id]) => id === item.notifId));
   if (same) return { kind: 'same', row: same };
 
   // 2. Same UPI reference: the SMS, or another app's notification, for this payment
   const ref = cleanRef(item.referenceId);
   if (ref) {
     const byRef = rows.find((row) => row.smsId === `ref_${ref}` || row.smsId === ref);
-    if (byRef) return byRef.notifId ? { kind: 'same', row: byRef } : { kind: 'attach', row: byRef };
+    if (byRef) {
+      if (!byRef.notifId) return { kind: 'attach', row: byRef };
+      return { kind: onlyOtherApps(byRef, item.app) ? 'join' : 'same', row: byRef };
+    }
   }
 
-  // 3. Same amount on a row with no notification yet, within minutes
+  // 3. Same amount, within minutes: a row with no notification yet, or one that only other apps
+  //    have announced (a bank's app and the UPI app both notify). The same app notifying again is
+  //    another payment.
   const near = rows
     .filter(
       (row) =>
-        !row.notifId &&
+        (!row.notifId || (onlyOtherApps(row, item.app) && namesAgree(row.party, item.merchant))) &&
         !claimed.has(row.id) &&
         strictlySameAmount(row.amount, item.amount) &&
         bankCompatible(row.bankProfileId, item.bankProfileId) &&
         !(ref && row.smsId && row.smsId.startsWith('ref_') && row.smsId !== `ref_${ref}`) &&
         // A row from a bank email may hold the time the email arrived, hours after the payment
-        Math.abs(Number(row.timestamp) - item.timestamp) <= (isEmailOnly(row) ? EMAIL_WINDOW_MS : NOTIF_SMS_WINDOW_MS),
+        Math.abs(Number(row.timestamp) - item.timestamp) <=
+          (row.notifId ? TWO_APPS_WINDOW_MS : isEmailOnly(row) ? EMAIL_WINDOW_MS : NOTIF_SMS_WINDOW_MS),
     )
     .sort((a, b) => Math.abs(Number(a.timestamp) - item.timestamp) - Math.abs(Number(b.timestamp) - item.timestamp))[0];
-  if (near) return { kind: 'attach', row: near };
+  if (near) return { kind: near.notifId ? 'join' : 'attach', row: near };
 
   return { kind: 'new' };
 }

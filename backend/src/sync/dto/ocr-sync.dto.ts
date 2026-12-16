@@ -90,6 +90,11 @@ export class OcrSyncTransactionDto {
   @IsOptional()
   @Matches(/^xfer_[A-Za-z0-9_]{6,60}$/)
   transferGroupId?: string;
+
+  /** The user saw it marked as already added and ticked it anyway: no duplicate check. */
+  @IsOptional()
+  @IsBoolean()
+  addAnyway?: boolean;
 }
 
 export class OcrSyncDto {

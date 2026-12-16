@@ -1,6 +1,7 @@
 import assert from 'node:assert';
 import { test } from 'node:test';
-import { balanceFlows, buildReviewItems, buildSavePayload, itemProblem, totals } from './reviewModel.ts';
+import { indexSaved, rowMoment } from '../../utils/duplicateMatch.ts';
+import { balanceFlows, buildReviewItems, buildSavePayload, itemProblem, markDuplicates, totals } from './reviewModel.ts';
 
 const row = (p: any) => ({
   key: 'r',
@@ -97,4 +98,62 @@ test('an ATM row stays a bank row and moves cash too', () => {
   assert.strictEqual(items[0].atmCashId, 'cash_u1');
   assert.deepStrictEqual(balanceFlows(items, accounts).map((f) => [f.account.id, f.after]), [['sbi', -1500], ['cash_u1', 2050]]);
   assert.strictEqual(buildSavePayload(items, true, []).rows[0].category, 'cash_withdrawals');
+});
+
+/* ---- Already saved? ---- */
+
+const savedRow = (p: object = {}) => ({ id: 'tx_sms_1', kind: 'debit' as const, bankProfileId: 'hdfc', amount: 214, timestamp: rowMoment('2026-11-24', '09:13')!, referenceId: null, name: 'Swiggy', ...p });
+const scanned = (p: object = {}) => row({ key: 'a', amount: 214, date: '2026-11-24', time: '09:13', merchant: 'Swiggy', ...p });
+
+test('picking the right account finds the saved entry; the row is not left ticked', () => {
+  const saved = indexSaved([savedRow()]);
+  const start = markDuplicates(buildReviewItems([scanned({ match: { bankProfileId: null, confidence: 'none', reasonCode: 'none', reason: '' } })]), saved);
+  assert.deepStrictEqual([start[0].duplicate, start[0].selected], ['possible', false]);
+  const picked = markDuplicates(start.map((i) => ({ ...i, accountId: 'hdfc', accountState: 'confirmed' as const })), saved);
+  assert.deepStrictEqual([picked[0].duplicate, picked[0].selected], ['certain', false]);
+});
+
+test('a changed amount clears the tag and ticks the row; changing it back marks it again', () => {
+  const saved = indexSaved([savedRow()]);
+  const start = markDuplicates(buildReviewItems([scanned()]), saved);
+  assert.strictEqual(start[0].duplicate, 'certain');
+  const edited = markDuplicates(start.map((i) => ({ ...i, amount: '250' })), saved);
+  assert.deepStrictEqual([edited[0].duplicate, edited[0].selected], [null, true]);
+  const back = markDuplicates(edited.map((i) => ({ ...i, amount: '214' })), saved);
+  assert.deepStrictEqual([back[0].duplicate, back[0].selected], ['certain', false]);
+});
+
+test('a repeat the user ticks stays ticked and is sent as "add anyway"', () => {
+  const saved = indexSaved([savedRow()]);
+  const ticked = markDuplicates(markDuplicates(buildReviewItems([scanned()]), saved).map((i) => ({ ...i, selected: true })), saved);
+  const payload = buildSavePayload(ticked, true, []);
+  assert.strictEqual(payload.rows[0].addAnyway, true);
+  // A new row never carries the field (older servers refuse it)
+  assert.ok(!('addAnyway' in buildSavePayload(buildReviewItems([scanned()]), true, []).rows[0]));
+});
+
+test('an entry only the server knows is still marked, until the row is edited', () => {
+  const none = indexSaved([]);
+  const start = markDuplicates(buildReviewItems([scanned({ duplicateOf: { id: 'tx9', kind: 'debit' } })]), none);
+  assert.strictEqual(start[0].duplicate, 'certain');
+  assert.strictEqual(markDuplicates(start.map((i) => ({ ...i, amount: '9' })), none)[0].duplicate, null);
+});
+
+const selfPair = (outDup: object | null, inDup: object | null) => {
+  const t = (direction: string, other: string) => ({ groupKey: 'g1', kind: 'self', direction, otherAccountId: null, otherRowKey: other, existingOther: null, createOther: false, evidence: [] });
+  return [
+    row({ key: 'd', amount: 5000, transfer: t('out', 'c'), duplicateOf: outDup }),
+    row({ key: 'c', type: 'credit', amount: 5000, match: { bankProfileId: 'sbi', confidence: 'high', reasonCode: 'x', reason: '' }, transfer: t('in', 'd'), duplicateOf: inDup }),
+  ];
+};
+
+test('a self transfer already saved is marked', () => {
+  const [item] = markDuplicates(buildReviewItems(selfPair({ id: 'tx1', kind: 'debit', level: 'certain' }, { id: 'in1', kind: 'credit', level: 'certain' })), indexSaved([]));
+  assert.deepStrictEqual([item.kind, item.duplicate, item.selected], ['transfer', 'certain', false]);
+});
+
+test('a self transfer with one side saved links that side', () => {
+  const [item] = markDuplicates(buildReviewItems(selfPair({ id: 'tx1', kind: 'debit', level: 'certain', bankProfileId: 'hdfc' }, null)), indexSaved([]));
+  assert.deepStrictEqual([item.existingDebitId, item.duplicate, item.selected], ['tx1', null, true]);
+  assert.strictEqual(buildSavePayload([item], true, []).transfers[0].existingDebitId, 'tx1');
 });

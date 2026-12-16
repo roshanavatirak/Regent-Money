@@ -178,8 +178,10 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
             const setPart = cleanSql.split(/\bSET\b/i)[1]?.split(/\bWHERE\b/i)[0] || '';
             for (const m of setPart.matchAll(/(\w+)=\$(\d+)/g)) {
               if (m[1] === 'counterparty_id') row.counterparty_id = params[Number(m[2]) - 1];
+              if (m[1] === 'bank_profile_id') row.bank_profile_id = params[Number(m[2]) - 1];
               if (m[1] === 'transfer_group_id') row.transfer_group_id = params[Number(m[2]) - 1];
             }
+            if (setPart.includes('balance_moved=true')) row.balance_moved = true;
             return [{ '?column?': 1 }];
           }
           return [];
@@ -582,6 +584,24 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
     expect(inc.amount).toBeUndefined(); // Zero plaintext in DB
   });
 
+  it('keeps "added by voice", ignores other sources, and an edit never changes it', async () => {
+    const add = (n: number, detectedFrom: unknown) => ({
+      idemKey: `op_voice_add_${n}`,
+      entity: 'transaction',
+      op: 'upsert',
+      entityId: `tx_manual_voice_${n}`,
+      payload: { amount: 50, category: 'food', merchant: 'Tea', timestamp: Date.now(), detectedFrom },
+    });
+    const res = await service.applyOutbox('user_A', [add(1, 'voice'), add(2, 'app:com.phonepe.app')]);
+    expect(res.results.map((r: any) => r.status)).toEqual(['applied', 'applied']);
+    expect(mockTransactions.get('tx_manual_voice_1').detected_from).toBe('voice');
+    expect(mockTransactions.get('tx_manual_voice_2').detected_from).toBeUndefined();
+
+    const spec = { table: 'finance.transactions', textField: 'merchant' };
+    const edit = (service as any).validateOutboxPayload(spec, { category: 'food', detectedFrom: 'manual' }, false, Date.now());
+    expect(edit).not.toHaveProperty('detectedFrom');
+  });
+
   it('10. Balance: a manual spend and a manual income move the account balance once', async () => {
     mockBankProfiles.get('bank_hdfc_123').current_balance = 1000;
     const spend = {
@@ -884,5 +904,60 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
 
     const bad = await service.applyOutbox('user_A', [op('op_xfer_bad_003', 'not a group')]);
     expect(bad.results).toEqual([{ idemKey: 'op_xfer_bad_003', status: 'rejected', reason: 'bad_transfer_group' }]);
+  });
+
+  describe('A row made from a payment notification', () => {
+    const seed = (over: any = {}) => {
+      mockBankProfiles.set('bank_hdfc_123', { id: 'bank_hdfc_123', user_id: 'user_A', current_balance: 1000 });
+      mockBankProfiles.set('bank_sbi', { id: 'bank_sbi', user_id: 'user_A', current_balance: 500 });
+      mockTransactions.set('tx_notif_1', {
+        id: 'tx_notif_1', user_id: 'user_A', updated_at: 1, row_version: 1, amount: 4, category: 'misc', timestamp: 1,
+        sms_id: 'notif_1', notif_id: 'notif_1', bank_profile_id: 'bank_hdfc_123', is_deleted: false, balance_moved: null, ...over,
+      });
+    };
+    const run = (op: 'delete' | 'upsert', payload: any = {}) =>
+      service.applyOutbox('user_A', [
+        { idemKey: `op_notif_${Math.random()}`.slice(0, 40), entity: 'transaction', op, entityId: 'tx_notif_1', payload: { updatedAt: Date.now(), ...payload } },
+      ]);
+    const bal = (id: string) => mockBankProfiles.get(id).current_balance;
+
+    it('delete gives back an amount that was counted', async () => {
+      seed({ balance_moved: true });
+      expect((await run('delete')).results[0].status).toBe('applied');
+      expect(bal('bank_hdfc_123')).toBe(1004);
+    });
+
+    it('delete gives back nothing when it was never counted', async () => {
+      seed();
+      expect((await run('delete')).results[0].status).toBe('applied');
+      expect(bal('bank_hdfc_123')).toBe(1000);
+    });
+
+    it('delete still gives back once its SMS completed it', async () => {
+      seed({ content_id: 'sms_5', sms_id: 'sms_5' });
+      await run('delete');
+      expect(bal('bank_hdfc_123')).toBe(1004);
+    });
+
+    it('moving an uncounted row to another account takes it off that one only, and marks it', async () => {
+      seed();
+      await run('upsert', { amount: 4, bankProfileId: 'bank_sbi' });
+      expect(bal('bank_hdfc_123')).toBe(1000);
+      expect(bal('bank_sbi')).toBe(496);
+      expect(mockTransactions.get('tx_notif_1').balance_moved).toBe(true);
+    });
+
+    it('moving a counted row gives it back to the old account', async () => {
+      seed({ balance_moved: true });
+      await run('upsert', { amount: 4, bankProfileId: 'bank_sbi' });
+      expect(bal('bank_hdfc_123')).toBe(1004);
+      expect(bal('bank_sbi')).toBe(496);
+    });
+
+    it('editing an uncounted row in place leaves the balance alone', async () => {
+      seed();
+      await run('upsert', { amount: 10 });
+      expect(bal('bank_hdfc_123')).toBe(1000);
+    });
   });
 });

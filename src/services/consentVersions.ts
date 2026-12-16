@@ -37,3 +37,10 @@ export function consentIsOutdated(user: ConsentFields, current: { terms: string;
   if (!user.privacyVersion || compareVersions(user.privacyVersion, current.privacy) < 0) return true;
   return false;
 }
+
+/** A profile without its agreement fields, so merging it keeps the agreement already on the phone. */
+export function withoutConsent<T extends object>(profile: T): T {
+  const copy = { ...profile } as Record<string, unknown>;
+  for (const key of ['termsAccepted', 'termsAcceptedAt', 'termsVersion', 'privacyVersion', 'ageConfirmedAt']) delete copy[key];
+  return copy as T;
+}

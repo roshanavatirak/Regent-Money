@@ -304,7 +304,8 @@ export class NotificationsService implements OnModuleInit {
       } as Notification;
     });
 
-    const merged = [...(await this.openAll(personal)), ...broadcastNotifs];
+    const opened = await this.signalsService.withoutDeletedGoals(userId, await this.openAll(personal));
+    const merged = [...opened, ...broadcastNotifs];
     merged.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     return merged;
   }

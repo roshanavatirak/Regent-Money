@@ -2,7 +2,8 @@
 // line, and has rules for who sees it. Publishing makes it live with no app update.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { Feather } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -142,7 +143,7 @@ export const AdminTourScreen: React.FC = () => {
                       {TARGET_LABELS[step.target]} · {step.rules.length ? step.rules.map((r) => RULE_LABELS[r]).join(', ') : 'Everyone'}
                     </Text>
                   </Pressable>
-                  <Switch value={step.enabled} onValueChange={(v) => update(step.id, { enabled: v })} trackColor={{ false: p.line, true: '#16A34A' }} thumbColor="#FFFFFF" />
+                  <ToggleSquash value={step.enabled} onValueChange={(v) => update(step.id, { enabled: v })} />
                 </View>
 
                 {expanded && (

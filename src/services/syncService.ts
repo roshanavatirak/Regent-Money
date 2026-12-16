@@ -24,6 +24,8 @@ import { reportSyncProblem } from './syncHealthReport';
 import { mapServerGoal } from '../features/goals/services/goalSync';
 import { usePfStore } from '../features/pf/pfService';
 import { isPfProfile } from '../features/pf/pfLogic';
+import { isCreditCardProfile } from '../features/creditCards/creditCardLogic';
+import { useCreditCardStore } from '../features/creditCards/creditCardService';
 
 const BACKEND_URL = getBackendUrl();
 
@@ -473,6 +475,7 @@ export const syncService = {
           type: t.type || 'debit',
           smsId: t.smsId ?? t.sms_id,
           contentId: t.contentId ?? t.content_id ?? undefined,
+          detectedFrom: t.detectedFrom ?? t.detected_from ?? undefined,
           templateKey: t.templateKey ?? t.template_key ?? undefined,
           isAnomaly: t.isAnomaly ?? t.is_anomaly,
           status: t.status,
@@ -584,11 +587,14 @@ export const syncService = {
         smsConsent: b.smsConsent ?? b.sms_consent ?? false,
         debitCardSuffixes: parseDebitCardSuffixes(b.debitCardSuffixes ?? b.debit_card_suffixes),
         cashTrackingSince: Number(b.cashTrackingSince ?? b.cash_tracking_since ?? 0) || undefined,
+        creditLimit: Number(b.creditLimit ?? b.credit_limit) > 0 ? Number(b.creditLimit ?? b.credit_limit) : null,
+        billDueDay: Number(b.billDueDay ?? b.bill_due_day) || null,
       }));
-      // The PF account goes to its own store; the bank store never holds it
+      // The PF account and credit cards go to their own stores; the bank store never holds them
       usePfStore.getState().setProfile(mappedBanks.find(isPfProfile) ?? null);
+      useCreditCardStore.getState().setCards(mappedBanks.filter(isCreditCardProfile));
       useBankStore.getState().setBankProfiles(mappedBanks);
-      if (mappedBanks.some((b: any) => !isPfProfile(b))) {
+      if (mappedBanks.some((b: any) => !isPfProfile(b) && !isCreditCardProfile(b))) {
         mmkvStorage.setBoolean(TRACKING_SETUP_KEY, true);
       }
 
@@ -618,6 +624,7 @@ export const syncService = {
         templateKey: inc.templateKey ?? inc.template_key ?? undefined,
         smsId: inc.smsId ?? inc.sms_id ?? undefined,
         contentId: inc.contentId ?? inc.content_id ?? undefined,
+        detectedFrom: inc.detectedFrom ?? inc.detected_from ?? undefined,
       }));
 
       // Preserve local pending offline income records not yet reflected on the server

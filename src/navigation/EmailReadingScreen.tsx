@@ -5,7 +5,8 @@
 // connected mailboxes, each with its accounts, last check, Check now, Pause and Disconnect.
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, Switch, StatusBar, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView, StatusBar, ActivityIndicator, Alert } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -475,11 +476,9 @@ export const EmailReadingScreen: React.FC<Props> = ({ navigation, route }) => {
                   </Text>
                 </View>
                 {local && (
-                  <Switch
+                  <ToggleSquash
                     value={box.status === 'active'}
                     onValueChange={(v) => setPaused(box, !v)}
-                    trackColor={{ false: p.trackOff, true: p.accent }}
-                    thumbColor={box.status === 'active' ? p.onAccent : '#FFFFFF'}
                     accessibilityLabel="Read this mailbox"
                   />
                 )}

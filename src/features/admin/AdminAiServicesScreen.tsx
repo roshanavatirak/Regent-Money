@@ -19,7 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { adminService, type AdminAiService, type AdminAiServicesState } from '../../services/adminService';
 import { AiServiceNotice } from '../../components/AiServiceNotice';
-import { BrandSwitch } from '../../components/BrandSwitch';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { DateTimePickerSheet } from '../../components/DateTimePickerSheet';
 import { useAuthStore } from '../../store';
 import { apiFetch } from '../../services/apiClient';
@@ -243,7 +243,7 @@ export const AdminAiServicesScreen: React.FC = () => {
                         {saving === s.key ? (
                           <ActivityIndicator color={isDark ? LIME : FOREST} />
                         ) : (
-                          <BrandSwitch
+                          <ToggleSquash
                             value={s.enabled}
                             disabled={!!saving}
                             onValueChange={(on) => (on ? save(s, { enabled: true }) : setPausing({ svc: s, edit: false }))}

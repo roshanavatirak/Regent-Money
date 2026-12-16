@@ -43,7 +43,7 @@ export const AddTransactionHub: React.FC<Props> = ({ visible, onClose, onTypeIt,
   const display = Font.isLoaded('BricolageGrotesque_800ExtraBold') ? 'BricolageGrotesque_800ExtraBold' : undefined;
 
   const [working, setWorking] = useState('');
-  const [review, setReview] = useState<{ rows: ScanRowResult[]; label: string } | null>(null);
+  const [review, setReview] = useState<{ rows: ScanRowResult[]; label: string; importedFrom: 'image' | 'statement' } | null>(null);
   const [pdf, setPdf] = useState<{ files: PickedFile[]; error: string | null } | null>(null);
   const [password, setPassword] = useState('');
 
@@ -61,6 +61,7 @@ export const AddTransactionHub: React.FC<Props> = ({ visible, onClose, onTypeIt,
       }
       setReview({
         rows: res.rows,
+        importedFrom: kind === 'statement' ? 'statement' : 'image',
         label:
           SOURCE[kind](res.files.length - failed.length) +
           (failed.length ? ` (${failed.length} couldn’t be read)` : ''),
@@ -189,6 +190,7 @@ export const AddTransactionHub: React.FC<Props> = ({ visible, onClose, onTypeIt,
           visible
           rows={review.rows}
           sourceLabel={review.label}
+          importedFrom={review.importedFrom}
           onClose={() => setReview(null)}
           onLinkAccount={() => {
             setReview(null);

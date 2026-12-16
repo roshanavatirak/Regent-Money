@@ -4,7 +4,8 @@
 // stays off until something changes.
 
 import React, { useState, useMemo, useRef } from 'react';
-import { View, Text, TextInput, Pressable, ScrollView, ActivityIndicator, StyleSheet, Platform, Image, Switch } from 'react-native';
+import { View, Text, TextInput, Pressable, ScrollView, ActivityIndicator, StyleSheet, Platform, Image } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { SuccessCheck } from '../components/SuccessCheck';
@@ -455,11 +456,9 @@ export const EditProfileScreen: React.FC = () => {
                     <Text style={[s.cardTitle, { color: ink }]}>Second salary</Text>
                     <Text style={[s.cardSub, { color: muted }]}>A partner’s salary, or pay split in two</Text>
                   </View>
-                  <Switch
+                  <ToggleSquash
                     value={secondOn}
                     onValueChange={setSecondOn}
-                    trackColor={{ false: isDark ? '#2A3B33' : '#D5DED9', true: accent }}
-                    thumbColor="#FFFFFF"
                   />
                 </Pressable>
                 {secondOn ? (

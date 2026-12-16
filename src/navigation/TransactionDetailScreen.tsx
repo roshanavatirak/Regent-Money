@@ -12,12 +12,12 @@ import {
   ActivityIndicator,
   StyleSheet,
   Platform,
-  Switch,
   BackHandler,
   Modal,
   ScrollView,
   Keyboard,
 } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, {
   useSharedValue,
@@ -40,6 +40,8 @@ import { currentLink, sameGoalLink, type PaymentGoalLink } from '../features/goa
 import { authService } from '../services/authService';
 import { syncService } from '../services/syncService';
 import { outbox, isOutboxEnabled } from '../db/outbox';
+import { SourceLogo } from '../components/SourceLogo';
+import { transactionSource } from '../utils/transactionSource';
 import { getBackendUrl } from '../config/api';
 import { SuccessCheck } from '../components/SuccessCheck';
 import { TagPaymentModal } from '../components/TagPaymentModal';
@@ -403,6 +405,8 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
   const red = isDark ? '#FFA8A8' : '#C92A2A';
 
   const row: any = { ...transaction, ...(storedTx || storedInc || {}) };
+  // A self transfer's side the app added itself came from wherever the other side did
+  const source = transactionSource(row) ?? transactionSource(otherSide);
   const who = resolveCounterparty(row, counterpartyIndex);
   const whoContact = who ? contacts.find((c) => c.id === who.contactId) : undefined;
   const printedName: string = row.merchant ?? row.source ?? '';
@@ -851,9 +855,14 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           style={[styles.band, { backgroundColor: band, paddingTop: Math.max(insets.top, 12) + 4 }]}
         >
           <View style={styles.headerRow}>
-            <Pressable onPress={handleGoBack} style={[styles.roundBtn, { backgroundColor: chip }]} accessibilityLabel="Back">
-              <Feather name="arrow-left" size={20} color={ink} />
-            </Pressable>
+            {/* Android goes back with its own button; elsewhere the arrow is the way out */}
+            {Platform.OS === 'android' ? (
+              <SourceLogo source={source} isDark={isDark} />
+            ) : (
+              <Pressable onPress={handleGoBack} style={[styles.roundBtn, { backgroundColor: chip }]} accessibilityLabel="Back">
+                <Feather name="arrow-left" size={20} color={ink} />
+              </Pressable>
+            )}
             <View style={styles.typeTag}>
               <Feather name={isCredit ? 'arrow-down-left' : 'arrow-up-right'} size={14} color={accentText} />
               <Text style={[styles.typeText, { color: accentText }]}>{isCredit ? 'Money in' : 'Money out'}</Text>
@@ -1198,12 +1207,9 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
               <Text style={[styles.ruleText, { color: ink }]} numberOfLines={2}>
                 Always tag {firstWord(shownName)} as {catLabel}
               </Text>
-              <Switch
+              <ToggleSquash
                 value={rememberRule}
                 onValueChange={setRememberRule}
-                trackColor={{ false: isDark ? '#3A3A3C' : '#D1D5DB', true: '#16A34A' }}
-                thumbColor="#FFFFFF"
-                ios_backgroundColor={isDark ? '#3A3A3C' : '#D1D5DB'}
               />
             </View>
           ) : null}

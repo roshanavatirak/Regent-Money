@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigation } from '@react-navigation/native';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { ToggleSquash } from '../../components/ToggleSquash';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useAuthStore, useSecurityStore, useThemeStore, showGlobalConfirm, useMaintenanceStore } from '../../store';
@@ -97,12 +98,6 @@ export const AdminSettingsTab: React.FC = () => {
     });
   };
 
-  const switchProps = {
-    trackColor: { false: isDark ? 'rgba(255,255,255,0.18)' : '#CBD5E1', true: isDark ? LIME : FOREST },
-    thumbColor: isDark ? '#FFFFFF' : '#FFFFFF',
-    ios_backgroundColor: isDark ? 'rgba(255,255,255,0.18)' : '#CBD5E1',
-  };
-
   const titleText = [{ fontSize: 15, color: p.text }, ff(font.bodySemi, '600')];
   const subText = [{ fontSize: 12, color: p.muted, marginTop: 2 }, ff(font.body, '500')];
 
@@ -152,11 +147,10 @@ export const AdminSettingsTab: React.FC = () => {
               <Text style={titleText}>Dark mode</Text>
               <Text style={subText}>{isDark ? 'Dark theme is on' : 'Light theme is on'}</Text>
             </View>
-            <Switch
+            <ToggleSquash
               value={isDark}
               onValueChange={() => setTheme(isDark ? 'light' : 'dark')}
               accessibilityLabel="Dark mode"
-              {...switchProps}
             />
           </View>
         </View>
@@ -172,11 +166,10 @@ export const AdminSettingsTab: React.FC = () => {
               <Text style={titleText}>Biometric lock</Text>
               <Text style={subText}>Fingerprint or Face ID to open console</Text>
             </View>
-            <Switch
+            <ToggleSquash
               value={biometricsEnabled}
               onValueChange={handleToggleBiometrics}
               accessibilityLabel="Biometric lock"
-              {...switchProps}
             />
           </View>
           <View style={{ paddingVertical: 14 }}>

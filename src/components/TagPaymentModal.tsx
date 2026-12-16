@@ -8,9 +8,9 @@ import {
   ScrollView,
   TextInput,
   StyleSheet,
-  Switch,
   Platform,
 } from 'react-native';
+import { ToggleSquash } from './ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -598,12 +598,9 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
                     Future payments to {merchantName} get this tag automatically
                   </Text>
                 </View>
-                <Switch
+                <ToggleSquash
                   value={rememberForPayee}
                   onValueChange={setRememberForPayee}
-                  trackColor={{ false: isDark ? '#3A3A3C' : '#D1D5DB', true: '#16A34A' }}
-                  thumbColor="#FFFFFF"
-                  ios_backgroundColor={isDark ? '#3A3A3C' : '#D1D5DB'}
                 />
               </View>
             ) : null}

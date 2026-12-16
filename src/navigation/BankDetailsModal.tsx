@@ -14,11 +14,11 @@ import {
   Alert,
   StyleSheet,
   SectionList,
-  Switch,
   Platform,
   PermissionsAndroid,
   NativeModules,
 } from 'react-native';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
@@ -164,6 +164,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
   const [extracted, setExtracted] = useState<any[]>([]);
   // Where the rows on the review page came from: a file import, or missed bank SMS
   const [reviewSource, setReviewSource] = useState<'import' | 'sms'>('import');
+  const [importedFrom, setImportedFrom] = useState<'image' | 'statement'>('statement');
   const [detectedFinalBalance, setDetectedFinalBalance] = useState<number | null>(null);
   const [selectedTx, setSelectedTx] = useState<any | null>(null);
   // Self transfer row with "Link account" tapped: pick the other account
@@ -482,6 +483,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
 
       setExtracted(txs);
       setReviewSource('import');
+      setImportedFrom('statement');
       setDetectedFinalBalance(json.detectedFinalBalance ?? null);
       setPasswordError(null);
       setReviewVisible(true);
@@ -546,6 +548,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
       if (txs.length === 0) throw new UploadError('No transactions were found in this screenshot.', 422);
       setExtracted(txs);
       setReviewSource('import');
+      setImportedFrom('image');
       setDetectedFinalBalance(json.detectedFinalBalance ?? null);
       setReviewVisible(true);
     } catch (e: any) {
@@ -1104,12 +1107,9 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
                     <Text style={[s.optLabel, { color: ink }]}>Auto-track from SMS</Text>
                     <Text style={[s.optSub, { color: muted }]} numberOfLines={1}>Updates balance from new bank alerts</Text>
                   </View>
-                  <Switch
+                  <ToggleSquash
                     value={smsConsent}
                     onValueChange={toggleSmsConsent}
-                    trackColor={{ false: isDark ? '#3A3A3C' : '#D1D9D4', true: isDark ? LIME : FOREST }}
-                    thumbColor={smsConsent && isDark ? FOREST : '#FFFFFF'}
-                    ios_backgroundColor={isDark ? '#3A3A3C' : '#D1D9D4'}
                   />
                 </View>
               </View>
@@ -1221,6 +1221,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
         rawTransactions={extracted}
         detectedFinalBalance={detectedFinalBalance}
         source={reviewSource}
+        importedFrom={importedFrom}
         onConfirmSuccess={async (summary: any) => {
           await refreshLedger(true);
           showGlobalAlert(

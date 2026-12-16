@@ -74,6 +74,7 @@ import { NotificationPermissionModal } from '../components/NotificationPermissio
 import { SmsPermissionModal } from '../components/SmsPermissionModal';
 import { TermsAndConditionsModal } from '../components/TermsAndConditionsModal';
 import { consentIsOutdated } from '../services/consentVersions';
+import { useUpdateBeforeTerms } from '../hooks/useUpdateBeforeTerms';
 import { PRIVACY_VERSION, TERMS_VERSION } from '../constants/legalContent';
 import { PrivacyPolicyModal } from '../components/PrivacyPolicyModal';
 import { smsPermissionService } from '../services/smsPermissionService';
@@ -202,6 +203,7 @@ import { HomeDashboard, DashboardCategory } from './HomeDashboard';
 import { AllTransactionsScreen } from './AllTransactionsScreen';
 import { CashWalletScreen } from './CashWalletScreen';
 import { PfAccountScreen } from '../features/pf/PfAccountScreen';
+import { CreditCardsScreen } from '../features/creditCards/CreditCardsScreen';
 import { epfoCatchup } from '../features/pf/epfoCatchup';
 import { bankAccountsOnly, getCashProfile } from '../services/cashService';
 import { useActivityFeed } from '../hooks/useActivityFeed';
@@ -3092,7 +3094,10 @@ export default function AppNavigator() {
   const isTermsAccepted = Boolean(user?.termsAccepted);
   // Agreed before, but to older versions or without the 18+ confirmation: ask again
   const needsFreshConsent = Boolean(user && isTermsAccepted && consentIsOutdated(user, { terms: TERMS_VERSION, privacy: PRIVACY_VERSION }));
-  const showMandatoryTerms = Boolean(user && (!isTermsAccepted || needsFreshConsent) && splashFinished && !isLoading);
+  const termsNeeded = Boolean(user && (!isTermsAccepted || needsFreshConsent) && splashFinished && !isLoading);
+  // Install a waiting app update first, so nobody agrees to terms that are about to be replaced
+  const checkingForUpdate = useUpdateBeforeTerms(termsNeeded);
+  const showMandatoryTerms = termsNeeded && !checkingForUpdate;
   const showTermsModal = showMandatoryTerms || termsModalState.isOpen;
   const isReadOnlyTerms = !showMandatoryTerms;
 
@@ -3551,6 +3556,15 @@ export default function AppNavigator() {
                     }}
                   />
                   <Stack.Screen
+                    name="CreditCards"
+                    component={CreditCardsScreen}
+                    options={{
+                      presentation: 'card',
+                      animation: 'slide_from_right',
+                      headerShown: false,
+                    }}
+                  />
+                  <Stack.Screen
                     name="NetWorth"
                     component={NetWorthScreen}
                     options={{
@@ -3683,6 +3697,16 @@ export default function AppNavigator() {
           visible={updateModalVisible}
           onDismiss={() => setUpdateModalVisible(false)}
         />
+        {checkingForUpdate && (
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center', zIndex: 1000, elevation: 1000 },
+            ]}
+          >
+            <ActivityIndicator size="small" color={colors.accent} />
+          </View>
+        )}
         <TermsAndConditionsModal
           visible={showTermsModal}
           readOnly={isReadOnlyTerms}
