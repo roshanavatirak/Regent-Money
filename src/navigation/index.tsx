@@ -212,8 +212,13 @@ import { AllTransactionsScreen } from './AllTransactionsScreen';
 import { CashWalletScreen } from './CashWalletScreen';
 import { PfAccountScreen } from '../features/pf/PfAccountScreen';
 import { CreditCardsScreen } from '../features/creditCards/CreditCardsScreen';
-import { ScanPayScreen } from '../features/scanPay/ScanPayScreen';
+import { ToggleSquash } from '../components/ToggleSquash';
 import { scanPayAvailable } from '../features/scanPay/scanPayService';
+// Loaded only where its native code exists: importing it on an older build fails ("Cannot find native module 'ExpoCamera'").
+const ScanPayScreen: React.ComponentType<any> | null = scanPayAvailable
+  ? // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('../features/scanPay/ScanPayScreen').ScanPayScreen
+  : null;
 import { epfoCatchup } from '../features/pf/epfoCatchup';
 import { bankAccountsOnly, getCashProfile } from '../services/cashService';
 import { useActivityFeed } from '../hooks/useActivityFeed';
@@ -2809,6 +2814,7 @@ const GlobalConfirmModal = () => {
   const setLoading = useConfirmStore((state) => state.setLoading);
 
   const [mounted, setMounted] = useState(false);
+  const [toggleOn, setToggleOn] = useState(true);
   const progress = useSharedValue(0);
   const afterCloseRef = useRef<(() => void) | null>(null);
   const closingRef = useRef(false);
@@ -2818,6 +2824,7 @@ const GlobalConfirmModal = () => {
   useEffect(() => {
     if (visible && options) {
       closingRef.current = false;
+      setToggleOn(options.toggle?.value ?? true);
       setMounted(true);
       progress.value = 0;
       progress.value = withTiming(1, { duration: 280, easing: Easing.out(Easing.cubic) });
@@ -2883,7 +2890,7 @@ const GlobalConfirmModal = () => {
     }
     setLoading(true);
     try {
-      await options.onConfirm();
+      await options.onConfirm(options.toggle ? toggleOn : undefined);
     } catch (e: any) {
       console.warn('[Confirm] Error executing action:', e?.message || e);
     } finally {
@@ -2995,9 +3002,31 @@ const GlobalConfirmModal = () => {
 
           {!!options.message && (
             <Text style={{ fontSize: 15, lineHeight: 22, color: colors.textSecondary, marginTop: 8 }}>
-              {options.message}
+              {options.toggle && !toggleOn && options.toggle.messageWhenOff ? options.toggle.messageWhenOff : options.message}
             </Text>
           )}
+
+          {options.toggle ? (
+            <Pressable
+              onPress={() => setToggleOn((v) => !v)}
+              disabled={loading}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 12,
+                marginTop: 18,
+                paddingVertical: 12,
+                paddingHorizontal: 16,
+                borderRadius: 18,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F3F6F4',
+              }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: toggleOn }}
+            >
+              <Text style={{ flex: 1, fontSize: 15, fontWeight: '600', color: colors.text }}>{options.toggle.label}</Text>
+              <ToggleSquash value={toggleOn} onValueChange={setToggleOn} disabled={loading} accessibilityLabel={options.toggle.label} />
+            </Pressable>
+          ) : null}
 
           <View style={{ gap: 10, marginTop: 26 }}>
             <TouchableOpacity
@@ -3595,15 +3624,17 @@ export default function AppNavigator() {
                       headerShown: false,
                     }}
                   />
-                  <Stack.Screen
-                    name="ScanPay"
-                    component={ScanPayScreen}
-                    options={{
-                      presentation: 'card',
-                      animation: 'slide_from_bottom',
-                      headerShown: false,
-                    }}
-                  />
+                  {ScanPayScreen ? (
+                    <Stack.Screen
+                      name="ScanPay"
+                      component={ScanPayScreen}
+                      options={{
+                        presentation: 'card',
+                        animation: 'slide_from_bottom',
+                        headerShown: false,
+                      }}
+                    />
+                  ) : null}
                   <Stack.Screen
                     name="NetWorth"
                     component={NetWorthScreen}

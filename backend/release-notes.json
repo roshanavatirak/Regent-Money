@@ -1,24 +1,16 @@
 {
   "notes": [
     {
-      "title": "Scan & Pay",
-      "detail": "Tap the scan button on Home, scan any UPI QR, add the amount and a tag, and pay with Google Pay, PhonePe or any UPI app. The payment is saved to your spends straight away and checked against your bank's SMS."
+      "title": "Keep Your Balance When Deleting",
+      "detail": "If your bank balance is already correct, turn off the balance switch when deleting an income or expense. Leave it on to reverse the amount."
     },
     {
-      "title": "Credit Cards",
-      "detail": "Add your cards by name and see each one as a card with what you owe, your limit and the due date. Tap a card to see its spends, scan a bill screenshot or import its statement."
+      "title": "Pay a Person With UPI",
+      "detail": "Scan a personal QR code or enter a UPI ID. Regent Money copies the ID and opens your UPI app. When you return, confirm whether you paid before saving the expense."
     },
     {
-      "title": "Open a Payment From Its Alert",
-      "detail": "Tap a payment notification to go straight to that transaction."
-    },
-    {
-      "title": "Smarter Duplicate Checks",
-      "detail": "Screenshots and statements now show which payments are already added, and a payment announced by two apps is counted once."
-    },
-    {
-      "title": "Fixes & Polish",
-      "detail": "The Terms page no longer comes back after you accept it, and every switch in the app now looks and works the same."
+      "title": "Choose the Account for Each Payment",
+      "detail": "Scan & Pay remembers your last UPI app and lets you choose the bank account for each payment."
     }
   ]
 }

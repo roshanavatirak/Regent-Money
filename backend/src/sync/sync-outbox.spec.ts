@@ -741,6 +741,28 @@ describe('SyncService - Offline Outbox (applyOutbox)', () => {
     });
   });
 
+  it.each([
+    ['income', false, 800],
+    ['income', true, 1000],
+    ['transaction', false, 1200],
+    ['transaction', true, 1000],
+  ] as const)('deletes a 200 %s with keepBalance=%s', async (entity, keepBalance, expected) => {
+    const rows = entity === 'income' ? mockIncomeRecords : mockTransactions;
+    const bank = mockBankProfiles.get('bank_hdfc_123');
+    bank.current_balance = 1000;
+    const entityId = 'manual_delete_toggle_001';
+    rows.set(entityId, {
+      id: entityId, user_id: 'user_A', amount: 200, updated_at: 1000,
+      row_version: 1, bank_profile_id: 'bank_hdfc_123', is_deleted: false,
+    });
+    await service.applyOutbox('user_A', [{
+      idemKey: 'op_delete_toggle_001', entity, op: 'delete', entityId,
+      payload: { updatedAt: Date.now(), ...(keepBalance ? { keepBalance: true } : {}) },
+    }]);
+    expect(rows.get(entityId).is_deleted).toBe(true);
+    expect(bank.current_balance).toBe(expected);
+  });
+
   it('11. Balance: deleting a manual spend puts the money back, deleting it twice does not', async () => {
     mockBankProfiles.get('bank_hdfc_123').current_balance = 880;
     mockTransactions.set('tx_manual_del_011', {

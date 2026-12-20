@@ -120,6 +120,15 @@ export function ScanStep({ onClose, onPayee }: { onClose: () => void; onPayee: (
 
   const granted = permission?.granted;
 
+  // Ask for the camera as soon as the scanner opens. Once Android stops showing the prompt
+  // ("Don't allow" twice), the button below opens the app's settings instead.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!permission || permission.granted || !permission.canAskAgain || asked.current) return;
+    asked.current = true;
+    requestPermission().catch(() => {});
+  }, [permission, requestPermission]);
+
   return (
     <View style={s.root}>
       {granted ? (

@@ -201,6 +201,13 @@ jobs:
           path: release-dist/*.apk
           retention-days: 3
 
+      - name: Format release notes
+        id: notes
+        run: |
+          echo 'body<<END_NOTES' >> "$GITHUB_OUTPUT"
+          node -e "for (const note of require('./backend/release-notes.json').notes) console.log('- **' + note.title + '** ' + note.detail)" >> "$GITHUB_OUTPUT"
+          echo 'END_NOTES' >> "$GITHUB_OUTPUT"
+
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         if: (startsWith(github.ref, 'refs/heads/main') || startsWith(github.ref, 'refs/heads/master')) && needs.check-version.outputs.released == 'false'
@@ -209,6 +216,8 @@ jobs:
           name: "Regent Money v${{ env.APP_VERSION }}"
           body: |
             ### Regent Money Android Release v${{ env.APP_VERSION }}
+            ${{ steps.notes.outputs.body }}
+
             - Direct APK Download: [regent-money.apk](https://github.com/roshanavatirak/Regent-Money/releases/download/v${{ env.APP_VERSION }}/regent-money.apk)
             - Automated build from commit `${{ github.sha }}`
           files: release-dist/*.apk

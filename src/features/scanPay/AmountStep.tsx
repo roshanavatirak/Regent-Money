@@ -14,7 +14,7 @@ import { PaymentAppIcon } from '../../components/PaymentAppIcon';
 import { getCategory } from '../../constants/categories';
 import { cleanAmount, initials, type UpiPayee } from './upiQr';
 import { useScanPayPrefs, type UpiApp } from './scanPayService';
-import { FOREST, INK, LIME, LINE, MUTED, PAGE, PayeeBadge, accountDot, accountLabel, face, fonts, inr } from './scanPayUi';
+import { FOREST, INK, LIME, LINE, MUTED, PAGE, AccountChip, AccountLogo, PayeeBadge, accountLabel, face, fonts, inr } from './scanPayUi';
 
 const QUICK_TAGS = ['groceries', 'food', 'shopping', 'transport'];
 const QUICK_ADD = [100, 500, 1000, 2000];
@@ -175,16 +175,7 @@ export function AmountStep({
                 {chips.map((a) => {
                   const on = a.id === bankId;
                   return (
-                    <Pressable
-                      key={a.id}
-                      onPress={() => setBankId(on ? null : a.id)}
-                      style={[s.chip, { backgroundColor: on ? FOREST : surface, borderColor: on ? FOREST : line }]}
-                      accessibilityRole="radio"
-                      accessibilityState={{ selected: on }}
-                    >
-                      <View style={[s.dot, { backgroundColor: on ? LIME : accountDot(a) }]} />
-                      <Text style={[s.chipText, { color: on ? LIME : ink }, face(f.bold, '700')]}>{accountLabel(a)}</Text>
-                    </Pressable>
+                    <AccountChip key={a.id} bank={a} on={on} dark={isDark} onPress={() => setBankId(on ? null : a.id)} />
                   );
                 })}
                 {accounts.length > CHIPS ? (
@@ -251,6 +242,7 @@ export function AmountStep({
         accounts={accounts}
         amount={amount ?? 0}
         payee={payee.name}
+        person={!payee.merchant}
         onClose={() => setPayWith(false)}
         onOpen={(app) => {
           setPayWith(false);
@@ -286,7 +278,7 @@ export function AccountSheet({
         <ScrollView style={{ maxHeight: 380, marginTop: 8 }}>
           {accounts.map((a) => (
             <Pressable key={a.id} onPress={() => onPick(a.id)} style={s.appRow} accessibilityRole="radio" accessibilityState={{ selected: a.id === selected }}>
-              <View style={[s.dot, { width: 12, height: 12, borderRadius: 6, backgroundColor: accountDot(a) }]} />
+              <AccountLogo bank={a} size={36} />
               <Text style={[s.appName, { flex: 1 }, face(f.bold, '700')]}>{accountLabel(a)}</Text>
               <Radio on={a.id === selected} />
             </Pressable>
@@ -307,6 +299,7 @@ function PayWithSheet({
   accounts,
   amount,
   payee,
+  person,
   onClose,
   onOpen,
 }: {
@@ -315,17 +308,15 @@ function PayWithSheet({
   accounts: BankProfileType[];
   amount: number;
   payee: string;
+  /** Paying a person: the next screen explains how to finish in the app, so don't promise to open it. */
+  person: boolean;
   onClose: () => void;
   onOpen: (app: UpiApp) => void;
 }) {
   const f = fonts();
-  const { lastApp, accountByApp } = useScanPayPrefs();
+  const { lastApp } = useScanPayPrefs();
   const [picked, setPicked] = useState<string | null>(null);
   const chosen = apps.find((a) => a.packageName === (picked ?? lastApp)) ?? apps[0];
-  const accountOf = (pkg: string) => {
-    const a = accounts.find((b) => b.id === accountByApp[pkg]);
-    return a ? accountLabel(a) : null;
-  };
 
   return (
     <Modal visible={visible} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
@@ -344,8 +335,7 @@ function PayWithSheet({
           <ScrollView style={{ maxHeight: 340, marginTop: 10 }}>
             {apps.map((a, i) => {
               const on = a.packageName === chosen?.packageName;
-              const acct = accountOf(a.packageName);
-              const sub = a.packageName === lastApp ? `Last used${acct ? ` · ${acct}` : ''}` : acct;
+              const sub = a.packageName === lastApp ? 'Last used' : null;
               return (
                 <Animated.View key={a.packageName} entering={FadeInDown.delay(40 * i).duration(220)}>
                   <Pressable onPress={() => setPicked(a.packageName)} style={s.appRow} accessibilityRole="radio" accessibilityState={{ selected: on }}>
@@ -374,7 +364,7 @@ function PayWithSheet({
           style={[s.openBtn, !chosen && { opacity: 0.4 }]}
           accessibilityRole="button"
         >
-          <Text style={[s.payText, face(f.bold, '700')]}>{chosen ? `Open ${chosen.name}` : 'Open'}</Text>
+          <Text style={[s.payText, face(f.bold, '700')]}>{person ? (chosen ? `Continue with ${chosen.name}` : 'Continue') : chosen ? `Open ${chosen.name}` : 'Open'}</Text>
           <Feather name="arrow-up-right" size={18} color={LIME} />
         </Pressable>
       </View>
@@ -416,10 +406,7 @@ const s = StyleSheet.create({
   tagText: { fontSize: 12 },
   more: { width: 52, height: 52, borderRadius: 17, borderWidth: 1.5, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 40, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  chipText: { fontSize: 13 },
-  moreChip: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
+  moreChip: { width: 46, height: 46, borderRadius: 23, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
   noteBox: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 52, borderRadius: 16, borderWidth: 1, paddingHorizontal: 14, marginHorizontal: 16, marginTop: 20 },
   noteInput: { flex: 1, fontSize: 15, padding: 0 },
   footer: { paddingHorizontal: 16, paddingTop: 10 },

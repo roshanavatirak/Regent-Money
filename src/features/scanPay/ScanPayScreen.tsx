@@ -22,8 +22,11 @@ import {
 import { ScanStep } from './ScanStep';
 import { AmountStep, type PayChoice } from './AmountStep';
 import { PaidStep, PendingStep } from './ResultSteps';
+import { HandoffStep } from './HandoffStep';
+import { OpeningOverlay, useWhileOpening } from './OpeningOverlay';
+import * as Haptics from 'expo-haptics';
 
-type Step = 'scan' | 'amount' | 'paid' | 'pending' | 'failed';
+type Step = 'scan' | 'amount' | 'handoff' | 'paid' | 'pending' | 'failed';
 type SaveState = 'asking' | 'saving' | 'saved' | 'queued' | 'failed';
 
 interface Attempt {
@@ -40,7 +43,7 @@ export function ScanPayScreen() {
     () => bankProfiles.filter((b) => !isCashProfile(b) && !isCreditCardProfile(b) && !(b as any).isDeleted),
     [bankProfiles],
   );
-  const { accountByApp, remember } = useScanPayPrefs();
+  const { remember } = useScanPayPrefs();
 
   const [step, setStep] = useState<Step>('scan');
   const [payee, setPayee] = useState<UpiPayee | null>(null);
@@ -49,6 +52,9 @@ export function ScanPayScreen() {
   const [saveState, setSaveState] = useState<SaveState>('saving');
   const [bankId, setBankId] = useState<string | null>(null);
   const saving = useRef(false);
+  const [opening, setOpening] = useState<UpiApp | null>(null);
+  const stopOpening = useCallback(() => setOpening(null), []);
+  useWhileOpening(!!opening, stopOpening);
 
   useEffect(() => {
     listUpiApps().then(setApps);
@@ -63,6 +69,10 @@ export function ScanPayScreen() {
       const sub = BackHandler.addEventListener('hardwareBackPress', () => {
         if (step === 'amount') {
           setStep('scan');
+          return true;
+        }
+        if (step === 'handoff') {
+          setStep('amount');
           return true;
         }
         if (step === 'paid') {
@@ -99,7 +109,6 @@ export function ScanPayScreen() {
         if (saved.bankProfileId) setBankId(saved.bankProfileId);
         setSaveState('saved');
       } else setSaveState('queued');
-      if (account) remember(a.choice.app.packageName, account);
     } catch {
       setSaveState('failed');
     } finally {
@@ -111,8 +120,8 @@ export function ScanPayScreen() {
   const paid = (a: Attempt) => {
     setAttempt(a);
     setStep('paid');
-    const remembered = accountByApp[a.choice.app.packageName];
-    const account = a.choice.bankId ?? (accounts.some((b) => b.id === remembered) ? remembered : null);
+    // Only an account the person picked: never a guess (the bank SMS names it otherwise)
+    const account = a.choice.bankId ?? null;
     if (account || accounts.length === 0) save(a, account);
     else setSaveState('asking');
   };
@@ -122,6 +131,15 @@ export function ScanPayScreen() {
     const a: Attempt = { clientId: newClientId(), choice, referenceId: null, at: Date.now() };
     setAttempt(a);
     remember(choice.app.packageName);
+    // A person's QR or UPI ID: UPI apps block person-to-person payments that another app starts
+    // (UPI risk policy), so the person pays in the UPI app and tells us when it went through.
+    if (!payee.merchant) {
+      setStep('handoff');
+      return;
+    }
+    // Android takes a moment to bring the UPI app up: show that the tap worked
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setOpening(choice.app);
     try {
       const result = await payWithApp(buildPayUri(payee, choice.amount, choice.note), choice.app.packageName);
       const done = { ...a, referenceId: result.approvalRefNo || null, at: Date.now() };
@@ -135,6 +153,8 @@ export function ScanPayScreen() {
       }
     } catch {
       setStep('failed');
+    } finally {
+      setOpening(null);
     }
   };
 
@@ -156,6 +176,16 @@ export function ScanPayScreen() {
         <Animated.View entering={FadeIn.duration(220)} style={{ flex: 1 }}>
           <AmountStep payee={payee} accounts={accounts} apps={apps} initial={attempt?.choice} onBack={() => setStep('scan')} onPay={pay} />
         </Animated.View>
+      ) : null}
+      {step === 'handoff' && payee && attempt ? (
+        <HandoffStep
+          payee={payee}
+          amount={attempt.choice.amount}
+          app={attempt.choice.app}
+          onPaid={() => paid({ ...attempt, at: Date.now() })}
+          onBack={() => setStep('amount')}
+          onClose={close}
+        />
       ) : null}
       {step === 'paid' && payee && attempt ? (
         <PaidStep
@@ -189,6 +219,7 @@ export function ScanPayScreen() {
           onClose={close}
         />
       ) : null}
+      {opening && step === 'amount' ? <OpeningOverlay app={opening} amount={attempt?.choice.amount} /> : null}
     </View>
   );
 }

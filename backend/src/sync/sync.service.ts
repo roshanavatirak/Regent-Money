@@ -2549,7 +2549,8 @@ export class SyncService implements OnModuleInit {
   }
 
   /** Older app versions delete an entry here; the money goes back to (or comes off) the account. */
-  async deleteTransactionEntry(userId: string, id: string, type: 'credit' | 'debit') {
+  /** keepBalance: the person chose to leave the account's balance as it is. */
+  async deleteTransactionEntry(userId: string, id: string, type: 'credit' | 'debit', keepBalance = false) {
     return this.withUserLock(userId, async () => {
       this.logger.log(`Deleting ${type} transaction entry ${id} for user ${userId}`);
       const isDebit = type === 'debit';
@@ -2565,7 +2566,7 @@ export class SyncService implements OnModuleInit {
         entity: isDebit ? 'transaction' : 'income',
         op: 'delete',
         entityId: id,
-        payload: { updatedAt: Math.max(Date.now(), Number(existing.updatedAt || 0) + 1) },
+        payload: { updatedAt: Math.max(Date.now(), Number(existing.updatedAt || 0) + 1), ...(keepBalance ? { keepBalance: true } : {}) },
       });
       await this.invalidateUserSyncCache(userId);
 
@@ -5364,9 +5365,11 @@ export class SyncService implements OnModuleInit {
         // Same balance effect as deleteTransactionEntry: a removed spend goes back to the
         // account, a removed income comes off it. Skipped if the row was already deleted, and
         // for an amount never counted in the balance: a credit still under review, or a
-        // notification's row still waiting for its SMS.
+        // notification's row still waiting for its SMS. Also skipped when the person chose to keep
+        // the balance as it is ("Change balance" off when deleting).
         const neverCounted = !inBalance || (op.entity === 'income' && row.status === 'needs_review');
-        if (!wasDeleted && rowBankProfileId && !neverCounted) {
+        const keepBalance = op.payload?.keepBalance === true;
+        if (!wasDeleted && rowBankProfileId && !neverCounted && !keepBalance) {
           const amount = await this.outboxRowAmount(userId, op.entity, op.entityId, row, expectedRowVersion);
           if (amount) {
             await this.adjustBankBalance(m, userId, rowBankProfileId, op.entity === 'transaction' ? amount : -amount);

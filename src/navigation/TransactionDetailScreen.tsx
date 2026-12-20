@@ -67,7 +67,7 @@ import {
   transferChoice,
 } from '../features/transfers/linkSelfTransfer';
 import { DeleteTransferSheet, OtherSideRow, TransferRoute } from '../features/transfers/TransferParts';
-import { accountLabel } from '../features/transfers/selfTransfer';
+import { accountLabel, shortBankName } from '../features/transfers/selfTransfer';
 import { AddBankModal } from './AddBankModal';
 import { PersonPickerSheet, Avatar } from '../components/PersonPickerSheet';
 import { LinkSimilarSheet, type SimilarItem } from '../components/LinkSimilarSheet';
@@ -745,16 +745,26 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
       setDeleteSheet(true);
       return;
     }
+    const accountId: string | null = reviewRow ? reviewRow.bankProfileId : transaction.bankProfileId ?? (transaction as any).bank_profile_id ?? null;
+    const account = bankProfiles.find((b) => b.id === accountId)?.bankName || matchedBank?.bankName || 'your account';
+    const canAdjust = !!accountId && !(isCredit && storedInc?.status === 'needs_review');
     showGlobalConfirm({
       title: `Delete this ${inr(originalAmount)} ${isCredit ? 'income' : 'expense'}?`,
-      message: isCredit
-        ? `It will be removed and ${bankName || 'your account'} balance goes down by ${inr(originalAmount)}.`
-        : `It will be removed and ${inr(originalAmount)} goes back to ${bankName || 'your account'} balance.`,
+      message: !canAdjust
+        ? 'It will be removed. Your account balances will stay the same.'
+        : isCredit
+        ? `It will be removed and ${account} balance goes down by ${inr(originalAmount)}.`
+        : `It will be removed and ${inr(originalAmount)} goes back to ${account} balance.`,
+      // The balance may already be right (e.g. it was corrected by hand): let the person keep it
+      ...(canAdjust
+        ? { toggle: { label: `Change ${shortBankName(account)} balance`, value: true, messageWhenOff: `It will be removed. ${account} balance stays as it is.` } }
+        : {}),
       confirmText: 'Delete',
       cancelText: 'Keep it',
       isDestructive: true,
       icon: 'trash-2',
-      onConfirm: async () => {
+      onConfirm: async (changeBalance) => {
+        const keepBalance = changeBalance === false;
         if (isOutboxEnabled()) {
           const user = useAuthStore.getState().user;
           if (user) {
@@ -765,14 +775,13 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
               entity: isCredit ? 'income' : 'transaction',
               op: 'delete',
               entityId: transaction.id,
-              payload: { updatedAt: Date.now() },
+              payload: { updatedAt: Date.now(), ...(keepBalance ? { keepBalance: true } : {}) },
             });
             syncService.flushOutbox().catch(() => {});
           }
 
           // Mirror the server: a deleted spend goes back to the account, a deleted income comes off it.
-          const accountId = transaction.bankProfileId ?? (transaction as any).bank_profile_id;
-          if (accountId) {
+          if (accountId && canAdjust && !keepBalance) {
             const acct = useBankStore.getState().bankProfiles.find((b) => b.id === accountId);
             if (acct) {
               const cur = Number(acct.currentBalance) || 0;
@@ -796,7 +805,7 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
         const token = authService.getAccessToken();
         if (!token) throw new Error('Sign in again to delete transactions.');
         const response = await fetch(
-          `${BACKEND_URL}/sync/transaction-entry/${transaction.id}?type=${transaction.type}`,
+          `${BACKEND_URL}/sync/transaction-entry/${transaction.id}?type=${transaction.type}${keepBalance ? '&keepBalance=1' : ''}`,
           { method: 'DELETE', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }
         );
         if (!response.ok) {
@@ -805,8 +814,8 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           return;
         }
         const res = await response.json();
-        if (transaction.bankProfileId && res.updatedBalance !== undefined) {
-          useBankStore.getState().updateBankBalance(transaction.bankProfileId, res.updatedBalance);
+        if (accountId && res.updatedBalance != null) {
+          useBankStore.getState().updateBankBalance(accountId, res.updatedBalance);
         }
         if (isCredit) useIncomeStore.getState().removeIncomeRecordState(transaction.id);
         else useTransactionStore.getState().removeTransactionState(transaction.id);

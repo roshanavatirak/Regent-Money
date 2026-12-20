@@ -6,7 +6,10 @@ import type { SourceKind, TransactionSource } from '../utils/transactionSource';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
+/** The space the logo keeps in the header (it balances the round button on the right). */
 const SIZE = 44;
+/** The logo itself: small and quiet, a hint of where the transaction came from. */
+const ICON = 26;
 
 const LABELS: Record<SourceKind, string> = {
   sms: 'Detected from SMS',
@@ -84,7 +87,7 @@ const Glyph = ({ kind, f, l }: { kind: SourceKind; f: string; l: string }) => {
 };
 
 const GmailLogo = () => (
-  <Svg width={28} height={28} viewBox="50 34 92 82">
+  <Svg width={17} height={17} viewBox="50 34 92 82">
     <Path fill="#4285F4" d="M58 108h14V74L52 59v43c0 3.32 2.69 6 6 6" />
     <Path fill="#34A853" d="M120 108h14c3.32 0 6-2.69 6-6V59l-20 15" />
     <Path fill="#FBBC04" d="M120 48v26l20-15v-8c0-7.42-8.47-11.65-14.4-7.2" />
@@ -94,7 +97,7 @@ const GmailLogo = () => (
 );
 
 const OutlookLogo = () => (
-  <Svg width={28} height={28} viewBox="0 0 24 24">
+  <Svg width={17} height={17} viewBox="0 0 24 24">
     <Rect x={7} y={3} width={15} height={10} rx={1.4} fill="#28A8EA" />
     <Path fill="#0A5FB4" d="M7 11.2l7.7 5 7.8-5v7.4a1.9 1.9 0 0 1-1.9 1.9H8.9A1.9 1.9 0 0 1 7 18.6z" />
     <Rect x={1.5} y={6.6} width={11.4} height={11.4} rx={1.6} fill="#0F6CBD" />
@@ -120,15 +123,15 @@ export const SourceLogo = ({ source, isDark }: { source: TransactionSource | nul
   const glyph = (
     <View
       style={{
-        width: SIZE,
-        height: SIZE,
-        borderRadius: SIZE / 2,
+        width: ICON,
+        height: ICON,
+        borderRadius: ICON / 2,
         backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : '#FFFFFF',
         alignItems: 'center',
         justifyContent: 'center',
       }}
     >
-      <Svg width={22} height={22} viewBox="0 0 24 24">
+      <Svg width={15} height={15} viewBox="0 0 24 24">
         <Glyph kind={source.kind} f={isDark ? '#EAF2EE' : FOREST} l={isDark ? FOREST : LIME} />
       </Svg>
     </View>
@@ -137,16 +140,21 @@ export const SourceLogo = ({ source, isDark }: { source: TransactionSource | nul
   let logo = glyph;
   if (mailbox) {
     logo = (
-      <View style={{ width: SIZE, height: SIZE, borderRadius: 14, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: ICON, height: ICON, borderRadius: 7, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' }}>
         <mailbox.Logo />
       </View>
     );
   } else if (source.app) {
-    logo = <PaymentAppIcon pkg={source.app} size={SIZE} radius={14} fallback={glyph} />;
+    logo = <PaymentAppIcon pkg={source.app} size={ICON} radius={7} fallback={glyph} />;
   }
 
   return (
-    <View accessible accessibilityRole="image" accessibilityLabel={name ? `Detected from ${name}` : LABELS[source.kind]}>
+    <View
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={name ? `Detected from ${name}` : LABELS[source.kind]}
+      style={{ width: SIZE, height: SIZE, justifyContent: 'center' }}
+    >
       {logo}
     </View>
   );

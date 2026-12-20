@@ -1,28 +1,16 @@
 {
   "notes": [
     {
-      "title": "Voice Gets the Category Right",
-      "detail": "Say it in Hindi, Hinglish or English: 800+ brands are recognised, even when misheard, and land in the right category."
+      "title": "Keep Your Balance When Deleting",
+      "detail": "If your bank balance is already correct, turn off the balance switch when deleting an income or expense. Leave it on to reverse the amount."
     },
     {
-      "title": "Names in English",
-      "detail": "“स्विग्गी” shows as Swiggy. Prefer names as you said them? Turn on Settings → Voice → Show names as said."
+      "title": "Pay a Person With UPI",
+      "detail": "Scan a personal QR code or enter a UPI ID. Regent Money copies the ID and opens your UPI app. When you return, confirm whether you paid before saving the expense."
     },
     {
-      "title": "Says When It's Unsure",
-      "detail": "Not sure of a category? Voice entry shows why it picked one and offers the likely ones to tap."
-    },
-    {
-      "title": "Learns Once, Everywhere",
-      "detail": "Fix a category or a name once and it sticks, on all your devices, for voice, SMS, scans and manual entry."
-    },
-    {
-      "title": "Smarter Auto-Tagging",
-      "detail": "Bank messages and scanned statements now recognise far more shops and apps, and type a name when adding by hand to get the category filled in."
-    },
-    {
-      "title": "Fixes & Polish",
-      "detail": "Voice entry no longer stops early on a pause, a clearer message when no account was heard, and smoother sign-up."
+      "title": "Choose the Account for Each Payment",
+      "detail": "Scan & Pay remembers your last UPI app and lets you choose the bank account for each payment."
     }
   ]
 }

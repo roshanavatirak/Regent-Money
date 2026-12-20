@@ -31,7 +31,7 @@ import { getCategory } from '../../constants/categories';
 import { initials } from './upiQr';
 import type { UpiApp } from './scanPayService';
 import { AccountSheet } from './AmountStep';
-import { FOREST, INK, LIME, LINE, MUTED, PAGE, PayeeBadge, accountDot, accountLabel, face, fonts, inr } from './scanPayUi';
+import { FOREST, INK, LIME, LINE, MUTED, PAGE, AccountChip, AccountLogo, PayeeBadge, accountLabel, face, fonts, inr } from './scanPayUi';
 
 const APath = Animated.createAnimatedComponent(Path);
 const EXPO = Easing.bezier(0.16, 1, 0.3, 1);
@@ -222,7 +222,12 @@ export function PaidStep({
             </Cell>
             {bank ? (
               <Cell label="FROM">
-                <Text style={[s.value, face(f.bold, '700')]}>{accountLabel(bank)}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <AccountLogo bank={bank} size={20} />
+                  <Text style={[s.value, face(f.bold, '700')]} numberOfLines={1}>
+                    {accountLabel(bank)}
+                  </Text>
+                </View>
               </Cell>
             ) : null}
             <Cell label="WHEN">
@@ -240,10 +245,7 @@ export function PaidStep({
               <Text style={[s.askTitle, face(f.bold, '800')]}>Paid from?</Text>
               <View style={s.askChips}>
                 {chips.map((a) => (
-                  <Pressable key={a.id} onPress={() => onPickAccount(a.id)} style={s.chip} accessibilityRole="button">
-                    <View style={[s.dot, { backgroundColor: accountDot(a) }]} />
-                    <Text style={[s.chipText, face(f.bold, '700')]}>{accountLabel(a)}</Text>
-                  </Pressable>
+                  <AccountChip key={a.id} bank={a} role="button" onPress={() => onPickAccount(a.id)} />
                 ))}
                 {accounts.length > chips.length ? (
                   <Pressable onPress={() => setMoreAccounts(true)} style={s.moreChip} accessibilityLabel="Other account">
@@ -419,10 +421,7 @@ const s = StyleSheet.create({
   ask: { marginHorizontal: 12, marginBottom: 12, backgroundColor: '#FFF4DB', borderRadius: 18, padding: 14 },
   askTitle: { color: '#4A2C00', fontSize: 13.5 },
   askChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 40, paddingHorizontal: 10, borderRadius: 20, borderWidth: 1, borderColor: '#D5DED9', backgroundColor: '#FFFFFF' },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  chipText: { color: INK, fontSize: 13 },
-  moreChip: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderStyle: 'dashed', borderColor: '#9DB2A7', alignItems: 'center', justifyContent: 'center' },
+  moreChip: { width: 46, height: 46, borderRadius: 23, borderWidth: 1, borderStyle: 'dashed', borderColor: '#9DB2A7', alignItems: 'center', justifyContent: 'center' },
   statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 22 },
   statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: LIME },
   status: { color: '#B5CEC1', fontSize: 13 },

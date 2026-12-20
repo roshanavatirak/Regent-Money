@@ -281,4 +281,41 @@ describe('Scan & pay', () => {
     expect([...ledgers.transactions.values()][0].bankProfileId).toBe('bank_hdfc');
     expect(balanceCalls).toEqual([{ bank: 'bank_hdfc', delta: -450 }]);
   });
+  // A payment to a person is finished in the UPI app itself, so Scan & pay saves it with no UPI reference.
+  describe('paid in the UPI app (no reference)', () => {
+    const person = (over: any = {}) =>
+      scanPay({ referenceId: undefined, payee: 'Ravi Kumar', vpa: 'ravi.k@okhdfcbank', category: undefined, ...over });
+    const paytm = (over: any = {}) => ({
+      source: 'net.one97.paytm',
+      timestamp: T0 + 20_000,
+      notifId: 'notif_333',
+      parsed: { amount: 450, type: 'debit' as const, merchant: 'Ravi Kumar', accountSuffix: 'XXXX', bankName: 'Bank', referenceId: REF, ...over },
+    });
+
+    it("the UPI app's notification and the bank SMS complete the same row", async () => {
+      const { svc, ledgers, balanceCalls } = makeService();
+      await svc.recordScanPay(USER, person());
+      await svc.ingestDirectNotification(USER, paytm());
+      expect(ledgers.transactions.size).toBe(1);
+      await svc.ingestDirectSms(USER, sms('hdfc', { merchant: 'RAVI KUMAR' }) as any);
+      expect(ledgers.transactions.size).toBe(1);
+      expect(balanceCalls).toEqual([{ bank: 'bank_hdfc', delta: -450 }]);
+    });
+
+    it('the bank SMS alone completes it', async () => {
+      const { svc, ledgers, balanceCalls } = makeService();
+      await svc.recordScanPay(USER, person({ bankProfileId: undefined }));
+      await svc.ingestDirectSms(USER, sms('kotak', { merchant: 'RAVI KUMAR' }) as any);
+      expect(ledgers.transactions.size).toBe(1);
+      expect([...ledgers.transactions.values()][0].bankProfileId).toBe('bank_kotak');
+      expect(balanceCalls).toEqual([{ bank: 'bank_kotak', delta: -450 }]);
+    });
+
+    it("when the UPI app's notification came first, Scan & pay joins it", async () => {
+      const { svc, ledgers } = makeService();
+      await svc.ingestDirectNotification(USER, paytm({}));
+      await svc.recordScanPay(USER, person({ timestamp: T0 + 60_000 }));
+      expect(ledgers.transactions.size).toBe(1);
+    });
+  });
 });

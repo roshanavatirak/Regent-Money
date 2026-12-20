@@ -9,6 +9,7 @@
 // Saving that fails (offline) waits in a small queue and is sent again later.
 
 import { NativeModules, Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
 import { create } from 'zustand';
 import { mmkvStorage } from '../../db/mmkv';
 import { apiFetch } from '../../services/apiClient';
@@ -56,7 +57,12 @@ const Native = NativeModules.UpiPay as
   | undefined;
 
 /** Android only: iPhones don't let an app hear back from the UPI app. */
-export const scanPayAvailable = Platform.OS === 'android' && !!Native;
+/**
+ * Scan & pay needs native code that only builds from 1.0.71 have: the UpiPay module and the camera.
+ * An older APK (or a dev build made before them) has neither, so the screen is never loaded there.
+ */
+export const scanPayAvailable =
+  Platform.OS === 'android' && !!Native && !!requireOptionalNativeModule('ExpoCamera') && !!requireOptionalNativeModule('ExpoAudio');
 
 /** The usual ones first. */
 const PREFERRED = ['com.google.android.apps.nbu.paisa.user', 'com.phonepe.app', 'net.one97.paytm', 'in.org.npci.upiapp'];
@@ -81,28 +87,23 @@ const QUEUE_KEY = 'scan_pay_queue';
 
 interface Prefs {
   lastApp: string | null;
-  accountByApp: Record<string, string>;
 }
 
 const loadPrefs = (): Prefs => {
   try {
-    return { lastApp: null, accountByApp: {}, ...(mmkvStorage.getObject<Prefs>(PREFS_KEY) ?? {}) };
+    return { lastApp: mmkvStorage.getObject<Prefs>(PREFS_KEY)?.lastApp ?? null };
   } catch {
-    return { lastApp: null, accountByApp: {} };
+    return { lastApp: null };
   }
 };
 
-export const useScanPayPrefs = create<Prefs & { remember: (app: string, bankId?: string | null) => void }>((set) => ({
+export const useScanPayPrefs = create<Prefs & { remember: (app: string) => void }>((set) => ({
   ...loadPrefs(),
-  remember: (app, bankId) =>
-    set((s) => {
-      const next: Prefs = {
-        lastApp: app,
-        accountByApp: bankId ? { ...s.accountByApp, [app]: bankId } : s.accountByApp,
-      };
-      mmkvStorage.setObject(PREFS_KEY, next);
-      return next;
-    }),
+  remember: (app) => {
+    const next: Prefs = { lastApp: app };
+    mmkvStorage.setObject(PREFS_KEY, next);
+    set(next);
+  },
 }));
 
 export const newClientId = () => `sp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;

@@ -1098,7 +1098,9 @@ export interface ConfirmOptions {
   showCloseButton?: boolean;
   isDestructive?: boolean;
   icon?: 'trash-2' | 'alert-triangle' | 'help-circle' | 'info' | 'log-out' | string;
-  onConfirm: () => void | Promise<void>;
+  /** A switch above the buttons (e.g. "Change Kotak balance"); its state goes to onConfirm. */
+  toggle?: { label: string; value: boolean; messageWhenOff?: string };
+  onConfirm: (toggleOn?: boolean) => void | Promise<void>;
   onCancel?: () => void;
   onDismiss?: () => void;
 }

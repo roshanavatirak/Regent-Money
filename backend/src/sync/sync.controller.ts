@@ -339,9 +339,10 @@ export class SyncController {
     @Req() req: any,
     @Param('id') id: string,
     @Query('type') type: 'credit' | 'debit',
+    @Query('keepBalance') keepBalance?: string,
   ) {
     const userId = req.user.id;
-    return this.syncService.deleteTransactionEntry(userId, id, type);
+    return this.syncService.deleteTransactionEntry(userId, id, type, keepBalance === '1' || keepBalance === 'true');
   }
 
   /** Self transfer: delete both sides or one, or choose the other account (see SyncService.changeTransfer). */
