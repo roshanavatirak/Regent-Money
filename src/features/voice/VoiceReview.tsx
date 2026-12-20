@@ -241,9 +241,9 @@ const DraftForm: React.FC<DraftFormProps> = ({ draft, index, total, transcript, 
     setType(nextType);
     // Keep a category that fits the new direction
     const id = getCategory(category).id;
-    if (nextType === 'credit' && !['salary', 'money_received', 'investment', 'cashback', 'interest', 'self_transfer'].includes(id)) {
+    if (nextType === 'credit' && !['salary', 'money_received', 'investment', 'cashback', 'refund', 'interest', 'self_transfer'].includes(id)) {
       pickCategory('money_received');
-    } else if (nextType === 'debit' && ['salary', 'money_received', 'cashback', 'interest'].includes(id)) {
+    } else if (nextType === 'debit' && ['salary', 'money_received', 'cashback', 'refund', 'interest'].includes(id)) {
       setCategory('miscellaneous');
       setCategoryPicked(false);
     }

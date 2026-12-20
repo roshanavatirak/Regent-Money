@@ -122,6 +122,9 @@ const backendOrigins = () => {
 // isOnServer, not a plain startsWith: "https://<backend>.other-site.com" must never get the token
 const isBackendRequest = (url: string) => backendOrigins().some((o) => isOnServer(url, o));
 
+/** Shown when the server can't be reached. */
+export const OFFLINE_MESSAGE = 'We couldn’t connect right now. Please check your internet connection and try again.';
+
 /** Wraps global fetch once (call at app start, also covers headless background tasks). */
 export function installAuthFetch() {
   if (originalFetch) return;
@@ -134,7 +137,18 @@ export function installAuthFetch() {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : input?.url || String(input);
     if (!isBackendRequest(url)) return originalFetch!(input, init);
-    const res = await authedFetch(url, input, init);
+    let res: Response;
+    try {
+      res = await authedFetch(url, input, init);
+    } catch (e: any) {
+      // Timeouts and cancels stay as they are; a connection failure ("fetch failed:
+      // java.net.ConnectException...") becomes a message any screen can show as is.
+      if (e?.name === 'AbortError') throw e;
+      const err: any = new TypeError(OFFLINE_MESSAGE);
+      err.offline = true;
+      err.cause = e;
+      throw err;
+    }
     // The live Home cards version rides on every backend response (see homeCardsSignal)
     reportHomeCardsHeader(res);
     return res;

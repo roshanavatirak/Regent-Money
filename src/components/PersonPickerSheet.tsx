@@ -11,8 +11,9 @@ import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../store';
 import { usePeerStore } from '../store/peerStore';
-import { normalizeName, searchContacts, suggestContacts } from '../services/counterpartyResolver';
-import { activeContactIds } from '../services/counterpartyService';
+import { normalizeName, searchContacts, suggestContacts, findLookAlikes } from '../services/counterpartyResolver';
+import { activeContactIds, contactPaymentCounts, mergePeople } from '../services/counterpartyService';
+import { MergePeopleView, MergeSuggestionCard, MergedBar, personDetail } from './MergePeopleView';
 import type { Contact } from '../types/peer';
 
 const FOREST = '#0B3D2C';
@@ -88,10 +89,17 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const contacts = usePeerStore((s) => s.contacts);
+  const entries = usePeerStore((s) => s.entries);
   const [query, setQuery] = useState('');
+  const [merging, setMerging] = useState(false);
+  const [merged, setMerged] = useState<{ count: number; undo: () => void } | null>(null);
 
   useEffect(() => {
-    if (visible) setQuery('');
+    if (visible) {
+      setQuery('');
+      setMerging(false);
+      setMerged(null);
+    }
   }, [visible]);
 
   const ink = colors.text;
@@ -102,6 +110,8 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
 
   // Who has at least one transaction, worked out once each time the sheet opens
   const activeIds = useMemo(() => (visible ? activeContactIds() : new Set<string>()), [visible, contacts]);
+  const counts = useMemo(() => (visible ? contactPaymentCounts() : new Map<string, number>()), [visible, contacts]);
+  const withLoans = useMemo(() => new Set(entries.filter((e) => !e.deletedAt).map((e) => e.contactId)), [entries]);
 
   // Typed: search everyone. Nothing typed: the current person, then only people with a name
   // close to this payment's AND at least one transaction (a different first name never shows).
@@ -114,6 +124,26 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
   }, [contacts, excludeIds, query, printedName, activeIds, currentId]);
 
   const current = currentId ? contacts.find((c) => c.id === currentId) : undefined;
+
+  // "3 names look like one person": only where people are linked to payments (onCreate), not
+  // when picking someone for another purpose
+  const lookAlikes = useMemo(() => {
+    if (!visible || !onCreate) return { sure: [], maybe: [] };
+    const pool = excludeIds?.length ? contacts.filter((c) => !excludeIds.includes(c.id)) : contacts;
+    return findLookAlikes(pool, current?.displayName || printedName || '', current);
+  }, [visible, onCreate, contacts, excludeIds, current, printedName]);
+  const showMergeCard = !query.trim() && !merged && lookAlikes.sure.length >= 2;
+
+  const doMerge = (targetId: string, ids: string[], displayName: string) => {
+    try {
+      const undo = mergePeople(targetId, ids, displayName);
+      setMerged({ count: ids.length, undo });
+    } catch {
+      // The person went away meanwhile: back to the list as it is
+    }
+    setMerging(false);
+  };
+
   // Only when it differs from the picked person's name
   const previousName =
     current && normalizeName(printedName) && normalizeName(printedName) !== normalizeName(current.displayName)
@@ -148,6 +178,16 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
         <Pressable style={s.backdrop} onPress={onClose} accessibilityLabel="Close" />
         <View style={[s.sheet, { backgroundColor: colors.card, paddingBottom: Math.max(insets.bottom, 12) + 8 }]}>
           <View style={[s.grabber, { backgroundColor: line }]} />
+          {merging ? (
+            <MergePeopleView
+              sure={lookAlikes.sure}
+              maybe={lookAlikes.maybe}
+              counts={counts}
+              onClose={() => setMerging(false)}
+              onMerge={doMerge}
+            />
+          ) : (
+          <>
           <View style={s.header}>
             <View style={{ flex: 1, paddingRight: 12 }}>
               <Text style={[s.title, { color: ink }]}>{title}</Text>
@@ -183,6 +223,10 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
             ) : null}
           </View>
 
+          {showMergeCard ? (
+            <MergeSuggestionCard people={lookAlikes.sure} onPress={() => setMerging(true)} style={{ marginHorizontal: 20, marginTop: 8, marginBottom: 4 }} />
+          ) : null}
+
           <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 420 }} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 8 }}>
             {/* The name it had before a person was picked (as the bank printed it): tap to go back to it */}
             {current && onUnlink && !query && previousName ? (
@@ -211,6 +255,7 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
 
             {results.map((c) => {
               const on = c.id === currentId;
+              const detail = personDetail(c, counts, withLoans);
               return (
                 <Pressable
                   key={c.id}
@@ -225,6 +270,11 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
                     <Text style={[s.rowTitle, { color: ink }, on && { fontWeight: '800' }]} numberOfLines={1}>
                       {c.displayName}
                     </Text>
+                    {detail ? (
+                      <Text style={[s.detail, { color: muted }]} numberOfLines={1}>
+                        {detail}
+                      </Text>
+                    ) : null}
                   </View>
                   {on ? <Feather name="check" size={18} color={accent} /> : null}
                 </Pressable>
@@ -255,6 +305,19 @@ export const PersonPickerSheet: React.FC<PersonPickerSheetProps> = ({
               </Pressable>
             ) : null}
           </ScrollView>
+
+          {merged ? (
+            <MergedBar
+              count={merged.count}
+              onUndo={() => {
+                merged.undo();
+                setMerged(null);
+              }}
+              style={{ marginHorizontal: 20, marginTop: 12 }}
+            />
+          ) : null}
+          </>
+          )}
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -278,5 +341,6 @@ const s = StyleSheet.create({
   tagText: { fontSize: 11.5, fontWeight: '700' },
   iconTile: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   empty: { fontSize: 14, paddingVertical: 16, textAlign: 'center' },
+  detail: { fontSize: 12.5, marginTop: 2 },
   createRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 12, borderWidth: 1, borderRadius: 18, padding: 10 },
 });

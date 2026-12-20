@@ -53,6 +53,11 @@ import { counterpartyName } from '../services/counterpartyService';
 import { emailSyncService } from '../services/mail/emailSyncService';
 import { mailApi, type Mailbox } from '../services/mail/mailApi';
 import { isSameBank } from '../services/mail/mailCore';
+import { cardLabel, isCreditCardProfile, owedOn } from '../features/creditCards/creditCardLogic';
+import { creditCardService } from '../features/creditCards/creditCardService';
+import { CreditCardSheet, IssuerLogo, colorFor } from '../features/creditCards/CreditCardSheet';
+import { CardGradient, cardPalette } from '../features/creditCards/CreditCardPreview';
+import { shortFor } from '../features/creditCards/issuers';
 
 const BACKEND_URL = getBackendUrl();
 const FOREST = '#0B3D2C';
@@ -171,6 +176,8 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
   const [linkFor, setLinkFor] = useState<any | null>(null);
   const bankProfiles = useBankStore((st) => st.bankProfiles);
   const [isEditingBank, setIsEditingBank] = useState(false);
+  /** Credit card only: its Edit card sheet is open (from the options sheet). */
+  const [editingCreditCard, setEditingCreditCard] = useState(false);
   /** Open debit card editor: '' links a new card, '1479' edits that card. */
   const [cardEditor, setCardEditor] = useState<string | null>(null);
   const [manualTxType, setManualTxType] = useState<'credit' | 'debit' | null>(null);
@@ -188,6 +195,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
   useEffect(() => {
     if (!visible) {
       setIsEditingBank(false);
+      setEditingCreditCard(false);
       setCardEditor(null);
       setOptionsSheet(false);
       setOptionsReturn(false);
@@ -371,6 +379,21 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
   const removeAccount = async () => {
     if (!activeBank) return;
     setRemoving(true);
+    if (isCreditCardProfile(activeBank)) {
+      try {
+        await creditCardService.remove(activeBank.id);
+        setConfirmRemove(false);
+        setOptionsSheet(false);
+        onClose();
+      } catch (e: any) {
+        setConfirmRemove(false);
+        setOptionsSheet(false);
+        setErrorSheet({ title: 'Card not removed', message: e?.message || 'Try again in a moment.' });
+      } finally {
+        setRemoving(false);
+      }
+      return;
+    }
     try {
       const token = authService.getAccessToken();
       if (token) {
@@ -457,6 +480,13 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
 
   /* ---------------- Imports ---------------- */
 
+  /**
+   * A credit card keeps what is owed as a balance below 0; the "balance" a card statement or
+   * screenshot prints is the amount due, so it is dropped and the review works out the change.
+   */
+  const isCard = isCreditCardProfile(activeBank);
+  const forAccount = (txs: any[]) => (isCard ? txs.map((t) => ({ ...t, balanceAfter: null })) : txs);
+
   const uploadStatementFile = async (fileAsset: any, password?: string) => {
     setProcessing(true);
     setStatusText(password ? 'Unlocking and reading your statement' : 'Reading your statement');
@@ -481,10 +511,10 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
         statementVaultService.savePassword(activeBank.id, password).catch(() => {});
       }
 
-      setExtracted(txs);
+      setExtracted(forAccount(txs));
       setReviewSource('import');
       setImportedFrom('statement');
-      setDetectedFinalBalance(json.detectedFinalBalance ?? null);
+      setDetectedFinalBalance(isCard ? null : json.detectedFinalBalance ?? null);
       setPasswordError(null);
       setReviewVisible(true);
     } catch (e: any) {
@@ -546,10 +576,10 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
       });
       const txs = json.transactions || [];
       if (txs.length === 0) throw new UploadError('No transactions were found in this screenshot.', 422);
-      setExtracted(txs);
+      setExtracted(forAccount(txs));
       setReviewSource('import');
       setImportedFrom('image');
-      setDetectedFinalBalance(json.detectedFinalBalance ?? null);
+      setDetectedFinalBalance(isCard ? null : json.detectedFinalBalance ?? null);
       setReviewVisible(true);
     } catch (e: any) {
       if (e instanceof UploadError && e.body?.code === 'AI_UNAVAILABLE') return;
@@ -596,7 +626,12 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
   const pageBg = isDark ? colors.background : '#F3F6F4';
   const surface = colors.card;
   const line = isDark ? colors.border : '#E1E9E4';
-  const brand = bankBrandColor(activeBank.bankName);
+  const cardPal = isCard ? cardPalette(shortFor(activeBank.bankName), colorFor(activeBank.bankName)) : null;
+  const brand = cardPal ? cardPal.stops[1] : bankBrandColor(activeBank.bankName);
+  const accountTitle = isCard ? cardLabel(activeBank) : activeBank.bankName;
+  const accountSub = isCard
+    ? `Credit card${activeBank.accountNumberSuffix ? ` •• ${activeBank.accountNumberSuffix}` : ''}`
+    : `${activeBank.accountType || 'Savings'} •• ${activeBank.accountNumberSuffix}`;
   const balance = Number(activeBank.currentBalance) || 0;
   const red = isDark ? '#FFA8A8' : '#C92A2A';
   const syncedAt = activeBank.lastSyncTimestamp ? format(new Date(activeBank.lastSyncTimestamp), 'HH:mm') : null;
@@ -605,29 +640,41 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
     <View>
       {/* Brand card */}
       <Animated.View entering={hasEntered ? undefined : FadeInDown.duration(380)} style={[s.brandCard, { backgroundColor: brand }]}>
-        <View pointerEvents="none" style={[s.ring, { width: 220, height: 220, borderRadius: 110, right: -80, top: -100 }]} />
-        <View pointerEvents="none" style={[s.ring, { width: 140, height: 140, borderRadius: 70, right: -40, top: -60, borderColor: 'rgba(255,255,255,0.2)' }]} />
+        {cardPal ? (
+          <CardGradient palette={cardPal} />
+        ) : (
+          <>
+            <View pointerEvents="none" style={[s.ring, { width: 220, height: 220, borderRadius: 110, right: -80, top: -100 }]} />
+            <View pointerEvents="none" style={[s.ring, { width: 140, height: 140, borderRadius: 70, right: -40, top: -60, borderColor: 'rgba(255,255,255,0.2)' }]} />
+          </>
+        )}
         <View style={s.brandTop}>
-          <BankIcon code={getBankCode(activeBank.bankName)} name={activeBank.bankName} size={40} />
+          {isCard ? (
+            <View style={s.cardLogo}>
+              <IssuerLogo name={activeBank.bankName} size={32} />
+            </View>
+          ) : (
+            <BankIcon code={getBankCode(activeBank.bankName)} name={activeBank.bankName} size={40} />
+          )}
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={s.brandName} numberOfLines={1}>{activeBank.bankName}</Text>
-            <Text style={s.brandSub}>{activeBank.accountType || 'Savings'} •• {activeBank.accountNumberSuffix}</Text>
+            <Text style={s.brandName} numberOfLines={1}>{accountTitle}</Text>
+            <Text style={s.brandSub}>{accountSub}</Text>
           </View>
-          <Pressable onPress={() => { setOptionsReturn(false); setOptionsSheet(true); }} style={s.ghostBtn} accessibilityLabel="Account options">
+          <Pressable onPress={() => { setOptionsReturn(false); setOptionsSheet(true); }} style={s.ghostBtn} accessibilityLabel={isCard ? 'Card options' : 'Account options'}>
             <Feather name="more-horizontal" size={18} color="#FFFFFF" />
           </Pressable>
         </View>
         <View style={s.brandBottom}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={s.brandLabel}>{syncedAt ? `Balance, synced ${syncedAt}` : 'Balance'}</Text>
+            <Text style={s.brandLabel}>{isCard ? 'You owe' : syncedAt ? `Balance, synced ${syncedAt}` : 'Balance'}</Text>
             <Text style={[s.brandBalance, { fontFamily: display, fontWeight: display ? undefined : '800' }]} numberOfLines={1} adjustsFontSizeToFit>
-              {balance < 0 ? '−' : ''}{inr(balance, 2)}
+              {isCard ? inr(owedOn(activeBank), 2) : `${balance < 0 ? '−' : ''}${inr(balance, 2)}`}
             </Text>
           </View>
-          <Pressable onPress={() => setManualTxType('credit')} style={s.ghostBtnLg} accessibilityLabel="Add money in">
+          <Pressable onPress={() => setManualTxType('credit')} style={s.ghostBtnLg} accessibilityLabel={isCard ? 'Add a bill payment' : 'Add money in'}>
             <Feather name="arrow-down-left" size={18} color="#FFFFFF" />
           </Pressable>
-          <Pressable onPress={() => setManualTxType('debit')} style={s.solidBtnLg} accessibilityLabel="Add money out">
+          <Pressable onPress={() => setManualTxType('debit')} style={s.solidBtnLg} accessibilityLabel={isCard ? 'Add a spend' : 'Add money out'}>
             <Feather name="arrow-up-right" size={18} color={brand} />
           </Pressable>
         </View>
@@ -724,6 +771,10 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
     }
     if (isEditingBank) {
       setIsEditingBank(false);
+      return;
+    }
+    if (editingCreditCard) {
+      setEditingCreditCard(false);
       return;
     }
     if (cardEditor !== null) {
@@ -944,6 +995,10 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
           </View>
         )}
 
+        {isCard ? (
+          <CreditCardSheet visible={editingCreditCard} card={activeBank} onClose={() => setEditingCreditCard(false)} />
+        ) : null}
+
         {cardEditor !== null && (
           <View style={[StyleSheet.absoluteFill, { zIndex: 9999, backgroundColor: pageBg }]}>
             <LinkDebitCardScreen
@@ -975,7 +1030,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
 
       {/* Account options */}
       <Sheet
-        visible={optionsSheet && !isEditingBank && !manualTxType && cardEditor === null}
+        visible={optionsSheet && !isEditingBank && !editingCreditCard && !manualTxType && cardEditor === null}
         instant={optionsReturn}
         onClose={() => {
           setOptionsSheet(false);
@@ -991,13 +1046,13 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
               <Feather name="trash-2" size={22} color={red} />
             </View>
             <Text style={[s.sheetTitle, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}>
-              Remove {activeBank.bankName} •• {activeBank.accountNumberSuffix}?
+              Remove {accountTitle}{activeBank.accountNumberSuffix ? ` •• ${activeBank.accountNumberSuffix}` : ''}?
             </Text>
             <Text style={[s.sheetText, { color: muted }]}>
-              It stops syncing and leaves your totals. Past transactions stay in your history.
+              {isCard ? 'It leaves your totals. Past transactions stay in your history.' : 'It stops syncing and leaves your totals. Past transactions stay in your history.'}
             </Text>
             <Pressable onPress={removeAccount} disabled={removing} style={[s.sheetPrimary, { backgroundColor: '#E03131' }]}>
-              {removing ? <ActivityIndicator color="#FFFFFF" /> : <Text style={[s.sheetPrimaryText, { color: '#FFFFFF' }]}>Remove account</Text>}
+              {removing ? <ActivityIndicator color="#FFFFFF" /> : <Text style={[s.sheetPrimaryText, { color: '#FFFFFF' }]}>{isCard ? 'Remove card' : 'Remove account'}</Text>}
             </Pressable>
             <Pressable onPress={() => setConfirmRemove(false)} disabled={removing} style={[s.sheetSecondary, { borderColor: line }]}>
               <Text style={[s.sheetSecondaryText, { color: ink }]}>Keep it</Text>
@@ -1006,22 +1061,34 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
         ) : (
           <View>
             <View style={s.sheetHeadRow}>
-              <BankIcon code={getBankCode(activeBank.bankName)} name={activeBank.bankName} size={46} />
+              {isCard ? (
+                <IssuerLogo name={activeBank.bankName} size={46} />
+              ) : (
+                <BankIcon code={getBankCode(activeBank.bankName)} name={activeBank.bankName} size={46} />
+              )}
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text
                   style={[s.optTitle, { color: ink, fontFamily: display, fontWeight: display ? undefined : '800' }]}
                   numberOfLines={1}
                 >
-                  {activeBank.bankName}
+                  {accountTitle}
                 </Text>
-                <Text style={[s.optSub, { color: muted }]}>
-                  {activeBank.accountType || 'Savings'} ••{activeBank.accountNumberSuffix}
-                </Text>
+                <Text style={[s.optSub, { color: muted }]}>{accountSub}</Text>
               </View>
             </View>
 
             <View style={[s.optGroup, { backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : '#F4F7F5' }]}>
-              {[
+              {(isCard
+                ? [
+                    {
+                      key: 'edit',
+                      icon: <Feather name="edit-3" size={17} color={tileFg} />,
+                      label: 'Edit card details',
+                      sub: 'Name, last 4, limit and bill date',
+                      onPress: () => openFromOptions(() => setEditingCreditCard(true)),
+                    },
+                  ]
+                : [
                 {
                   key: 'edit',
                   icon: <Feather name="edit-3" size={17} color={tileFg} />,
@@ -1079,7 +1146,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
                       },
                     ]
                   : []),
-              ].map((row) => (
+              ]).map((row) => (
                 <Pressable
                   key={row.key}
                   onPress={row.onPress}
@@ -1098,6 +1165,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
                   </View>
                 </Pressable>
               ))}
+              {isCard ? null : (
               <View style={s.optRow}>
                 <View style={[s.optTile, { backgroundColor: tileBg }]}>
                   <Feather name="message-square" size={17} color={tileFg} />
@@ -1113,6 +1181,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
                   />
                 </View>
               </View>
+              )}
             </View>
 
             <Pressable
@@ -1121,7 +1190,7 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
               accessibilityRole="button"
             >
               <Feather name="trash-2" size={16} color={red} />
-              <Text style={[s.removeText, { color: red }]}>Remove account</Text>
+              <Text style={[s.removeText, { color: red }]}>{isCard ? 'Remove card' : 'Remove account'}</Text>
             </Pressable>
           </View>
         )}
@@ -1226,7 +1295,9 @@ export const BankDetailsModal = ({ visible, onClose, bank, onOpenEmail }: BankDe
           await refreshLedger(true);
           showGlobalAlert(
             reviewSource === 'sms' ? 'Transactions added' : 'Import complete',
-            `${summary.addedTransactionsCount} out and ${summary.addedIncomeCount} in added. Balance is now ${inr(summary.updatedBalance, 2)}.`
+            `${summary.addedTransactionsCount} out and ${summary.addedIncomeCount} in added. ${
+              isCard ? `You owe ${inr(Math.max(0, -(Number(summary.updatedBalance) || 0)), 2)}` : `Balance is now ${inr(summary.updatedBalance, 2)}`
+            }.`
           );
         }}
       />
@@ -1247,6 +1318,7 @@ const s = StyleSheet.create({
   brandBottom: { flexDirection: 'row', alignItems: 'flex-end', marginTop: 'auto', gap: 8 },
   brandLabel: { color: 'rgba(255,255,255,0.78)', fontSize: 12 },
   brandBalance: { color: '#FFFFFF', fontSize: 32, letterSpacing: -0.8, fontVariant: ['tabular-nums'] },
+  cardLogo: { width: 40, height: 40, borderRadius: 11, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   ghostBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
   ghostBtnLg: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center' },
   solidBtnLg: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },

@@ -11,6 +11,8 @@ import {
   CARD_BILL_ID,
   CASH_WITHDRAWAL_ALIASES,
   CASH_WITHDRAWAL_ID,
+  REFUND_ALIASES,
+  REFUND_ID,
 } from './nonSpendingCategories';
 
 export type CategoryIconName = keyof typeof MaterialCommunityIcons.glyphMap;
@@ -151,7 +153,9 @@ export const CATEGORIES: CategoryDef[] = [
   { id: 'self_transfer', label: 'Self transfer', family: 'money', group: 'money', icon: 'swap-horizontal', aliases: ['own_account'] },
   { id: 'investment', label: 'Investment', family: 'money', group: 'money', icon: 'chart-line', aliases: ['investments', 'mutual_funds', 'stocks', 'sip'] },
   { id: 'interest', label: 'Interest', family: 'money', group: 'money', icon: 'percent-outline' },
-  { id: 'cashback', label: 'Cashback', family: 'money', group: 'money', icon: 'cash-refund', aliases: ['refund', 'rewards'] },
+  { id: 'cashback', label: 'Cashback', family: 'money', group: 'money', icon: 'gift-outline', aliases: ['rewards', 'reward'] },
+  // A refund takes its amount off Money out instead of adding to Money in: see nonSpendingCategories.ts
+  { id: REFUND_ID, label: 'Refund', family: 'money', group: 'money', icon: 'cash-refund', aliases: REFUND_ALIASES },
   { id: 'insurance', label: 'Insurance', family: 'money', group: 'money', icon: 'shield-check-outline' },
   { id: 'financial_services', label: 'Finance', family: 'money', group: 'money', icon: 'bank-outline', aliases: ['financial'] },
   // Cash withdrawal and Card bill are money moved, not spent: see nonSpendingCategories.ts

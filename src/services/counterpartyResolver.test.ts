@@ -14,6 +14,9 @@ import {
   countRecognisedRows,
   forgetRowKeys,
   suggestContacts,
+  findContactByName,
+  findLookAlikes,
+  contactKeyLabel,
 } from './counterpartyResolver.ts';
 import { parseSMS } from './smsParser.ts';
 
@@ -233,4 +236,36 @@ test('suggestions: only close names, only people with at least one transaction',
     ['k1', 'k2'],
   );
   assert.deepStrictEqual(suggestContacts(all, '', active), []);
+});
+
+test('findContactByName: capitals and dots never make a second person', () => {
+  const gauri = contact('g1', 'Gauri Suresh Kutarma');
+  const shop = contact('s1', 'Gauri Stores', { kind: 'merchant' });
+  assert.strictEqual(findContactByName([gauri, shop], 'GAURI SURESH KUTARMA')?.id, 'g1');
+  assert.strictEqual(findContactByName([gauri], 'Mr. Gauri  Suresh Kutarma.')?.id, 'g1');
+  assert.strictEqual(findContactByName([gauri], 'Gauri'), undefined);
+  assert.strictEqual(findContactByName([gauri, shop], 'gauri stores', 'person'), undefined);
+  // A name the bank printed (alias) also counts
+  const viaAlias = contact('g2', 'Didi', { aliases: ['GAURI S K'] });
+  assert.strictEqual(findContactByName([viaAlias], 'Gauri S K')?.id, 'g2');
+});
+
+test('findLookAlikes: spellings ticked, short names only offered, shared UPI ID ticked', () => {
+  const a = contact('a', 'Gauri Suresh Kutarma', { upiIds: ['gauri.k@okaxis'] });
+  const b = contact('b', 'GAURI SURESH KUTARMA');
+  const c = contact('c', 'Gauri');
+  const d = contact('d', 'Arjun', { upiIds: ['gauri.k@okaxis'] });
+  const e = contact('e', 'Karan');
+  const { sure, maybe } = findLookAlikes([b, c, d, e, a], '', a);
+  assert.deepStrictEqual(sure.map((x) => x.id), ['a', 'b', 'd']);
+  assert.deepStrictEqual(maybe.map((x) => x.id), ['c']);
+  // From the printed name alone (no one linked yet)
+  const byName = findLookAlikes([a, b, c, e], 'GAURI SURESH KUTARMA');
+  assert.deepStrictEqual(byName.sure.map((x) => x.id), ['a', 'b']);
+});
+
+test('contactKeyLabel: UPI ID first, then account', () => {
+  assert.strictEqual(contactKeyLabel(contact('a', 'A', { upiIds: ['x@okaxis'] })), 'x@okaxis');
+  assert.strictEqual(contactKeyLabel(contact('a', 'A', { keys: [{ type: 'acct', value: '4821', source: 'auto' }] })), 'Acct ••4821');
+  assert.strictEqual(contactKeyLabel(contact('a', 'A')), '');
 });

@@ -1,4 +1,5 @@
 import { cleanMoneyCycleData, parseMoneyCycleData } from '../users/money-cycle-data';
+import { cleanSubscriptionsData, parseSubscriptionsData } from '../users/subscriptions-data';
 import { cleanPaySchedule, parsePaySchedule } from '../users/pay-schedule';
 import { Injectable, UnauthorizedException, BadRequestException, ConflictException, ForbiddenException, NotFoundException, HttpException, HttpStatus, OnModuleInit, Logger } from '@nestjs/common';
 import { CLAIM_SEND_SQL, refusal, utcDay, RESEND_GAP_MS, verificationLinkExpired } from './verification-limit';
@@ -93,6 +94,9 @@ export class AuthService implements OnModuleInit {
       `);
       await this.userRepository.query(`
         ALTER TABLE core.users ADD COLUMN IF NOT EXISTS money_cycle_data TEXT;
+      `);
+      await this.userRepository.query(`
+        ALTER TABLE core.users ADD COLUMN IF NOT EXISTS subscriptions_data TEXT;
       `);
       await this.userRepository.query(`
         ALTER TABLE core.users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user';
@@ -1400,6 +1404,7 @@ export class AuthService implements OnModuleInit {
       salaryDay: user.salaryDay ?? null,
       paySchedule: parsePaySchedule(user.paySchedule),
       moneyCycleData: parseMoneyCycleData(user.moneyCycleData),
+      subscriptionsData: parseSubscriptionsData(user.subscriptionsData),
       authProvider: user.authProvider,
       // Whether email + password login works for this account (Google sign-ups start without one)
       hasPassword: !!user.passwordHash,
@@ -1430,6 +1435,7 @@ export class AuthService implements OnModuleInit {
       salaryDay?: number | null;
       paySchedule?: unknown;
       moneyCycleData?: unknown;
+      subscriptionsData?: unknown;
     },
   ) {
     const user = await this.userRepository.findOne({
@@ -1484,8 +1490,16 @@ export class AuthService implements OnModuleInit {
       // plan off is still saved (it sends the plan with active: false).
       if (data && (!current || data.updatedAt >= current.updatedAt)) {
         if (!data.salaryPlan && current?.salaryPlan) data.salaryPlan = current.salaryPlan;
+        // Same for What counts: an app version without it sends no list, which keeps the saved one
+        if (!data.notCountedTags && current?.notCountedTags) data.notCountedTags = current.notCountedTags;
         user.moneyCycleData = JSON.stringify(data);
       }
+    }
+    if (dto.subscriptionsData !== undefined) {
+      const data = cleanSubscriptionsData(dto.subscriptionsData);
+      const current = parseSubscriptionsData(user.subscriptionsData);
+      // Two phones: the newer copy wins
+      if (data && (!current || data.updatedAt >= current.updatedAt)) user.subscriptionsData = JSON.stringify(data);
     }
     user.updatedAt = Date.now();
 

@@ -1,5 +1,6 @@
 // What the user tells the app about their money cycle that no SMS shows: yearly costs
-// (sinking funds) and "Salary received" marks. Stored as bounded JSON text on
+// (sinking funds), "Salary received" marks, the salary plan and the tags switched off in
+// Settings › What counts. Stored as bounded JSON text on
 // core.users.money_cycle_data so it follows the user to a new phone.
 
 export interface YearlyCostData {
@@ -34,6 +35,11 @@ export interface MoneyCycleData {
   yearlyCosts: YearlyCostData[];
   salaryMarks: number[];
   salaryPlan: SalaryPlanData | null;
+  /**
+   * Tags left out of Money in / Money out (category ids). Absent: sent by an app version
+   * without What counts, so the saved list is kept.
+   */
+  notCountedTags?: string[];
   /** When the phone last changed it (epoch ms); the newer copy wins. */
   updatedAt: number;
 }
@@ -41,6 +47,20 @@ export interface MoneyCycleData {
 const MAX_COSTS = 20;
 const MAX_BUCKETS = 200;
 const MAX_MARKS = 36;
+const MAX_NOT_COUNTED = 100;
+/** A category id as the app stores it: "investment", "office_reimbursement", "custom_haircut_mhx2k9a1". */
+const TAG_ID = /^[a-z0-9_]{1,60}$/;
+
+/** What counts ids from untrusted input, once each; undefined when none was sent. */
+export function cleanNotCountedTags(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = new Set<string>();
+  for (const t of v.slice(0, MAX_NOT_COUNTED * 2)) {
+    if (typeof t === 'string' && TAG_ID.test(t)) out.add(t);
+    if (out.size >= MAX_NOT_COUNTED) break;
+  }
+  return [...out];
+}
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 /** Whole percents from 0 to 100 that add up to 100, or null. */
@@ -115,7 +135,14 @@ export function cleanMoneyCycleData(input: unknown): MoneyCycleData | null {
     .sort((a, b) => a - b)
     .slice(-MAX_MARKS);
 
-  return { yearlyCosts, salaryMarks, salaryPlan: cleanSalaryPlan(raw.salaryPlan), updatedAt: Math.round(updatedAt) };
+  const notCountedTags = cleanNotCountedTags(raw.notCountedTags);
+  return {
+    yearlyCosts,
+    salaryMarks,
+    salaryPlan: cleanSalaryPlan(raw.salaryPlan),
+    ...(notCountedTags ? { notCountedTags } : {}),
+    updatedAt: Math.round(updatedAt),
+  };
 }
 
 export function parseMoneyCycleData(stored: string | null | undefined): MoneyCycleData | null {

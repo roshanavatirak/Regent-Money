@@ -19,6 +19,7 @@ import {
   contactNames,
   nameSimilarity,
   normalizeName,
+  findContactByName,
   type CounterpartyIndex,
   type CounterpartyRow,
   type SimilarRow,
@@ -145,6 +146,9 @@ function moveLoanEntries(rowIds: string[], contactId: string): void {
 export function createCounterparty(displayName: string, kind: 'person' | 'merchant'): Contact {
   const name = displayName.trim().replace(/\s+/g, ' ').slice(0, 60);
   if (!name) throw new Error('Type a name first.');
+  // Someone already called this (any capitals or spelling of punctuation): them, not a second copy
+  const existing = findContactByName(usePeerStore.getState().contacts, name, kind);
+  if (existing) return existing;
   return usePeerStore.getState().addContact({ displayName: name, aliases: [], upiIds: [], kind, keys: [] });
 }
 
@@ -198,4 +202,46 @@ export function activeContactIds(): Set<string> {
   }
   for (const e of usePeerStore.getState().entries) if (!e.deletedAt) ids.add(e.contactId);
   return ids;
+}
+
+/** Payments (bank and cash rows) matched to each person, for "6 payments" in the picker. */
+export function contactPaymentCounts(): Map<string, number> {
+  const counts = new Map<string, number>();
+  const index = getCounterpartyIndex();
+  for (const row of allLedgerRows()) {
+    const hit = resolveCounterparty(row, index);
+    if (hit) counts.set(hit.contactId, (counts.get(hit.contactId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * "These names are one person": `sourceIds` are merged into `targetId`, which is then called
+ * `displayName`. Payments linked to a merged name are relinked, their Borrow & Lend entries
+ * move, and every name and UPI ID now points at the one person. Returns the undo.
+ */
+export function mergePeople(targetId: string, sourceIds: string[], displayName: string): () => void {
+  const peer = usePeerStore.getState();
+  const sources = sourceIds.filter((id) => id !== targetId);
+  const before = peer.contacts.filter((c) => c.id === targetId || sources.includes(c.id));
+  if (!before.some((c) => c.id === targetId)) throw new Error('That person is no longer in your list.');
+  const entryOwners: Record<string, string> = {};
+  for (const e of peer.entries) if (sources.includes(e.contactId)) entryOwners[e.id] = e.contactId;
+  const relinked = allLedgerRows().filter((r) => r.counterpartyId && sources.includes(r.counterpartyId));
+  const oldLinks = relinked.map((r) => ({ row: r, ledger: r.ledger, id: r.counterpartyId as string }));
+
+  for (const id of sources) usePeerStore.getState().mergeContacts(targetId, id);
+  const target = usePeerStore.getState().contacts.find((c) => c.id === targetId);
+  const name = displayName.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (target && name && name !== target.displayName) {
+    // The old name stays a way to recognise them
+    const aliases = Array.from(new Set([...target.aliases, target.displayName]));
+    usePeerStore.getState().updateContact(targetId, { displayName: name, aliases });
+  }
+  for (const { row, ledger } of oldLinks) saveRowLink(row, ledger, targetId);
+
+  return () => {
+    usePeerStore.getState().restoreContacts(before, entryOwners);
+    for (const { row, ledger, id } of oldLinks) saveRowLink(row, ledger, id);
+  };
 }

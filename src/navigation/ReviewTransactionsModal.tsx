@@ -33,7 +33,7 @@ const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
 
 const OUT_CATS = ['food', 'groceries', 'shopping', 'transport', 'bills', 'entertainment', 'medical', 'miscellaneous'];
-const IN_CATS = ['salary', 'money_received', 'investment', 'cashback', 'interest', 'self_transfer'];
+const IN_CATS = ['salary', 'money_received', 'investment', 'cashback', 'refund', 'interest', 'self_transfer'];
 
 export interface EditableTransactionItem {
   id: string;

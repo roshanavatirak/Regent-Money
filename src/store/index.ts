@@ -610,7 +610,14 @@ export interface UserProfile {
   moneyCycleData?: {
     yearlyCosts: Array<{ id: string; name: string; amount: number; month: number; category?: string | null }>;
     salaryMarks: number[];
+    notCountedTags?: string[];
     salaryPlan?: import('../features/salaryPlan/salaryPlanModel').SalaryPlan | null;
+    updatedAt: number;
+  } | null;
+  /** Subscriptions and their reminder settings, synced (see store/subscriptionStore). */
+  subscriptionsData?: {
+    subscriptions: import('../features/subscriptions/subscriptionModel').Subscription[];
+    dismissed: string[];
     updatedAt: number;
   } | null;
   termsAccepted?: boolean;
@@ -698,6 +705,8 @@ export interface BankProfileType {
   creditLimit?: number | null;
   /** Credit cards only: day of the month the bill is due (1-31). */
   billDueDay?: number | null;
+  /** Credit cards only: the card's own name ("Regalia Gold"). Cards added before names have none. */
+  cardName?: string | null;
 }
 
 export { parseDebitCardSuffixes } from '../services/bankMatching';

@@ -28,6 +28,8 @@ import { toActivityBank } from '../hooks/useActivityFeed';
 import { formatPaise, PeerEntry } from '../types/peer';
 import { DateTimePickerSheet } from '../components/DateTimePickerSheet';
 import { PersonPickerSheet, Avatar } from '../components/PersonPickerSheet';
+import { MergeSuggestionCard, MergedBar, MergePeopleSheet } from '../components/MergePeopleView';
+import { findLookAlikes } from '../services/counterpartyResolver';
 import { RepaymentPrompt } from '../components/RepaymentSuggestions';
 import { allLedgerRows, useCounterpartyIndex } from '../services/counterpartyService';
 import { counterpartyTotals } from '../services/repaymentSuggestions';
@@ -75,6 +77,14 @@ export const PersonDetailScreen: React.FC<PersonDetailScreenProps> = ({ route, n
   const setNotExpectedBack = usePeerStore((s) => s.setNotExpectedBack);
 
   const contact = contacts.find((c) => c.id === contactId);
+
+  // "3 names look like one person": other copies of them, by spelling, capitals or a shared UPI ID
+  const [lookAlikeOpen, setLookAlikeOpen] = useState(false);
+  const [merged, setMerged] = useState<{ count: number; undo: () => void; was: string } | null>(null);
+  const lookAlikes = useMemo(
+    () => (contact ? findLookAlikes(contacts, contact.displayName, contact) : { sure: [], maybe: [] }),
+    [contacts, contact],
+  );
 
   // The loan whose expected-back date is being set.
   const [dueFor, setDueFor] = useState<PeerEntry | null>(null);
@@ -449,6 +459,21 @@ export const PersonDetailScreen: React.FC<PersonDetailScreenProps> = ({ route, n
           <RepaymentPrompt contactId={contact.id} onOpenPayment={(sg) => openPayment(sg.row)} />
         </View>
 
+        {merged ? (
+          <MergedBar
+            count={merged.count}
+            onUndo={() => {
+              merged.undo();
+              // Back to the page they were on, if the merge kept another one
+              if (merged.was !== contact.id) navigation.setParams({ contactId: merged.was });
+              setMerged(null);
+            }}
+            style={{ marginTop: 16 }}
+          />
+        ) : lookAlikes.sure.length >= 2 ? (
+          <MergeSuggestionCard people={lookAlikes.sure} onPress={() => setLookAlikeOpen(true)} style={{ marginTop: 16 }} />
+        ) : null}
+
         {/* Tabs */}
         <View style={[styles.tabs, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#E1E9E4' }]} accessibilityRole="tablist">
           {(['loans', 'payments'] as const).map((t) => {
@@ -743,6 +768,18 @@ export const PersonDetailScreen: React.FC<PersonDetailScreenProps> = ({ route, n
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <MergePeopleSheet
+        visible={lookAlikeOpen}
+        sure={lookAlikes.sure}
+        maybe={lookAlikes.maybe}
+        onClose={() => setLookAlikeOpen(false)}
+        onMerged={(targetId, count, undo) => {
+          setMerged({ count, undo, was: contact.id });
+          // The person who stayed may be another copy: show them
+          if (targetId !== contact.id) navigation.setParams({ contactId: targetId });
+        }}
+      />
 
       <PersonPickerSheet
         visible={mergeOpen}

@@ -30,7 +30,7 @@ import { syncService } from '../services/syncService';
 import { isCashProfile } from '../services/cashService';
 import { isPfProfile } from '../features/pf/pfLogic';
 import { PfLogo } from '../features/pf/PfLogo';
-import { maskAccount, toActivityBank } from '../hooks/useActivityFeed';
+import { maskAccount, toActivityBank, type ActivityBank } from '../hooks/useActivityFeed';
 import { BankIcon } from '../components/BankIcon';
 import {
   AdminFont,
@@ -65,7 +65,10 @@ import {
   periodPace,
   periodRows,
   rangeStats,
+  transferItems,
+  type TransferList,
 } from '../utils/netWorth';
+import { ActivityRow, relativeDay } from '../components/ActivityFeed';
 import { useMoneyCycle } from '../hooks/useMoneyCycle';
 import { DateTimePickerSheet } from '../components/DateTimePickerSheet';
 import { regentRead } from '../utils/regentRead';
@@ -217,6 +220,22 @@ const HeroTile: React.FC<{
 /* ------------------------------------------------------------------ */
 
 const CHART_H = 140;
+/** Dotted gridlines, as y positions inside the chart. */
+const GRID_Y = [30, 75, 120] as const;
+/** Room on the left for the gridline amounts. */
+const Y_AXIS_W = 46;
+
+/** Gridline amount: ₹950, ₹50K, ₹1.2L, ₹2.4Cr. */
+const axisAmount = (minor: number) => {
+  const v = Math.abs(minor) / 100;
+  const sign = minor < 0 ? '−' : '';
+  const one = (n: number) => n.toFixed(n >= 100 ? 0 : 1).replace(/\.0$/, '');
+  // Cut over a touch early so ₹99,990 reads ₹1L, not ₹100K
+  if (v >= 0.9995e7) return `${sign}₹${one(v / 1e7)}Cr`;
+  if (v >= 0.9995e5) return `${sign}₹${one(v / 1e5)}L`;
+  if (v >= 999.5) return `${sign}₹${one(v / 1e3)}K`;
+  return `${sign}₹${Math.round(v)}`;
+};
 
 /** Keeps at most `max` points, always including the first and last. */
 const thin = (points: SeriesPoint[], max = 120): SeriesPoint[] => {
@@ -233,6 +252,7 @@ const HeroCurve: React.FC<{
   selected: SeriesPoint | null;
   onSelect: (point: SeriesPoint | null) => void;
 }> = ({ points, low, font, selected, onSelect }) => {
+  const hidden = useContext(HiddenContext);
   const [width, setWidth] = useState(0);
   const data = useMemo(() => thin(points), [points]);
   const found = selected ? data.findIndex((d) => d.ts === selected.ts) : -1;
@@ -305,45 +325,71 @@ const HeroCurve: React.FC<{
   const last = geo ? geo.xy[geo.xy.length - 1] : null;
   const mid = data[Math.floor(data.length / 2)];
 
+  // What each gridline stands for, read back through the same scale the curve uses
+  const gridLabels = useMemo(() => {
+    const values = data.map((d) => d.minor);
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    // A flat curve sits on the middle line: label only that one
+    if (max === min) return GRID_Y.map((y) => (y === 75 ? axisAmount(min) : ''));
+    return GRID_Y.map((y) => axisAmount(min + (1 - (y - 14) / (CHART_H - 28)) * (max - min)));
+  }, [data]);
+
   return (
     <View>
-      <View
-        style={{ height: CHART_H, marginTop: 16 }}
-        onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
-        onStartShouldSetResponder={() => true}
-        onMoveShouldSetResponder={() => true}
-        onResponderGrant={(e) => grant(e.nativeEvent.locationX)}
-        onResponderMove={(e) => move(e.nativeEvent.locationX)}
-        onResponderRelease={release}
-        accessibilityRole="image"
-        accessibilityLabel={`Net worth from ${dayMonth(data[0].ts)} to today. Tap or drag to read any day; tap it again to clear.`}
-      >
-        {geo && last ? (
-          <Svg width={width} height={CHART_H} pointerEvents="none">
-            {[30, 75, 120].map((y) => (
-              <SvgLine key={y} x1={0} y1={y} x2={width} y2={y} stroke="rgba(181,206,193,0.14)" strokeDasharray="3 5" />
-            ))}
-            <Path d={geo.area} fill="rgba(184,243,107,0.10)" />
-            <Path d={geo.line} stroke={LIME} strokeWidth={2.5} fill="none" strokeLinecap="round" strokeLinejoin="round" />
-            {low.ts !== data[data.length - 1].ts && low.ts !== data[0].ts ? (
-              <Circle cx={geo.lowX} cy={geo.lowY} r={4} fill={FOREST} stroke={CORAL} strokeWidth={2} />
-            ) : null}
-            {active !== null ? (
-              <>
-                <SvgLine x1={geo.xy[active].x} y1={4} x2={geo.xy[active].x} y2={CHART_H} stroke="rgba(255,255,255,0.45)" strokeDasharray="2 4" />
-                <Circle cx={geo.xy[active].x} cy={geo.xy[active].y} r={6} fill="#FFFFFF" stroke={FOREST} strokeWidth={2.5} />
-                <Circle cx={last.x} cy={last.y} r={3} fill={LIME} fillOpacity={0.6} />
-              </>
-            ) : (
-              <>
-                <Circle cx={last.x} cy={last.y} r={10} stroke={LIME} strokeOpacity={0.35} strokeWidth={2} fill="none" />
-                <Circle cx={last.x} cy={last.y} r={5} fill={LIME} />
-              </>
-            )}
-          </Svg>
-        ) : null}
+      <View style={{ flexDirection: 'row', marginTop: 16 }}>
+        <View style={{ width: Y_AXIS_W, height: CHART_H }} pointerEvents="none">
+          {geo
+            ? GRID_Y.map((y, i) => (
+                <Text
+                  key={y}
+                  style={[styles.axisText, styles.yAxisText, { top: y - 7 }, ff(font.body, '500')]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {hidden ? (gridLabels[i] ? '•••' : '') : gridLabels[i]}
+                </Text>
+              ))
+            : null}
+        </View>
+        <View
+          style={{ flex: 1, height: CHART_H }}
+          onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
+          onStartShouldSetResponder={() => true}
+          onMoveShouldSetResponder={() => true}
+          onResponderGrant={(e) => grant(e.nativeEvent.locationX)}
+          onResponderMove={(e) => move(e.nativeEvent.locationX)}
+          onResponderRelease={release}
+          accessibilityRole="image"
+          accessibilityLabel={`Net worth from ${dayMonth(data[0].ts)} to today. Tap or drag to read any day; tap it again to clear.`}
+        >
+          {geo && last ? (
+            <Svg width={width} height={CHART_H} pointerEvents="none">
+              {GRID_Y.map((y) => (
+                <SvgLine key={y} x1={0} y1={y} x2={width} y2={y} stroke="rgba(181,206,193,0.14)" strokeDasharray="3 5" />
+              ))}
+              <Path d={geo.area} fill="rgba(184,243,107,0.10)" />
+              <Path d={geo.line} stroke={LIME} strokeWidth={2.5} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              {low.ts !== data[data.length - 1].ts && low.ts !== data[0].ts ? (
+                <Circle cx={geo.lowX} cy={geo.lowY} r={4} fill={FOREST} stroke={CORAL} strokeWidth={2} />
+              ) : null}
+              {active !== null ? (
+                <>
+                  <SvgLine x1={geo.xy[active].x} y1={4} x2={geo.xy[active].x} y2={CHART_H} stroke="rgba(255,255,255,0.45)" strokeDasharray="2 4" />
+                  <Circle cx={geo.xy[active].x} cy={geo.xy[active].y} r={6} fill="#FFFFFF" stroke={FOREST} strokeWidth={2.5} />
+                  <Circle cx={last.x} cy={last.y} r={3} fill={LIME} fillOpacity={0.6} />
+                </>
+              ) : (
+                <>
+                  <Circle cx={last.x} cy={last.y} r={10} stroke={LIME} strokeOpacity={0.35} strokeWidth={2} fill="none" />
+                  <Circle cx={last.x} cy={last.y} r={5} fill={LIME} />
+                </>
+              )}
+            </Svg>
+          ) : null}
+        </View>
       </View>
-      <View style={styles.axisRow}>
+      <View style={[styles.axisRow, { paddingLeft: Y_AXIS_W }]}>
         <Text style={[styles.axisText, ff(font.body, '500')]}>{dayMonth(data[0].ts)}</Text>
         {data.length > 4 ? <Text style={[styles.axisText, ff(font.body, '500')]}>{dayMonth(mid.ts)}</Text> : null}
         <Text style={[styles.axisText, { color: LIME }, ff(font.bodyBold, '700')]}>Now</Text>
@@ -493,7 +539,7 @@ const Hero: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, theme }) =
 
 /** Height of the step blocks area, and the room above it for the amount labels. */
 const STEP_H = 180;
-const STEP_TOP = 22;
+const STEP_TOP = 6;
 const STEP_GAP = 8;
 
 type Step = {
@@ -520,6 +566,10 @@ const WhatChanged: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, the
   const isCycle = per.unit === 'cycle' && per.starts.length > 0;
   const periodStart = isCycle ? per.starts[per.starts.length - 1] : monthStartOf(model.now);
   const bridge = useMemo(() => bridgeSince(model, flows, periodStart), [model, flows, periodStart]);
+  const navigation = useNavigation<any>();
+  const [transfersOpen, setTransfersOpen] = useState(false);
+  const transfers = useMemo(() => transferItems(flows, bridge.fromTs, model.now), [flows, bridge.fromTs, model.now]);
+  const banks = useMemo(() => new Map(data.accounts.map((a) => [a.id, toActivityBank(a.bank)])), [data.accounts]);
 
   // Whole rupees on the steps: the columns are narrow
   const short = (minor: number, signed = false) => {
@@ -569,7 +619,7 @@ const WhatChanged: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, the
       ? [
           {
             key: 'moved',
-            label: 'Moved',
+            label: 'Transfers',
             amount: short(bridge.movedMinor, true),
             amountColor: p.sub,
             from: afterOut,
@@ -627,23 +677,32 @@ const WhatChanged: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, the
         </View>
       </View>
 
-      <View style={styles.stepRow} accessible accessibilityRole="image" accessibilityLabel={summary}>
+      <View
+        style={styles.stepRow}
+        accessible
+        accessibilityRole="image"
+        accessibilityLabel={summary}
+        accessibilityHint={showMoved ? 'Double tap to see the transfers' : undefined}
+        accessibilityActions={showMoved ? [{ name: 'activate' }] : undefined}
+        onAccessibilityAction={() => showMoved && setTransfersOpen(true)}
+      >
         {steps.map((s, i) => {
           const top = y(Math.max(s.from, s.to));
-          // Before and Now are totals (shown below), so only the steps between get a change on top
-          const showChange = s.key !== 'start' && s.key !== 'now';
+          // One number per column: Before and Now show the total, the steps between show the change
+          const isTotal = s.key === 'start' || s.key === 'now';
           const height = Math.max(6, (Math.abs(s.to - s.from) / span) * STEP_H);
+          const opens = s.key === 'moved';
           return (
-            <View key={s.key} style={{ flex: 1 }}>
+            <Pressable
+              key={s.key}
+              style={({ pressed }) => ({ flex: 1, opacity: pressed ? 0.7 : 1 })}
+              disabled={!opens}
+              onPress={() => setTransfersOpen(true)}
+            >
               <View style={{ height: STEP_TOP + STEP_H }}>
                 {i > 0 ? (
                   // Thin link from where the step before ended
                   <View style={[styles.stepLink, { top: y(s.from), borderTopColor: p.line }]} />
-                ) : null}
-                {showChange ? (
-                  <Text style={[styles.stepAmount, { top: top - 18, color: s.amountColor }, ff(font.bodyBold, '700')]} numberOfLines={1} adjustsFontSizeToFit>
-                    {s.amount}
-                  </Text>
                 ) : null}
                 <View style={[styles.stepBlock, { top, height, backgroundColor: s.color }]} />
               </View>
@@ -662,23 +721,25 @@ const WhatChanged: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, the
               >
                 {s.label}
               </Text>
-              {/* What you had after this step: ₹5,985 → ₹39,286 → ₹27,639 → ₹25,439 */}
-              <Text
-                style={[
-                  {
-                    fontSize: 12,
-                    color: s.bold ? (isDark ? LIME : FOREST) : p.text,
-                    textAlign: 'center',
-                    marginTop: 2,
-                  },
-                  ff(font.bodyBold, '700'),
-                ]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-              >
-                {short(s.to)}
-              </Text>
-            </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
+                <Text
+                  style={[
+                    {
+                      flexShrink: 1,
+                      fontSize: 12,
+                      color: s.bold ? (isDark ? LIME : FOREST) : isTotal ? p.text : s.amountColor,
+                      textAlign: 'center',
+                    },
+                    ff(font.bodyBold, '700'),
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {s.amount}
+                </Text>
+                {opens ? <Feather name="chevron-right" size={12} color={p.sub} /> : null}
+              </View>
+            </Pressable>
           );
         })}
       </View>
@@ -707,12 +768,122 @@ const WhatChanged: React.FC<{ data: NetWorthData; theme: Theme }> = ({ data, the
       ) : null}
       {showMoved || showUntracked ? (
         <Text style={[{ fontSize: 12, color: p.sub, marginTop: 10, lineHeight: 17 }, ff(font.body, '500')]}>
-          {showMoved ? 'Moved = transfers, loans and card bills. Not spending.' : ''}
+          {showMoved ? 'Transfers = between your accounts, cash, card bills and lending. Not spending.' : ''}
           {showMoved && showUntracked ? '\n' : ''}
           {showUntracked ? 'Untracked = a balance change with no transaction recorded.' : ''}
         </Text>
       ) : null}
+      {transfersOpen ? (
+        <TransfersSheet
+          theme={theme}
+          fromTs={bridge.fromTs}
+          totalMinor={bridge.movedMinor}
+          peerMinor={bridge.peerMinor}
+          list={transfers}
+          banks={banks}
+          hidden={hidden}
+          short={short}
+          onOpenTransaction={(tx) => {
+            setTransfersOpen(false);
+            navigation.navigate('TransactionDetail', { transaction: tx });
+          }}
+          onOpenBorrowLend={() => {
+            setTransfersOpen(false);
+            navigation.navigate('BorrowLend');
+          }}
+          onClose={() => setTransfersOpen(false)}
+        />
+      ) : null}
     </Card>
+  );
+};
+
+/** What makes up the Transfers step: one row per transaction, plus Borrow & Lend. */
+const TransfersSheet: React.FC<{
+  theme: Theme;
+  fromTs: number;
+  totalMinor: number;
+  peerMinor: number;
+  list: TransferList;
+  banks: Map<string, ActivityBank>;
+  hidden: boolean;
+  short: (minor: number, signed?: boolean) => string;
+  onOpenTransaction: (tx: any) => void;
+  onOpenBorrowLend: () => void;
+  onClose: () => void;
+}> = ({ theme, fromTs, totalMinor, peerMinor, list, banks, hidden, short, onOpenTransaction, onOpenBorrowLend, onClose }) => {
+  const { p, font, isDark } = theme;
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  // Refunds bigger than the spending they came back for land in Transfers too
+  const { items, sentMinor, receivedMinor } = list;
+  const rest = totalMinor - peerMinor - (receivedMinor - sentMinor);
+  const plainRow = (key: string, icon: keyof typeof Feather.glyphMap, name: string, minor: number, onPress?: () => void) => (
+    <Pressable
+      key={key}
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      style={({ pressed }) => [styles.transferRow, { opacity: pressed ? 0.7 : 1 }]}
+    >
+      <View style={[styles.transferIcon, { backgroundColor: p.soft }]}>
+        <Feather name={icon} size={18} color={isDark ? LIME : FOREST} />
+      </View>
+      <Text style={[{ flex: 1, fontSize: 15, color: p.text }, ff(font.bodySemi, '600')]} numberOfLines={1}>
+        {name}
+      </Text>
+      <Text style={[{ fontSize: 15, color: p.text }, ff(font.displayBold, '700')]}>{short(minor, true)}</Text>
+    </Pressable>
+  );
+
+  return (
+    <Modal visible transparent animationType="slide" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+      <View style={mStyles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
+        <View style={[mStyles.sheet, { backgroundColor: p.card, paddingBottom: Math.max(insets.bottom, 16) + 8, maxHeight: height * 0.8 }]}>
+          <View style={[mStyles.grabber, { backgroundColor: p.line }]} />
+          <View style={[styles.rowBetween, { alignItems: 'flex-end' }]}>
+            <View>
+              <Text style={[{ fontSize: 20, color: p.text, letterSpacing: -0.3 }, ff(font.displayBold, '700')]}>Transfers</Text>
+              <Text style={[{ fontSize: 13, color: p.sub, marginTop: 2 }, ff(font.bodySemi, '600')]}>{`${dayMonth(fromTs)} → today`}</Text>
+            </View>
+            <Text style={[{ fontSize: 20, color: p.text }, ff(font.display, '800')]}>{short(totalMinor, true)}</Text>
+          </View>
+          {items.length > 0 ? (
+            // Money moved between your own accounts goes out of one and into another, so most of it cancels
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              {[
+                { key: 'sent', label: 'Sent', minor: -sentMinor, color: p.danger },
+                { key: 'received', label: 'Received', minor: receivedMinor, color: p.link },
+              ].map((t) => (
+                <View key={t.key} style={[styles.transferTotal, { backgroundColor: p.soft }]}>
+                  <Text style={[{ fontSize: 12, color: p.sub }, ff(font.body, '500')]}>{t.label}</Text>
+                  <Text style={[{ fontSize: 16, color: t.color, marginTop: 2 }, ff(font.bodyBold, '700')]} numberOfLines={1} adjustsFontSizeToFit>
+                    {short(t.minor, true)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+          <ScrollView style={{ marginTop: 8 }} showsVerticalScrollIndicator={false}>
+            {items.map((i, n) => (
+              <ActivityRow
+                key={i.source.id ?? `t${n}`}
+                tx={i.source}
+                bank={banks.get(i.source.bankProfileId ?? i.source.bank_profile_id)}
+                hidden={hidden}
+                divider={n < items.length - 1 || peerMinor !== 0}
+                meta={i.intoCash ? `To cash wallet, ${relativeDay(i.ts)}` : undefined}
+                font={font}
+                onPress={onOpenTransaction}
+              />
+            ))}
+            {peerMinor !== 0 ? plainRow('peer', 'users', 'Borrow & Lend', peerMinor, onOpenBorrowLend) : null}
+            {Math.abs(rest) >= 100 ? plainRow('rest', 'rotate-ccw', 'Extra refunds', rest) : null}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
   );
 };
 
@@ -3223,6 +3394,10 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   axisText: { fontSize: 11, color: MIST },
+  yAxisText: { position: 'absolute', left: 0, right: 8, lineHeight: 14, textAlign: 'right' },
+  transferRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
+  transferTotal: { flex: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10 },
+  transferIcon: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   rangeRow: {
     flexDirection: 'row',
     backgroundColor: FOREST_RAISED,
@@ -3329,13 +3504,6 @@ const styles = StyleSheet.create({
     left: -STEP_GAP,
     width: STEP_GAP,
     borderTopWidth: 1.5,
-  },
-  stepAmount: {
-    position: 'absolute',
-    left: -6,
-    right: -6,
-    textAlign: 'center',
-    fontSize: 11,
   },
   keptBox: {
     flexDirection: 'row',

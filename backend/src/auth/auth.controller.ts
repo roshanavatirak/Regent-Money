@@ -481,6 +481,7 @@ export class AuthController {
       salaryDay?: number | null;
       paySchedule?: unknown;
       moneyCycleData?: unknown;
+      subscriptionsData?: unknown;
     },
   ) {
     return this.authService.updateProfile(req.user.id, body);

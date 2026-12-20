@@ -38,7 +38,7 @@ export const DEFAULT_STEPS: TourStep[] = [
     id: 'quick',
     target: 'home.quick',
     title: 'Your shortcuts',
-    body: 'Add a spend, track cash, see bills on a calendar, and money with friends.',
+    body: 'Add a spend, money with friends, bills on a calendar, and your subscriptions.',
     rules: [],
     enabled: true,
   },

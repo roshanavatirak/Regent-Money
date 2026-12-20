@@ -129,6 +129,8 @@ export interface HomeDashboardProps {
   };
   /** One line about the salary cycle under Money in / Money out. */
   cycleCaption?: string | null;
+  /** The period Money in / Money out cover, on the divider above them ("December so far", "15 Nov – 14 Dec"). */
+  flowPeriod?: string | null;
   /** Opens the salary day setting from the caption. */
   onPressCycleCaption?: () => void;
   /** Income without bonuses and other one-offs, for "you kept X%" cards. Defaults to `income`. */
@@ -150,6 +152,8 @@ export interface HomeDashboardProps {
   onRefresh: () => void;
   onOpenMenu: () => void;
   onOpenNotifications: () => void;
+  /** Scan & pay (Android); no button when missing. */
+  onOpenScanPay?: () => void;
   onOpenNetWorth: () => void;
   onAddBank: () => void;
   onAddExpense: () => void;
@@ -157,6 +161,7 @@ export interface HomeDashboardProps {
   onOpenBudgets: () => void;
   /** Money lent to / borrowed from friends. */
   onOpenBorrowLend?: () => void;
+  onOpenSubscriptions?: () => void;
   /** Invite a friend screen (fallback when the invite link can't be loaded). */
   onOpenInvite?: () => void;
   onOpenGoals: () => void;
@@ -850,6 +855,12 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
             </Text>
           </View>
         </Pressable>
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+        {props.onOpenScanPay ? (
+          <Pressable style={styles.bellBtn} onPress={props.onOpenScanPay} accessibilityRole="button" accessibilityLabel="Scan & pay">
+            <MaterialCommunityIcons name="qrcode-scan" size={19} color={colors.text} />
+          </Pressable>
+        ) : null}
         <Pressable
           style={styles.bellBtn}
           onPress={props.onOpenNotifications}
@@ -859,6 +870,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
           <Feather name="bell" size={20} color={colors.text} />
           {unreadCount > 0 && <View style={styles.bellDot} />}
         </Pressable>
+        </View>
       </View>
 
       {/* How fresh the numbers are: a failed refresh says so instead of silently showing old data */}
@@ -912,6 +924,16 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
             ) : (
               <View style={{ height: 18 }} />
             )}
+
+            {props.flowPeriod ? (
+              <View style={styles.flowPeriodRow}>
+                <View style={styles.flowPeriodLine} />
+                <Text style={styles.flowPeriodText} numberOfLines={1}>
+                  {props.flowPeriod}
+                </Text>
+                <View style={styles.flowPeriodLine} />
+              </View>
+            ) : null}
 
             <View style={styles.flowRow}>
               <View style={styles.flowTile}>
@@ -1021,19 +1043,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = (props) => {
       <TourTarget id="home.quick" insetX={8}>
       <Animated.View style={styles.quickRow}>
         {[
+          // Most used first: add a spend, then money with friends, then bills by date, then subscriptions
           { label: 'Add expense', icon: 'plus' as const, onPress: props.onAddExpense, bg: FOREST, fg: LIME },
-          { label: 'Cash', icon: 'credit-card' as const, onPress: props.onOpenCash ?? props.onOpenGoals, bg: isDark ? 'rgba(184, 243, 107, 0.16)' : '#E3F2E8', fg: isDark ? LIME : FOREST },
-          { label: 'Calendar', icon: 'calendar' as const, onPress: props.onOpenCalendar, bg: isDark ? 'rgba(59, 130, 246, 0.18)' : '#DCEBFF', fg: isDark ? '#93C5FD' : '#1450A3' },
           { label: 'Borrow & Lend', icon: 'users' as const, onPress: props.onOpenBorrowLend, bg: isDark ? 'rgba(255, 138, 107, 0.18)' : '#FFE3D6', fg: isDark ? '#FFB29E' : '#A63A12' },
-
+          { label: 'Calendar', icon: 'calendar' as const, onPress: props.onOpenCalendar, bg: isDark ? 'rgba(59, 130, 246, 0.18)' : '#DCEBFF', fg: isDark ? '#93C5FD' : '#1450A3' },
+          { label: 'Subscriptions', icon: 'repeat' as const, onPress: props.onOpenSubscriptions, bg: isDark ? 'rgba(167, 139, 250, 0.18)' : '#ECE6FF', fg: isDark ? '#C4B5FD' : '#4B2DB8' },
         ].map((a) => (
           <PressableScale key={a.label} onPress={a.onPress} style={styles.quickItem} accessibilityLabel={a.label}>
             <View style={[styles.quickTile, { backgroundColor: a.bg }]}>
-              {a.label === 'Cash' ? (
-                <MaterialCommunityIcons name="cash" size={26} color={a.fg} />
-              ) : (
-                <Feather name={a.icon} size={22} color={a.fg} />
-              )}
+              <Feather name={a.icon} size={22} color={a.fg} />
             </View>
             <Text style={styles.quickLabel} numberOfLines={1}>
               {a.label}
@@ -1384,6 +1402,23 @@ const getStyles = (
       flexDirection: 'row',
       gap: 8,
       marginTop: 10,
+    },
+    flowPeriodRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      marginTop: 8,
+    },
+    flowPeriodLine: {
+      flex: 1,
+      height: 1,
+      backgroundColor: 'rgba(181, 206, 193, 0.22)',
+    },
+    flowPeriodText: {
+      fontSize: 12,
+      color: MIST,
+      fontFamily: font.bodySemi,
+      fontWeight: font.bodySemi ? undefined : '500',
     },
     flowTile: {
       flex: 1,

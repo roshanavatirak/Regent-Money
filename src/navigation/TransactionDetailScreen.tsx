@@ -47,6 +47,7 @@ import { SuccessCheck } from '../components/SuccessCheck';
 import { TagPaymentModal } from '../components/TagPaymentModal';
 import { DateTimePickerSheet } from '../components/DateTimePickerSheet';
 import { CategoryIcon } from '../components/CategoryIcon';
+import { MerchantLogo } from '../components/MerchantLogo';
 import { BankIcon } from '../components/BankIcon';
 import { getCashProfile } from '../services/cashService';
 import { getCategory } from '../constants/categories';
@@ -875,7 +876,11 @@ export const TransactionDetailScreen: React.FC<TransactionDetailScreenProps> = (
           {/* Small entrance: fades in while growing from 90% to full size, no bounce */}
           <Animated.View entering={FadeIn.duration(200)} style={{ marginTop: 12 }}>
             <Animated.View entering={ZoomIn.duration(200).withInitialValues({ scale: 0.9 })}>
-              <CategoryIcon category={category} size={60} />
+              <MerchantLogo
+                names={isTransferNow ? [] : [transaction.merchant, shownName, (transaction as any).upiId, (transaction as any).vpa]}
+                category={category}
+                size={60}
+              />
             </Animated.View>
           </Animated.View>
 

@@ -6,6 +6,8 @@
  * SMS that looks like the same payment: same amount, same merchant, minutes apart.
  */
 
+import { isScanPayRow } from './scan-pay.util';
+
 /** A legacy row and the SMS that created it are matched within this window (no stored identity). */
 export const SAME_SMS_WINDOW_MS = 5 * 60_000;
 /** Two distinct SMS this close together with the same amount and merchant may be a double payment. */
@@ -155,7 +157,8 @@ export function classifySms(rows: LedgerRow[], item: SmsCandidate, claimed: Set<
         !claimed.has(row.id) &&
         isNotificationOnly(row) &&
         strictlySameAmount(row.amount, item.amount) &&
-        bankCompatible(row.bankProfileId, item.bankProfileId) &&
+        // A Scan & pay row holds the account the person picked, which the SMS may correct
+        (bankCompatible(row.bankProfileId, item.bankProfileId) || isScanPayRow(row)) &&
         !conflictingRefs(row, item) &&
         Math.abs(Number(row.timestamp) - item.timestamp) <= NOTIF_SMS_WINDOW_MS,
     )

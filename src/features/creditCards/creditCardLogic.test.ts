@@ -2,6 +2,10 @@ import assert from 'node:assert';
 import { test } from 'node:test';
 import {
   balanceForOwed,
+  cardLabel,
+  cardMatches,
+  cardNameCore,
+  cleanCardName,
   cleanDueDay,
   daysUntil,
   dueInWords,
@@ -68,4 +72,34 @@ test('nextBill: soonest card that owes and has a due day', () => {
   assert.equal(dueInWords(0), 'today');
   assert.equal(dueInWords(1), 'tomorrow');
   assert.equal(dueInWords(4), 'in 4 days');
+});
+
+test('cardLabel names a card by bank and its own name, else the bank', () => {
+  assert.strictEqual(cardLabel({ bankName: 'HDFC Bank', cardName: 'Regalia Gold' }), 'HDFC Regalia Gold');
+  assert.strictEqual(cardLabel({ bankName: 'HDFC Bank', cardName: 'hdfc Millennia' }), 'HDFC Millennia');
+  assert.strictEqual(cardLabel({ bankName: 'American Express', cardName: 'Platinum Travel' }), 'Amex Platinum Travel');
+  assert.strictEqual(cardLabel({ bankName: 'Axis Bank', cardName: null }), 'Axis Bank');
+  assert.strictEqual(cardLabel({ bankName: 'Axis Bank', cardName: '   ' }), 'Axis Bank');
+});
+
+test('cardLabel drops words that only repeat the bank or say card', () => {
+  assert.strictEqual(cardLabel({ bankName: 'Axis Bank', cardName: 'Axix Bank NEO Card' }), 'Axis NEO');
+  assert.strictEqual(cardLabel({ bankName: 'Slice', cardName: 'Slice RuPay Credit CARD' }), 'Slice RuPay');
+  assert.strictEqual(cardLabel({ bankName: 'State Bank of India', cardName: 'SBI Card SimplyCLICK' }), 'SBI Card SimplyCLICK');
+  assert.strictEqual(cardLabel({ bankName: 'HDFC Bank', cardName: 'HDFC Credit Card' }), 'HDFC Bank');
+  assert.strictEqual(cardNameCore({ bankName: 'Axis Bank', cardName: 'Axis Bank NEO Card' }), 'NEO');
+});
+
+test('cleanCardName trims and caps the name', () => {
+  assert.strictEqual(cleanCardName('  Amazon   Pay '), 'Amazon Pay');
+  assert.strictEqual(cleanCardName(''), null);
+  assert.strictEqual(cleanCardName('x'.repeat(50))?.length, 40);
+});
+
+test('cardMatches finds a card by name, bank or last 4', () => {
+  const axis = { bankName: 'Axis Bank', cardName: 'NEO', accountNumberSuffix: '4272' };
+  assert.strictEqual(cardMatches(axis, ''), true);
+  assert.strictEqual(cardMatches(axis, 'neo'), true);
+  assert.strictEqual(cardMatches(axis, 'axis 4272'), true);
+  assert.strictEqual(cardMatches(axis, 'slice'), false);
 });

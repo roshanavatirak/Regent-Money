@@ -16,6 +16,7 @@ const MARKS_KEY = 'money_cycle_salary_marks';
 const YEARLY_KEY = 'money_cycle_yearly_costs';
 const UPDATED_KEY = 'money_cycle_updated_at';
 const PLAN_KEY = 'money_cycle_salary_plan';
+const NOT_COUNTED_KEY = 'money_cycle_not_counted_tags';
 const MAX_MARKS = 36;
 
 export interface YearlyCost {
@@ -34,6 +35,8 @@ export interface MoneyCycleData {
   salaryMarks: number[];
   /** Salary plan (needs / wants / savings); null until the user sets one up or dismisses it. */
   salaryPlan?: SalaryPlan | null;
+  /** Tags switched off in Settings › What counts (ids as getCategory gives them). */
+  notCountedTags?: string[];
   updatedAt: number;
 }
 
@@ -58,6 +61,7 @@ function persist(data: MoneyCycleData) {
     mmkvStorage.setObject(MARKS_KEY, data.salaryMarks);
     mmkvStorage.setObject(YEARLY_KEY, data.yearlyCosts);
     mmkvStorage.setString(UPDATED_KEY, String(data.updatedAt));
+    mmkvStorage.setObject(NOT_COUNTED_KEY, data.notCountedTags ?? []);
     if (data.salaryPlan) mmkvStorage.setObject(PLAN_KEY, data.salaryPlan);
     else mmkvStorage.delete(PLAN_KEY);
   } catch {
@@ -66,6 +70,9 @@ function persist(data: MoneyCycleData) {
 }
 
 interface MoneyCycleStoreState extends MoneyCycleData {
+  notCountedTags: string[];
+  /** Settings › What counts: switch a tag on or off for Money in / Money out and budgets. */
+  setTagCounted: (tagId: string, counted: boolean) => void;
   markSalaryReceived: (at?: number) => void;
   undoSalaryMark: (at: number) => void;
   saveYearlyCost: (cost: YearlyCost) => void;
@@ -87,6 +94,7 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
         yearlyCosts: patch.yearlyCosts ?? s.yearlyCosts,
         salaryMarks: patch.salaryMarks ?? s.salaryMarks,
         salaryPlan: patch.salaryPlan !== undefined ? patch.salaryPlan : (s.salaryPlan ?? null),
+        notCountedTags: patch.notCountedTags ?? s.notCountedTags ?? [],
         updatedAt: Date.now(),
       };
       persist(next);
@@ -97,7 +105,13 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
     salaryMarks: load<number[]>(MARKS_KEY, []),
     yearlyCosts: load<YearlyCost[]>(YEARLY_KEY, []),
     salaryPlan: load<SalaryPlan | null>(PLAN_KEY, null),
+    notCountedTags: load<string[]>(NOT_COUNTED_KEY, []),
     updatedAt: loadNumber(UPDATED_KEY),
+    setTagCounted: (tagId, counted) =>
+      change((s) => {
+        const rest = (s.notCountedTags ?? []).filter((t) => t !== tagId);
+        return { notCountedTags: counted ? rest : [...rest, tagId] };
+      }),
     markSalaryReceived: (at = Date.now()) =>
       change((s) => {
         // One mark per day is enough.
@@ -117,6 +131,8 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
           salaryMarks: Array.isArray(data.salaryMarks) ? data.salaryMarks : [],
           // An older app version's copy has no plan field: keep this phone's plan then
           salaryPlan: data.salaryPlan !== undefined ? data.salaryPlan : (s.salaryPlan ?? null),
+          // Same for What counts: a copy without the list keeps this phone's
+          notCountedTags: Array.isArray(data.notCountedTags) ? data.notCountedTags : (s.notCountedTags ?? []),
           updatedAt: data.updatedAt,
         };
         persist(next);
@@ -125,11 +141,11 @@ export const useMoneyCycleStore = create<MoneyCycleStoreState>((set) => {
     reset: () =>
       set(() => {
         try {
-          for (const k of [MARKS_KEY, YEARLY_KEY, UPDATED_KEY, PLAN_KEY]) mmkvStorage.delete(k);
+          for (const k of [MARKS_KEY, YEARLY_KEY, UPDATED_KEY, PLAN_KEY, NOT_COUNTED_KEY]) mmkvStorage.delete(k);
         } catch {
           // Storage unavailable: memory is still cleared
         }
-        return { yearlyCosts: [], salaryMarks: [], salaryPlan: null, updatedAt: 0 };
+        return { yearlyCosts: [], salaryMarks: [], salaryPlan: null, notCountedTags: [], updatedAt: 0 };
       }),
   };
 });

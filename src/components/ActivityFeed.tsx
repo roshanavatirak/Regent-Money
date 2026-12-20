@@ -15,6 +15,7 @@ import { CategoryIcon } from './CategoryIcon';
 import { getCategory } from '../constants/categories';
 import { ActivityBank, ActivityFilter, ActivityItem, isSameFilter } from '../hooks/useActivityFeed';
 import { counterpartyName } from '../services/counterpartyService';
+import { MerchantLogo } from './MerchantLogo';
 
 /* Shared pieces for the Home "Recent" card and the All Transactions screen. */
 
@@ -194,7 +195,13 @@ export const ActivityRow = ({
         divider && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
       ]}
     >
-      <CategoryIcon category={catKey} variant="soft" size={42} style={{ marginRight: 12 }} />
+      <MerchantLogo
+        names={[tx.merchant, counterpartyName(tx), tx.upiId, tx.vpa]}
+        category={catKey}
+        variant="soft"
+        size={42}
+        style={{ marginRight: 12 }}
+      />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text
           style={[rowStyles.name, { color: colors.text, fontFamily: font?.bodySemi, fontWeight: font?.bodySemi ? undefined : '600' }]}

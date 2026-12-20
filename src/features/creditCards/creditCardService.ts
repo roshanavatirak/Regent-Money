@@ -11,6 +11,7 @@ import {
   CREDIT_CARD_ACCOUNT_TYPE,
   CREDIT_CARD_ID_PREFIX,
   balanceForOwed,
+  cleanCardName,
   cleanDueDay,
   isCreditCardProfile,
 } from './creditCardLogic';
@@ -65,6 +66,8 @@ export const useCreditCardStore = create<CreditCardState>((set) => ({
 export interface CreditCardInput {
   /** The bank that issued it ("HDFC Bank"), used for the logo. */
   bankName: string;
+  /** The card's own name ("Regalia Gold"). Required, so two cards from one bank differ. */
+  cardName: string;
   /** Last 4 digits, or ''. */
   last4: string;
   /** What is owed right now, in rupees. */
@@ -86,6 +89,8 @@ export const creditCardService = {
   async save(input: CreditCardInput, id?: string): Promise<BankProfileType> {
     const bankName = input.bankName.trim();
     if (!bankName) throw new Error('Pick the bank that issued the card.');
+    const cardName = cleanCardName(input.cardName);
+    if (!cardName) throw new Error('Enter the card name.');
     const last4 = input.last4.replace(/\D/g, '').slice(-4);
     const limit = input.creditLimit != null && input.creditLimit > 0 ? round2(input.creditLimit) : null;
     const card: BankProfileType = {
@@ -98,6 +103,7 @@ export const creditCardService = {
       smsConsent: false,
       creditLimit: limit,
       billDueDay: cleanDueDay(input.billDueDay),
+      cardName,
     };
     const res = await apiFetch('/sync/bank-profile', {
       method: 'POST',
@@ -111,6 +117,7 @@ export const creditCardService = {
         smsConsent: false,
         creditLimit: card.creditLimit,
         billDueDay: card.billDueDay,
+        cardName: card.cardName,
       }),
     });
     if (!res.ok) throw new Error(await readError(res, 'Could not save the card. Try again.'));

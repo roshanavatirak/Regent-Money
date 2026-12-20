@@ -370,11 +370,6 @@ export const TagPaymentModal: React.FC<TagPaymentModalProps> = ({
               <Text style={[styles.title, { color: ink }]}>Tag this payment</Text>
               {merchantName ? (
                 <View style={styles.payeeRow}>
-                  <View style={[styles.payeeAvatar, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#E9EFEB' }]}>
-                    <Text style={{ color: isDark ? LIME : FOREST, fontSize: 12, fontWeight: '700' }}>
-                      {merchantName.trim().charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
                   <Text style={{ color: muted, fontSize: 14 }} numberOfLines={1}>
                     {transactionType === 'credit' ? 'Received from' : 'Paid to'}{' '}
                     <Text style={{ color: ink, fontWeight: '700' }}>{merchantName}</Text>
@@ -827,13 +822,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginTop: 8,
-  },
-  payeeAvatar: {
-    width: 24,
-    height: 24,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   closeBtn: {
     width: 44,

@@ -589,6 +589,7 @@ export const syncService = {
         cashTrackingSince: Number(b.cashTrackingSince ?? b.cash_tracking_since ?? 0) || undefined,
         creditLimit: Number(b.creditLimit ?? b.credit_limit) > 0 ? Number(b.creditLimit ?? b.credit_limit) : null,
         billDueDay: Number(b.billDueDay ?? b.bill_due_day) || null,
+        cardName: (b.cardName ?? b.card_name) || null,
       }));
       // The PF account and credit cards go to their own stores; the bank store never holds them
       usePfStore.getState().setProfile(mappedBanks.find(isPfProfile) ?? null);

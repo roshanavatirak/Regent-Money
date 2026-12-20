@@ -195,3 +195,37 @@ test('a single compared cycle is always kept', () => {
   const res = monthSummary(txs, [], NOW_START, new Set(), false, dummyGetColor, { prev: win(1), hideComparison: false });
   assert.strictEqual(res.previousSpentSamePeriod, 400);
 });
+
+test('a refund comes off Money out and is never Money in; cashback is still Money in', () => {
+  const monthStart = 1000000;
+  const txs = [
+    { id: 'd1', amount: 2000, type: 'debit', category: 'shopping', timestamp: monthStart + 10 },
+    { id: 'd2', amount: 500, type: 'debit', category: 'food', timestamp: monthStart + 20 },
+  ];
+  const incomes = [
+    { id: 'r1', amount: 2000, type: 'credit', category: 'refund', timestamp: monthStart + 30 },
+    { id: 'c1', amount: 50, type: 'credit', category: 'cashback', timestamp: monthStart + 40 },
+    { id: 's1', amount: 40000, type: 'credit', category: 'salary', timestamp: monthStart + 50 },
+  ];
+  const res = monthSummary(txs, incomes, monthStart, new Set(), false, dummyGetColor);
+  assert.strictEqual(res.out, 500);
+  assert.strictEqual(res.in, 40050);
+});
+
+test('a refund bigger than this period’s spending leaves Money out at 0', () => {
+  const monthStart = 1000000;
+  const txs = [{ id: 'd1', amount: 300, type: 'debit', category: 'food', timestamp: monthStart + 10 }];
+  const incomes = [{ id: 'r1', amount: 2000, type: 'credit', category: 'Refund', timestamp: monthStart + 20 }];
+  const res = monthSummary(txs, incomes, monthStart, new Set(), false, dummyGetColor);
+  assert.strictEqual(res.out, 0);
+  assert.strictEqual(res.in, 0);
+});
+
+test('a refund still waiting for review changes nothing', () => {
+  const monthStart = 1000000;
+  const txs = [{ id: 'd1', amount: 900, type: 'debit', category: 'shopping', timestamp: monthStart + 10 }];
+  const incomes = [{ id: 'r1', amount: 900, type: 'credit', category: 'refund', status: 'needs_review', timestamp: monthStart + 20 }];
+  const res = monthSummary(txs, incomes, monthStart, new Set(), false, dummyGetColor);
+  assert.strictEqual(res.out, 900);
+  assert.strictEqual(res.in, 0);
+});

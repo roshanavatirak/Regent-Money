@@ -76,3 +76,15 @@ test('a credit waiting for review is left out of Money in until answered', () =>
   assert.strictEqual(isExcludedFromBudget(incomes[0]), true);
   assert.strictEqual(monthSummary([], incomes, monthStart, new Set(), false, getColor).in, 500);
 });
+
+test('a tag switched off in What counts is left out, its own budget still counts it', () => {
+  const off = new Set(['investment', 'office_reimbursement']);
+  assert.strictEqual(isExcludedFromBudget({ id: 'i', category: 'investment' }, undefined, { notCounted: off }), true);
+  assert.strictEqual(isExcludedFromBudget({ id: 'i2', category: 'Investments' }, undefined, { notCounted: off }), true);
+  assert.strictEqual(isExcludedFromBudget({ id: 'o', category: 'Office Reimbursement' }, undefined, { notCounted: off }), true);
+  assert.strictEqual(isExcludedFromBudget({ id: 'f', category: 'food' }, undefined, { notCounted: off }), false);
+  assert.strictEqual(
+    isExcludedFromBudget({ id: 'i3', category: 'investment' }, undefined, { notCounted: off, keepNonSpending: true }),
+    false,
+  );
+});

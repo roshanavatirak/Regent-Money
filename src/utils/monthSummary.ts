@@ -1,5 +1,6 @@
 import { toMinor, fromMinor } from './money';
 import { isExcludedFromBudget, spendAmount } from './budget';
+import { isRefundCategory } from '../constants/nonSpendingCategories';
 import type { DashboardCategory } from '../navigation/HomeDashboard';
 
 const toLabel = (key: string): string =>
@@ -151,11 +152,34 @@ export function monthSummary(
     }
   }
 
+  // A refund or reversed payment gives back money already counted in Money out: it comes off
+  // Money out (this period, and the periods it's compared with) and is never Money in.
+  let refundMinor = 0;
+  const prevRefunds = windows.map(() => 0);
+  for (const inc of incomes) {
+    if (!inc || inc.isDeleted || !isRefundCategory(inc.category) || isExcludedFromBudget(inc)) continue;
+    if (activeBankIds.size > 0 && inc.bankProfileId && !activeBankIds.has(inc.bankProfileId)) continue;
+    const ts = Number(inc.timestamp);
+    if (options?.end !== undefined && ts > options.end) continue;
+    const m = Math.abs(toMinor(inc.amount));
+    if (ts >= monthStart) refundMinor += m;
+    else if (!isEarlyMonth) {
+      windows.forEach((w, i) => {
+        if (ts >= w.start && ts <= w.end) prevRefunds[i] += m;
+      });
+    }
+  }
+  outMinor = Math.max(0, outMinor - refundMinor);
+  windows.forEach((_, i) => {
+    prevTotals[i] = Math.max(0, prevTotals[i] - prevRefunds[i]);
+  });
+
   const isWindfall = windfallChecker(incomes);
   for (const inc of incomes) {
     if (
       !inc ||
       inc.isDeleted ||
+      isRefundCategory(inc.category) ||
       Number(inc.timestamp) < monthStart ||
       (options?.end !== undefined && Number(inc.timestamp) > options.end) ||
       isExcludedFromBudget(inc)

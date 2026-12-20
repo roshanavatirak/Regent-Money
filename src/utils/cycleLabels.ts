@@ -45,6 +45,25 @@ export interface CycleExtras {
 const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`;
 const dayMonth = (ts: number) => new Date(ts).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 
+/**
+ * The period Money in / Money out add up, for the divider above them on Home:
+ * "December so far", "Since 15 Nov" (salary, weekly, every two weeks: since the last pay),
+ * "Last 30 days" (irregular pay). No end date: the day before next payday ("1 Dec – 30 Dec"
+ * for month-end salary) read as a mistake.
+ */
+export function flowPeriodLabel(cycle: Pick<MoneyCycle, 'mode' | 'start'>): string {
+  switch (cycle.mode) {
+    case 'calendar':
+      return `${new Date(cycle.start).toLocaleDateString('en-IN', { month: 'long' })} so far`;
+    case 'salary':
+    case 'weekly':
+    case 'fortnightly':
+      return `Since ${dayMonth(cycle.start)}`;
+    case 'rolling':
+      return 'Last 30 days';
+  }
+}
+
 /** Wording per kind of cycle. */
 const WORDS: Record<MoneyCycle['mode'], { label: string; previous: string; next: string; unit: string }> = {
   calendar: { label: 'this month', previous: 'last month', next: 'month', unit: 'month' },

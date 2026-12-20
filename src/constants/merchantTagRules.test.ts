@@ -102,7 +102,8 @@ test('payments to people become Sent; businesses named after people do not', () 
 test('money coming in', () => {
   assert.strictEqual(creditTag('ACME', 'by NEFT from ACME - SALARY OCT'), 'salary');
   assert.strictEqual(creditTag('x', '', true), 'salary');
-  assert.strictEqual(creditTag('Refund', 'credited towards Refund from AMAZON'), 'cashback');
+  assert.strictEqual(creditTag('Refund', 'credited towards Refund from AMAZON'), 'refund');
+  assert.strictEqual(creditTag('HDFC', 'Rs 250 cashback credited'), 'cashback');
   assert.strictEqual(creditTag('Credits', 'interest of Rs 120.00 has been credited'), 'interest');
   assert.strictEqual(creditTag('rahulsharma', 'credited from VPA rahulsharma@okaxis'), 'money_received');
 });

@@ -5,6 +5,8 @@
 // accounts already nets card dues out. The phone keeps cards out of the bank store (like PF):
 // no bank list, account picker, budget or SMS matcher sees them.
 
+import { shortFor } from './issuers';
+
 export const CREDIT_CARD_ACCOUNT_TYPE = 'Credit Card';
 export const CREDIT_CARD_ID_PREFIX = 'cc_';
 
@@ -15,6 +17,7 @@ export interface CreditCardLike {
   currentBalance?: number | string | null;
   creditLimit?: number | null;
   billDueDay?: number | null;
+  cardName?: string | null;
 }
 
 /** True for a credit card account. */
@@ -47,6 +50,52 @@ export const limitUsedPercent = (cards: CreditCardLike[]): number | null => {
 
 /** Stored balance for an amount owed: owing ₹5,000 is stored as -5000. */
 export const balanceForOwed = (owed: number): number => round2(-Math.max(0, Number(owed) || 0));
+
+/** A card name as typed: trimmed, single-spaced, at most 40 characters, or null. */
+export const cleanCardName = (v: unknown): string | null => {
+  const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  return s || null;
+};
+
+const escapeRe = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * A card's own name without the words that only repeat the bank or say "card": "Axis Bank NEO
+ * Card" on Axis is "NEO", "Slice RuPay Credit Card" on Slice is "RuPay". Null when nothing is left.
+ */
+export const cardNameCore = (c: { bankName?: string | null; cardName?: string | null }): string | null => {
+  let s = cleanCardName(c.cardName);
+  if (!s) return null;
+  const bankWords = [String(c.bankName || ''), shortFor(String(c.bankName || ''))]
+    .join(' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !/^(of|the|and)$/i.test(w));
+  s = s.replace(/\b[\w&.-]+\s+bank\b/gi, ' ').replace(/\bbank\b/gi, ' ');
+  for (const w of bankWords) s = s.replace(new RegExp(`(^|\\s)${escapeRe(w)}(?=\\s|$)`, 'gi'), ' ');
+  s = s.replace(/\b(credit\s+)?card\s*$/i, ' ').replace(/\s+/g, ' ').trim();
+  return s || null;
+};
+
+/**
+ * How a card is named in lists: "HDFC Regalia Gold", "Axis NEO". Cards added before names (or whose
+ * name only repeats the bank) show the bank, as they always did.
+ */
+export const cardLabel = (c: { bankName?: string | null; cardName?: string | null }): string => {
+  const bank = String(c.bankName || '').trim();
+  const core = cardNameCore(c);
+  return core ? `${shortFor(bank) || bank} ${core}`.trim() : bank;
+};
+
+/** True when a card matches what was typed in search: its name, bank or last 4 digits. */
+export const cardMatches = (
+  c: { bankName?: string | null; cardName?: string | null; accountNumberSuffix?: string | null },
+  query: string,
+): boolean => {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = [cardLabel(c), c.bankName, c.cardName, c.accountNumberSuffix].filter(Boolean).join(' ').toLowerCase();
+  return words.every((w) => text.includes(w));
+};
 
 /** A due day as typed: 1-31, or null. */
 export const cleanDueDay = (v: unknown): number | null => {

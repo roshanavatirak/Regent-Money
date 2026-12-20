@@ -188,6 +188,7 @@ class NotificationSyncWorker(context: Context, params: WorkerParameters) : Worke
                 if (suffix.isNotBlank()) append(" ••").append(suffix)
             }
         }
-        TransactionAlert.show(applicationContext, title, bodyText)
+        val link = TransactionAlert.linkFor(if (res.isNull("id")) null else res.optString("id"), res.optString("ledger"))
+        TransactionAlert.show(applicationContext, title, bodyText, link)
     }
 }

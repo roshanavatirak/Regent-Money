@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { mmkvStorage } from '../db/mmkv';
 import { shouldRemoveTxnEntry } from '../utils/peerReconcile';
-import { mergeContactKeys, buildCounterpartyIndex, resolveCounterparty } from '../services/counterpartyResolver';
+import { mergeContactKeys, buildCounterpartyIndex, resolveCounterparty, findContactByName } from '../services/counterpartyResolver';
 import type { PeerLedgerDoc, Tombstone } from '../utils/peerLedgerMerge';
 import {
   Contact,
@@ -40,6 +40,11 @@ export interface PeerState {
   deleteContact: (id: string) => void;
   findOrCreateContact: (nameOrVpa: string) => Contact;
   mergeContacts: (targetContactId: string, sourceContactId: string) => void;
+  /**
+   * Undo of a merge: puts these contacts back as they were (added again if merged away, their
+   * tombstone lifted) and gives each entry in `entryOwners` back to its contact.
+   */
+  restoreContacts: (contacts: Contact[], entryOwners: Record<string, string>) => void;
 
   // Entry actions
   addPeerEntry: (entry: Omit<PeerEntry, 'id' | 'createdAt' | 'updatedAt'>) => PeerEntry;
@@ -198,14 +203,14 @@ export const usePeerStore = create<PeerState>((set, get) => ({
     const isVpa = raw.includes('@');
     const cleaned = cleanPayeeName(raw);
     const lowerRaw = raw.toLowerCase();
-    const lowerClean = cleaned.toLowerCase();
 
-    // Check exact VPA or alias or display name match
-    const existing = get().contacts.find((c) => {
-      if (isVpa && c.upiIds.some((v) => v.toLowerCase() === lowerRaw)) return true;
-      if (c.displayName.toLowerCase() === lowerClean) return true;
-      return c.aliases.some((a) => a.toLowerCase() === lowerRaw || a.toLowerCase() === lowerClean);
-    });
+    // A UPI ID they paid from before, else the one shared name rule (capitals and dots don't matter)
+    const existing =
+      (isVpa ? get().contacts.find((c) => c.upiIds.some((v) => v.toLowerCase() === lowerRaw)) : undefined) ??
+      findContactByName(get().contacts, cleaned) ??
+      (isVpa ? undefined : findContactByName(get().contacts, raw)) ??
+      // Placeholder names ("Friend") have no normalised form: match them as typed
+      get().contacts.find((c) => c.displayName.toLowerCase() === cleaned.toLowerCase());
 
     if (existing) {
       // Add VPA to existing contact if not already recorded
@@ -254,6 +259,24 @@ export const usePeerStore = create<PeerState>((set, get) => ({
     mmkvStorage.setObject('cache_peer_entries', updatedEntries);
     set({ contacts: updatedContacts, entries: updatedEntries });
     get().addTombstone('contact', sourceContactId);
+  },
+
+  restoreContacts: (restored, entryOwners) => {
+    const now = Date.now();
+    // Newer than the tombstone, so a sync keeps them (see peerLedgerMerge)
+    const back = new Map(restored.map((c) => [c.id, { ...c, updatedAt: now }]));
+    const contacts = [
+      ...get().contacts.map((c) => back.get(c.id) ?? c),
+      ...[...back.values()].filter((c) => !get().contacts.some((x) => x.id === c.id)),
+    ];
+    const entries = get().entries.map((e) =>
+      entryOwners[e.id] && entryOwners[e.id] !== e.contactId ? { ...e, contactId: entryOwners[e.id], updatedAt: now } : e
+    );
+    const tombstones = get().tombstones.filter((t) => !(t.kind === 'contact' && back.has(t.id)));
+    mmkvStorage.setObject('cache_peer_contacts', contacts);
+    mmkvStorage.setObject('cache_peer_entries', entries);
+    mmkvStorage.setObject('cache_peer_tombstones', tombstones);
+    set({ contacts, entries, tombstones });
   },
 
   addPeerEntry: (entryData) => {

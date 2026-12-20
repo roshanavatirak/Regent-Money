@@ -86,6 +86,10 @@ export class User {
   @Column({ name: 'money_cycle_data', type: 'text', nullable: true })
   moneyCycleData?: string | null;
 
+  /** Subscriptions and their reminder settings (JSON, see users/subscriptions-data.ts). */
+  @Column({ name: 'subscriptions_data', type: 'text', nullable: true })
+  subscriptionsData?: string | null;
+
   @Column({ name: 'terms_accepted', type: 'boolean', default: false, nullable: true })
   termsAccepted?: boolean;
 

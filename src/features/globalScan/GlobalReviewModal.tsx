@@ -40,7 +40,7 @@ import {
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
 const OUT_CATS = ['food', 'groceries', 'shopping', 'transport', 'bills', 'entertainment', 'medical', 'miscellaneous'];
-const IN_CATS = ['salary', 'money_received', 'investment', 'cashback', 'interest', 'self_transfer'];
+const IN_CATS = ['salary', 'money_received', 'investment', 'cashback', 'refund', 'interest', 'self_transfer'];
 
 const money = (n: number) => `₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const rowDate = (i: Pick<ReviewItem, 'date' | 'time'>) => {

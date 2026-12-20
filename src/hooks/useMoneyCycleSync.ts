@@ -4,7 +4,7 @@ import { useMoneyCycleStore, type MoneyCycleData } from '../store/moneyCycleStor
 import { authService } from '../services/authService';
 
 /**
- * Keeps yearly costs and "Salary received" marks in step with the profile on the server:
+ * Keeps yearly costs, "Salary received" marks and What counts in step with the profile on the server:
  * takes the server copy when it is newer, and sends this phone's copy after it changes.
  * Mount once while signed in (Home does).
  */
@@ -29,9 +29,10 @@ export function useMoneyCycleSync(): void {
     if (serverData && serverData.updatedAt >= updatedAt) return;
     if (sentAt.current === updatedAt) return;
     const id = setTimeout(() => {
-      const { yearlyCosts, salaryMarks, salaryPlan, updatedAt: at } = useMoneyCycleStore.getState();
+      const { yearlyCosts, salaryMarks, salaryPlan, notCountedTags, updatedAt: at } = useMoneyCycleStore.getState();
       sentAt.current = at;
-      authService.updateProfile({ moneyCycleData: { yearlyCosts, salaryMarks, salaryPlan: salaryPlan ?? null, updatedAt: at } }).catch(() => {
+      authService
+        .updateProfile({ moneyCycleData: { yearlyCosts, salaryMarks, salaryPlan: salaryPlan ?? null, notCountedTags, updatedAt: at } }).catch(() => {
         sentAt.current = 0; // try again on the next change or launch
       });
     }, 1500);

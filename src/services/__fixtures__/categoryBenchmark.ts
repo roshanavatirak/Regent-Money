@@ -94,7 +94,7 @@ ALL_BRANDS.forEach((b, i) => {
 });
 
 /* ---- 4. Every category word ---- */
-const CREDIT_WORD_CATEGORIES = new Set(['salary', 'cashback', 'interest']);
+const CREDIT_WORD_CATEGORIES = new Set(['salary', 'cashback', 'refund', 'interest']);
 for (const [category, words] of CATEGORY_WORDS) {
   words.forEach((w, i) => {
     const hindi = /[ऀ-ॿ]/.test(w);

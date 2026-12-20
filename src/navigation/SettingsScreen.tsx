@@ -30,7 +30,7 @@ import { setVoiceNamesAsSaid, voiceNamesAsSaid } from '../features/voice/voiceSe
 
 type ThemeMode = 'light' | 'dark' | 'system';
 type FeatherName = keyof typeof Feather.glyphMap;
-type Tone = 'mint' | 'blue' | 'amber' | 'lilac' | 'coral' | 'danger';
+export type Tone = 'mint' | 'blue' | 'amber' | 'lilac' | 'coral' | 'danger' | 'neutral';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
@@ -72,6 +72,7 @@ const getPalette = (colors: any, isDark: boolean) => ({
     lilac: isDark ? { bg: 'rgba(167, 139, 250, 0.18)', fg: '#C4B5FD' } : { bg: '#EDE7FF', fg: '#3E2A8C' },
     coral: isDark ? { bg: 'rgba(255, 138, 107, 0.18)', fg: '#FFB29E' } : { bg: '#FFE3D6', fg: '#A63A12' },
     danger: isDark ? { bg: 'rgba(255, 138, 107, 0.18)', fg: '#FF8A6B' } : { bg: '#FDE4DF', fg: '#B42E17' },
+    neutral: isDark ? { bg: 'rgba(250, 251, 252, 0.08)', fg: 'rgba(250, 251, 252, 0.66)' } : { bg: '#EEF3F0', fg: '#5B6B63' },
   } as Record<Tone, { bg: string; fg: string }>,
 });
 
@@ -83,10 +84,10 @@ const getFonts = () => ({
 });
 
 /** Uses the loaded font family, or falls back to a system weight. */
-const ff = (family: string | undefined, weight: '500' | '600' | '700' | '800') =>
+export const ff = (family: string | undefined, weight: '500' | '600' | '700' | '800') =>
   family ? { fontFamily: family } : { fontWeight: weight };
 
-const useSettingsTheme = () => {
+export const useSettingsTheme = () => {
   const { colors, isDark } = useTheme();
   const p = useMemo(() => getPalette(colors, isDark), [colors, isDark]);
   const font = getFonts();
@@ -97,7 +98,7 @@ const useSettingsTheme = () => {
 /* Building blocks                                                     */
 /* ------------------------------------------------------------------ */
 
-const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
+export const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => {
   const { p, font } = useSettingsTheme();
   return (
     <View style={styles.section}>
@@ -122,7 +123,7 @@ type RowProps = {
   isLast?: boolean;
 };
 
-const Row: React.FC<RowProps> = ({
+export const Row: React.FC<RowProps> = ({
   icon,
   tone,
   title,
@@ -672,6 +673,18 @@ export const SettingsScreen: React.FC = () => {
               isLast
             />
           )}
+        </Section>
+
+        <Section title="Money">
+          <Row
+            icon="sliders"
+            tone="mint"
+            title="What counts"
+            subtitle="Choose what Money in and out include"
+            onPress={() => navigation.navigate('WhatCounts')}
+            showChevron
+            isLast
+          />
         </Section>
 
         {isAndroid && (

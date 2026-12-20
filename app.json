@@ -3,8 +3,8 @@
     "name": "Regent Money",
     "slug": "regent-money",
     "scheme": "regentmoney",
-    "version": "1.0.70",
-    "runtimeVersion": "1.0.70",
+    "version": "1.0.71",
+    "runtimeVersion": "1.0.71",
     "orientation": "default",
     "icon": "./assets/appicon.png",
     "notification": {
@@ -30,7 +30,6 @@
         "android.permission.POST_NOTIFICATIONS"
       ],
       "blockedPermissions": [
-        "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.READ_MEDIA_IMAGES",
@@ -47,7 +46,7 @@
       ],
       "predictiveBackGestureEnabled": false,
       "package": "com.regentmoney",
-      "versionCode": 155,
+      "versionCode": 156,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#04190F"
@@ -74,6 +73,15 @@
     },
     "plugins": [
       "expo-font",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Regent Money to use the camera to scan UPI QR codes.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
       "./plugins/withExcludeSupport",
       [
         "expo-local-authentication",

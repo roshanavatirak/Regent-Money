@@ -419,3 +419,66 @@ export function suggestContacts(contacts: Contact[], printedName: string, active
     .sort((a, b) => b.score - a.score || (b.c.updatedAt ?? 0) - (a.c.updatedAt ?? 0))
     .map((s) => s.c);
 }
+
+/**
+ * The one "is this person already here?" rule for every way a person gets added: the contact
+ * one of whose names is exactly this name once normalised ("GAURI SURESH KUTARMA" finds
+ * "Gauri Suresh Kutarma"). The name they were given wins over a name the bank printed; then
+ * the most recently used. Undefined when no one has it.
+ */
+export function findContactByName(contacts: Contact[], name: string, kind?: Contact['kind']): Contact | undefined {
+  const n = normalizeName(name);
+  if (!n) return undefined;
+  const sameKind = (c: Contact) => !kind || (c.kind ?? 'person') === kind;
+  const byRecent = (a: Contact, b: Contact) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  const given = contacts.filter((c) => sameKind(c) && normalizeName(c.displayName) === n).sort(byRecent);
+  if (given.length) return given[0];
+  return contacts.filter((c) => sameKind(c) && contactNames(c).includes(n)).sort(byRecent)[0];
+}
+
+/** "gauri@okaxis" / "Acct ••4821" / "Phone ••3210": the strongest way the bank showed them, or ''. */
+export function contactKeyLabel(c: Contact): string {
+  const keys = contactKeys(c);
+  const vpa = keys.find((k) => k.type === 'vpa');
+  if (vpa) return vpa.value;
+  const acct = keys.find((k) => k.type === 'acct');
+  if (acct) return `Acct ••${acct.value}`;
+  const phone = keys.find((k) => k.type === 'phone');
+  return phone ? `Phone ••${phone.value.slice(-4)}` : '';
+}
+
+const strongKeyIds = (c: Contact) =>
+  new Set(contactKeys(c).filter((k) => STRONG_TYPES.has(k.type)).map((k) => keyId(k.type, k.value)));
+
+/**
+ * People who may be the same as `anchorName` (or `anchor`), for "3 names look like one person".
+ *   sure:  the anchor itself, the same name told apart only by spelling or capitals
+ *          (nameSimilarity 2–3), or a shared UPI ID, account or phone. Ticked to start with.
+ *   maybe: the same first name and nothing more ("Gauri"). Shown, never ticked: it could be
+ *          someone else.
+ * Only people of the anchor's kind; a different first name never shows without a shared key.
+ */
+export function findLookAlikes(
+  contacts: Contact[],
+  anchorName: string,
+  anchor?: Contact | null,
+): { sure: Contact[]; maybe: Contact[] } {
+  const names = new Set([normalizeName(anchorName), ...(anchor ? contactNames(anchor) : [])].filter(Boolean));
+  const kind = anchor?.kind ?? 'person';
+  const anchorKeys = anchor ? strongKeyIds(anchor) : new Set<string>();
+  const sure: Contact[] = [];
+  const maybe: Contact[] = [];
+  for (const c of contacts) {
+    if ((c.kind ?? 'person') !== kind) continue;
+    if (anchor && c.id === anchor.id) {
+      sure.unshift(c);
+      continue;
+    }
+    let best = 0;
+    for (const a of names) for (const b of contactNames(c)) best = Math.max(best, nameSimilarity(a, b));
+    const sharesKey = anchorKeys.size > 0 && [...strongKeyIds(c)].some((k) => anchorKeys.has(k));
+    if (best >= 2 || sharesKey) sure.push(c);
+    else if (best === 1) maybe.push(c);
+  }
+  return { sure, maybe };
+}

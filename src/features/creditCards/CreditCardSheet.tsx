@@ -1,10 +1,11 @@
-// Add a credit card, or change / remove one (design "1 · Live card preview", canvas
+// Add a credit card, or change one (removing is in the card's options) (design "1 · Live card preview", canvas
 // "Regent Money – Credit cards on Money tab"). A card at the top shows what is being added and
-// fills in as the user types; below it are the top issuers and Other, which asks for the card's name.
+// fills in as the user types, in the issuer's colours; below it are the top issuers and Other, which
+// asks who issued it. Every card has its own name, so two cards from one bank can be told apart.
 // Built on KeyboardSheetModal because it has text fields (scripts/check-keyboard-safety.mjs).
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Font from 'expo-font';
@@ -14,39 +15,19 @@ import { ALL_BANKS_SORTED, bankBrandColor, getBankCode } from '../../constants/b
 import { BankProfileType, useTheme } from '../../store';
 import { creditCardService } from './creditCardService';
 import { cleanDueDay, owedOn } from './creditCardLogic';
+import { CreditCardPreview, cardPalette } from './CreditCardPreview';
+import { ISSUERS, issuerFor, sameName, shortFor } from './issuers';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
-const CORAL_DEEP = '#8C2D12';
 
-/** The banks that issue most cards in India. `name` is what is saved. */
-const ISSUERS: { name: string; short: string; color: string }[] = [
-  { name: 'HDFC Bank', short: 'HDFC', color: '#004C8F' },
-  { name: 'State Bank of India', short: 'SBI Card', color: '#1F4E9D' },
-  { name: 'ICICI Bank', short: 'ICICI', color: '#9E1B32' },
-  { name: 'Axis Bank', short: 'Axis', color: '#861F41' },
-  { name: 'American Express', short: 'Amex', color: '#1F5FA8' },
-  { name: 'Kotak Mahindra Bank', short: 'Kotak', color: '#C8102E' },
-  { name: 'IDFC FIRST Bank', short: 'IDFC First', color: '#9C1D26' },
-  { name: 'AU Small Finance Bank', short: 'AU Bank', color: '#B4501C' },
-  { name: 'RBL Bank', short: 'RBL', color: '#21409A' },
-  { name: 'IndusInd Bank', short: 'IndusInd', color: '#7A1C38' },
-  { name: 'HSBC', short: 'HSBC', color: '#B00010' },
-  { name: 'Standard Chartered', short: 'StanChart', color: '#006A9E' },
-  { name: 'Yes Bank', short: 'Yes Bank', color: '#00518F' },
-  { name: 'Federal Bank', short: 'Federal', color: '#A86E00' },
-  { name: 'Bank of Baroda', short: 'BOB', color: '#B54708' },
-];
-
-const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 /** Shown as tiles, two rows of five with Other last. Any other bank is under Other or All banks. */
 const TOP_ISSUERS = ['HDFC', 'SBI Card', 'ICICI', 'Axis', 'Kotak', 'Amex', 'IDFC First', 'IndusInd', 'RBL'].flatMap((short) =>
   ISSUERS.filter((i) => i.short === short),
 );
 const isTopIssuer = (name: string) => TOP_ISSUERS.some((i) => sameName(i.name, name));
 /** The card's colour: the issuer's, else the bank's brand colour. */
-const colorFor = (name: string) => ISSUERS.find((i) => sameName(i.name, name))?.color ?? bankBrandColor(name);
-const shortFor = (name: string) => ISSUERS.find((i) => sameName(i.name, name))?.short ?? name.trim();
+export const colorFor = (name: string) => issuerFor(name)?.color ?? bankBrandColor(name);
 
 /** "Add HDFC card", "Add SBI Card", "Add OneCard" (never "card card"). */
 const addLabel = (short: string) => (/card$/i.test(short) ? `Add ${short}` : `Add ${short} card`);
@@ -61,7 +42,7 @@ const initials = (name: string) =>
     .toUpperCase() || '₹';
 
 /** The bank's logo, or its initials on its colour when the app has no logo for it (Amex, HSBC…). */
-function IssuerLogo({ name, size }: { name: string; size: number }) {
+export function IssuerLogo({ name, size }: { name: string; size: number }) {
   const code = getBankCode(name);
   if (hasBankLogo(code, name)) return <BankIcon code={code} name={name} size={size} />;
   return (
@@ -94,8 +75,10 @@ export function CreditCardSheet({
   const { colors, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const [bankName, setBankName] = useState('');
-  /** Other is chosen: the card's name is typed. */
+  /** Other is chosen: the issuer's name is typed. */
   const [other, setOther] = useState(false);
+  /** The card's own name ("Regalia Gold"). Required. */
+  const [cardName, setCardName] = useState('');
   const [last4, setLast4] = useState('');
   const [owed, setOwed] = useState('');
   const [limit, setLimit] = useState('');
@@ -111,6 +94,7 @@ export function CreditCardSheet({
     const name = card?.bankName ?? ISSUERS[0].name;
     setBankName(name);
     setOther(!isTopIssuer(name));
+    setCardName(card?.cardName ?? '');
     setLast4(card?.accountNumberSuffix ?? '');
     setOwed(card ? String(owedOn(card) || '') : '');
     setLimit(card?.creditLimit ? String(card.creditLimit) : '');
@@ -146,10 +130,16 @@ export function CreditCardSheet({
   const owedN = owed.trim() === '' ? 0 : num(owed);
   const limitN = limit.trim() === '' ? null : num(limit);
   const day = cleanDueDay(dueDay);
-  const cardColor = bankName.trim() ? colorFor(bankName) : FOREST;
+  const short = shortFor(bankName);
+  const palette = useMemo(
+    () => cardPalette(other ? '' : short, bankName.trim() ? colorFor(bankName) : null),
+    [other, short, bankName],
+  );
+  const ready = !!bankName.trim() && !!cardName.trim();
 
   const save = async () => {
-    if (!bankName.trim()) return setError('Enter the card name.');
+    if (!bankName.trim()) return setError('Enter who issued the card.');
+    if (!cardName.trim()) return setError('Enter the card name.');
     if (last4 && !/^\d{4}$/.test(last4)) return setError('Last 4 digits should be 4 numbers.');
     if (!Number.isFinite(owedN) || owedN < 0) return setError('Enter what you owe on the card, or 0.');
     if (limitN !== null && (!Number.isFinite(limitN) || limitN <= 0)) return setError('Enter the card limit, or leave it empty.');
@@ -157,33 +147,12 @@ export function CreditCardSheet({
     setBusy(true);
     setError('');
     try {
-      await creditCardService.save({ bankName, last4, owed: owedN, creditLimit: limitN, billDueDay: day }, card?.id);
+      await creditCardService.save({ bankName, cardName, last4, owed: owedN, creditLimit: limitN, billDueDay: day }, card?.id);
       onClose();
     } catch (e: any) {
       setError(e?.message || 'Could not save the card. Try again.');
       setBusy(false);
     }
-  };
-
-  const remove = () => {
-    if (!card) return;
-    Alert.alert('Remove this card?', 'It will no longer show on Money. You can add it again later.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: async () => {
-          setBusy(true);
-          try {
-            await creditCardService.remove(card.id);
-            onClose();
-          } catch (e: any) {
-            setError(e?.message || 'Could not remove the card. Try again.');
-            setBusy(false);
-          }
-        },
-      },
-    ]);
   };
 
   const tile = (
@@ -230,35 +199,18 @@ export function CreditCardSheet({
   );
 
   const preview = (
-    <View style={[s.card, { backgroundColor: cardColor }]}>
-      <View style={s.cardTop}>
-        <View style={s.cardBank}>
-          <View style={s.cardLogo}>
-            <IssuerLogo name={bankName} size={26} />
-          </View>
-          <Text style={s.cardBankName} numberOfLines={1}>
-            {shortFor(bankName) || 'Your card'}
-          </Text>
-        </View>
-        <Text style={s.cardKind}>CREDIT</Text>
-      </View>
-      <View style={s.chip} />
-      <Text style={s.cardNumber}>•••• •••• •••• {last4.padEnd(4, '•')}</Text>
-      <View style={s.cardFacts}>
-        <View>
-          <Text style={s.factLabel}>YOU OWE</Text>
-          <Text style={s.factValue}>{Number.isFinite(owedN) ? inr(owedN) : '—'}</Text>
-        </View>
-        <View>
-          <Text style={s.factLabel}>LIMIT</Text>
-          <Text style={s.factValue}>{limitN && Number.isFinite(limitN) ? inr(limitN) : '—'}</Text>
-        </View>
-        <View>
-          <Text style={s.factLabel}>BILL DUE</Text>
-          <Text style={s.factValue}>{day ? ordinal(day) : '—'}</Text>
-        </View>
-      </View>
-    </View>
+    <CreditCardPreview
+      palette={palette}
+      logo={<IssuerLogo name={bankName} size={26} />}
+      bankLabel={short || 'Your card'}
+      cardName={cardName}
+      last4={last4}
+      facts={[
+        { label: 'YOU OWE', value: Number.isFinite(owedN) ? inr(owedN) : '—' },
+        { label: 'LIMIT', value: limitN && Number.isFinite(limitN) ? inr(limitN) : '—' },
+        { label: 'BILL DUE', value: day ? ordinal(day) : '—' },
+      ]}
+    />
   );
 
   const picker = (
@@ -337,7 +289,7 @@ export function CreditCardSheet({
 
       {other ? (
         <View style={[s.tile, s.nameTile, { backgroundColor: tileBg, borderColor: line }]}>
-          <Text style={[s.tileLabel, { color: muted }]}>Card name</Text>
+          <Text style={[s.tileLabel, { color: muted }]}>Issued by</Text>
           <View style={s.tileRow}>
             <TextInput
               value={bankName}
@@ -349,12 +301,30 @@ export function CreditCardSheet({
               autoCorrect={false}
               maxLength={40}
               editable={!busy}
-              accessibilityLabel="Card name"
+              accessibilityLabel="Issued by"
               style={[s.tileValue, s.tileInput, { color: ink }]}
             />
           </View>
         </View>
       ) : null}
+
+      <View style={[s.tile, s.nameTile, { backgroundColor: tileBg, borderColor: line }]}>
+        <Text style={[s.tileLabel, { color: muted }]}>Card name</Text>
+        <View style={s.tileRow}>
+          <TextInput
+            value={cardName}
+            onChangeText={setCardName}
+            placeholder="e.g. Regalia Gold"
+            placeholderTextColor={isDark ? '#5E7468' : '#9DB5A8'}
+            autoCapitalize="words"
+            autoCorrect={false}
+            maxLength={40}
+            editable={!busy}
+            accessibilityLabel="Card name"
+            style={[s.tileValue, s.tileInput, { color: ink }]}
+          />
+        </View>
+      </View>
 
       <View style={s.grid}>
         {tile('Last 4 digits', last4, (v) => setLast4(v.replace(/\D/g, '')), { placeholder: '1234', maxLength: 4, spaced: true })}
@@ -374,21 +344,17 @@ export function CreditCardSheet({
 
       <Pressable
         onPress={save}
-        disabled={busy}
+        disabled={busy || !ready}
         accessibilityRole="button"
-        style={({ pressed }) => [s.save, { backgroundColor: FOREST, opacity: pressed || busy ? 0.85 : 1 }]}
+        accessibilityState={{ disabled: busy || !ready }}
+        style={({ pressed }) => [s.save, { backgroundColor: FOREST, opacity: !ready ? 0.4 : pressed || busy ? 0.85 : 1 }]}
       >
         {busy ? (
           <ActivityIndicator color={LIME} />
         ) : (
-          <Text style={[s.saveText, { color: LIME }]} numberOfLines={1}>{card ? 'Save' : addLabel(shortFor(bankName) || 'credit')}</Text>
+          <Text style={[s.saveText, { color: LIME }]} numberOfLines={1}>{card ? 'Save' : addLabel(short || 'credit')}</Text>
         )}
       </Pressable>
-      {card ? (
-        <Pressable onPress={remove} disabled={busy} accessibilityRole="button" style={s.remove}>
-          <Text style={[s.removeText, { color: isDark ? '#FF9F87' : CORAL_DEEP }]}>Remove card</Text>
-        </Pressable>
-      ) : null}
     </View>
   );
 
@@ -410,18 +376,6 @@ const s = StyleSheet.create({
   pickHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
   title: { fontSize: 22, letterSpacing: -0.3 },
   iconBtn: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-
-  card: { minHeight: 196, borderRadius: 22, paddingHorizontal: 20, paddingVertical: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
-  cardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cardBank: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  cardLogo: { width: 30, height: 30, borderRadius: 8, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  cardBankName: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', flexShrink: 1 },
-  cardKind: { color: 'rgba(255,255,255,0.8)', fontSize: 11, fontWeight: '700', letterSpacing: 0.8 },
-  chip: { width: 40, height: 30, borderRadius: 6, backgroundColor: '#D9C27A', marginTop: 18 },
-  cardNumber: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', letterSpacing: 2.5, marginTop: 12 },
-  cardFacts: { flexDirection: 'row', gap: 24, marginTop: 10 },
-  factLabel: { color: 'rgba(255,255,255,0.72)', fontSize: 10, fontWeight: '700', letterSpacing: 0.6 },
-  factValue: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', marginTop: 2 },
 
   rowHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18 },
   rowTitle: { fontSize: 13.5, fontWeight: '800' },
@@ -445,8 +399,6 @@ const s = StyleSheet.create({
   error: { fontSize: 13, fontWeight: '600', marginTop: 12 },
   save: { height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginTop: 18, paddingHorizontal: 20 },
   saveText: { fontSize: 16, fontWeight: '800' },
-  remove: { height: 48, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
-  removeText: { fontSize: 15, fontWeight: '700' },
 
   search: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 48, borderRadius: 24, borderWidth: 1, paddingHorizontal: 14, marginBottom: 6 },
   searchInput: { flex: 1, fontSize: 15, fontWeight: '600', paddingVertical: 0 },

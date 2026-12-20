@@ -10,10 +10,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import * as Font from 'expo-font';
 import { useTheme } from '../store';
+import { useMoneyCycleStore } from '../store/moneyCycleStore';
 import { getCategory } from '../constants/categories';
 import { ActivityFilterChips, ActivityRow, ActivityFonts, relativeDay } from '../components/ActivityFeed';
 import { ActivityFilter, ActivityItem, filterActivity, useActivityFeed } from '../hooks/useActivityFeed';
 import { isExcludedFromBudget } from '../utils/budget';
+import { isRefundCategory } from '../constants/nonSpendingCategories';
 
 const formatINR = (value: number) =>
   `₹${Math.abs(value).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
@@ -41,17 +43,22 @@ export const AllTransactionsScreen = () => {
   const isBankFilter = typeof filter !== 'string';
   const filtered = useMemo(() => filterActivity(items, filter), [items, filter]);
 
+  // Tags switched off in Settings › What counts change the totals
+  const notCountedTags = useMoneyCycleStore((st) => st.notCountedTags);
   const totals = useMemo(() => {
     let moneyIn = 0;
     let moneyOut = 0;
+    let refunds = 0;
     for (const tx of filtered) {
       if (isExcludedFromBudget(tx)) continue;
       const amt = Math.abs(parseFloat(String(tx.amount)) || 0);
-      if (tx.type === 'credit') moneyIn += amt;
+      // A refund comes off Money out; it isn't Money in
+      if (tx.type === 'credit' && isRefundCategory(tx.category)) refunds += amt;
+      else if (tx.type === 'credit') moneyIn += amt;
       else moneyOut += amt;
     }
-    return { moneyIn, moneyOut };
-  }, [filtered]);
+    return { moneyIn, moneyOut: Math.max(0, moneyOut - refunds) };
+  }, [filtered, notCountedTags]);
 
   const sections = useMemo(() => {
     const out: { title: string; data: ActivityItem[] }[] = [];

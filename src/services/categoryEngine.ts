@@ -108,7 +108,7 @@ export const BUILT_IN_LABELS: Record<string, string> = {
   recharge: 'Recharge', services: 'Services', medical: 'Medical', education: 'Education',
   donation: 'Donation', gifts: 'Gifts', family_support: 'Family support', salary: 'Salary',
   money_received: 'Money in', money_transfer: 'Sent', self_transfer: 'Self transfer',
-  investment: 'Investment', interest: 'Interest', cashback: 'Cashback', insurance: 'Insurance',
+  investment: 'Investment', interest: 'Interest', cashback: 'Cashback', refund: 'Refund', insurance: 'Insurance',
   financial_services: 'Finance', emi_loans: 'EMI & loans', tax: 'Tax', card_bill: 'Card bill',
   cash_withdrawals: 'Cash withdrawal', peer_lent: 'Lent to friend',
   peer_lent_repaid: 'Friend repaid', peer_borrowed: 'Borrowed', peer_borrow_repaid: 'Repaid friend',
@@ -116,7 +116,7 @@ export const BUILT_IN_LABELS: Record<string, string> = {
 };
 
 /** Only money coming in can be these. */
-const CREDIT_ONLY = new Set(['salary', 'cashback', 'interest', 'money_received', 'peer_lent_repaid', 'peer_borrowed']);
+const CREDIT_ONLY = new Set(['salary', 'cashback', 'refund', 'interest', 'money_received', 'peer_lent_repaid', 'peer_borrowed']);
 /** Money coming in can be these; anything else said for a credit is about what it was for, not what it is. */
 const CREDIT_OK = new Set([...CREDIT_ONLY, 'self_transfer', 'investment']);
 
@@ -174,7 +174,8 @@ export const CATEGORY_WORDS: Array<[string, string[]]> = [
   ['travel', ['flight', 'train', 'ticket', 'trip', 'tour', 'टिकट', 'ट्रेन', 'फ्लाइट']],
   ['services', ['repair', 'plumber', 'electrician', 'carpenter', 'laundry', 'dhobi', 'courier', 'mistri', 'प्लंबर', 'धोबी', 'मिस्त्री']],
   ['salary', ['salary', 'tankhwah', 'सैलरी', 'तनख्वाह']],
-  ['cashback', ['cashback', 'refund', 'कैशबैक', 'रिफंड']],
+  ['refund', ['refund', 'refunded', 'reversal', 'रिफंड']],
+  ['cashback', ['cashback', 'कैशबैक']],
   ['interest', ['interest', 'byaj', 'ब्याज']],
 ];
 

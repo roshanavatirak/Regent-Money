@@ -222,7 +222,11 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
                         amount = amount,
                         bankName = bankName,
                         suffix = suffix,
-                        updatedBal = updatedBal
+                        updatedBal = updatedBal,
+                        link = TransactionAlert.linkFor(
+                            if (resJson.isNull("id")) null else resJson.optString("id"),
+                            resJson.optString("ledger")
+                        )
                     )
                 }
                 return Result.success()
@@ -250,7 +254,8 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
         amount: Double,
         bankName: String,
         suffix: String,
-        updatedBal: Double
+        updatedBal: Double,
+        link: String
     ) {
         val isCredit = type.equals("credit", ignoreCase = true)
         val title = if (isCredit) {
@@ -263,6 +268,6 @@ class SmsDirectSyncWorker(context: Context, workerParams: WorkerParameters) : Wo
         } else {
             "New Balance: ₹${String.format("%.2f", updatedBal)}"
         }
-        TransactionAlert.show(context, title, body)
+        TransactionAlert.show(context, title, body, link)
     }
 }

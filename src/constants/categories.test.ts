@@ -23,7 +23,7 @@ test('all 11 new tags are built in, with their label and section', () => {
     assert.strictEqual(c.label, label, id);
     assert.strictEqual(c.group, group, id);
   }
-  assert.strictEqual(CATEGORIES.length, 41);
+  assert.strictEqual(CATEGORIES.length, 42);
 });
 
 test('ids the app already saved for these tags now show the new tag, not a custom one', () => {

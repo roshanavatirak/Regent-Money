@@ -40,6 +40,7 @@ import { TagPaymentModal } from '../components/TagPaymentModal';
 import { getCategory } from '../constants/categories';
 import { BankIcon } from '../components/BankIcon';
 import { isCashProfile } from '../services/cashService';
+import { isCreditCardProfile } from '../features/creditCards/creditCardLogic';
 import { DateTimePickerSheet } from '../components/DateTimePickerSheet';
 import { VoiceMicButton } from '../features/voice/VoiceMicButton';
 import { openVoiceEntry } from '../features/voice/openVoiceEntry';
@@ -57,7 +58,7 @@ type When = 'today' | 'yesterday' | 'custom';
 
 // Quick picks shown in the row; everything else is under "More"
 const OUT_QUICK = ['food', 'groceries', 'shopping', 'transport', 'bills', 'rent', 'entertainment', 'medical'];
-const IN_QUICK = ['salary', 'money_received', 'investment', 'cashback', 'interest', 'self_transfer'];
+const IN_QUICK = ['salary', 'money_received', 'investment', 'cashback', 'refund', 'interest', 'self_transfer'];
 const QUICK_AMOUNTS = [500, 1000, 2000, 5000];
 
 const FOREST = '#0B3D2C';
@@ -239,7 +240,9 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
   const liveBank = bankProfiles.find((b) => b.id === bank?.id) ?? bank;
   const currentBal = Number(liveBank?.currentBalance) || 0;
   const newBal = type === 'credit' ? currentBal + parsedAmount : currentBal - parsedAmount;
-  const overdraw = type === 'debit' && parsedAmount > 0 && newBal < 0;
+  // A credit card's balance is what is owed, below 0: a spend adds to it, never "overdraws"
+  const isCard = isCreditCardProfile(liveBank);
+  const overdraw = !isCard && type === 'debit' && parsedAmount > 0 && newBal < 0;
 
   const isOut = type === 'debit';
   // Split bill: a spend (not a loan, repayment or transfer) can be shared with friends
@@ -598,13 +601,12 @@ export const ManualTransactionScreen: React.FC<ManualTransactionScreenProps> = (
             </Pressable>
 
             <Text style={[styles.preview, { color: isDark ? '#C9D9D0' : '#3A4A42' }]}>
-              Balance {inr(currentBal)}
+              {isCard ? `You owe ${inr(Math.max(0, -currentBal))}` : `Balance ${inr(currentBal)}`}
               {parsedAmount > 0 ? (
                 <>
                   {'  →  '}
                   <Text style={{ color: amountColor, fontWeight: '700' }}>
-                    {newBal < 0 ? '−' : ''}
-                    {inr(newBal)}
+                    {isCard ? inr(Math.max(0, -newBal)) : `${newBal < 0 ? '−' : ''}${inr(newBal)}`}
                   </Text>
                 </>
               ) : null}

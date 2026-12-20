@@ -40,6 +40,8 @@ import { NavigationContainer, useFocusEffect, createNavigationContainerRef, useN
 import { createMaterialTopTabNavigator, MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 
 import { navigationRef } from './navigationRef';
+import { initTransactionAlertLinks } from '../features/transactionAlert/openAlertLink';
+import { isAlertLink } from '../features/transactionAlert/alertLink';
 export { navigationRef };
 import { createNativeStackNavigator, NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import * as Font from 'expo-font';
@@ -95,6 +97,10 @@ import {
 import { QuickActionsRow } from '../components/QuickActionsRow';
 import { FinancialCalendarScreen } from '../screens/FinancialCalendarScreen';
 import { BorrowLendScreen } from '../screens/BorrowLendScreen';
+import { SubscriptionsScreen } from '../features/subscriptions/SubscriptionsScreen';
+import { SubscriptionDetailScreen } from '../features/subscriptions/SubscriptionDetailScreen';
+import { SubscriptionEditScreen } from '../features/subscriptions/SubscriptionEditScreen';
+import { startSubscriptionReminders } from '../features/subscriptions/subscriptionReminders';
 import { PersonDetailScreen } from '../screens/PersonDetailScreen';
 import { NetWorthScreen } from '../screens/NetWorthScreen';
 import { useNetWorth } from '../hooks/useNetWorth';
@@ -106,12 +112,13 @@ import { useMonthStart } from '../hooks/useMonthStart';
 import { monthSummary } from '../utils/monthSummary';
 import { useMoneyCycle } from '../hooks/useMoneyCycle';
 import { useMoneyCycleSync } from '../hooks/useMoneyCycleSync';
+import { useSubscriptionSync } from '../hooks/useSubscriptionSync';
 import { samePointLastCycle, usualWindows, upcomingSecondSalary, isTransitionCycle } from '../utils/moneyCycle';
 import { useMoneyCycleStore } from '../store/moneyCycleStore';
 import { PaydayQuestionCard, paydayQuestionSnoozed } from '../components/PaydayQuestionCard';
 import { isPensioner } from '../constants/occupations';
 import { yearlyMatcher, setAsidePerDay, setAsidePerMonth, yearlyDueSoon, monthLabel } from '../utils/yearlyCosts';
-import { describeCycle } from '../utils/cycleLabels';
+import { describeCycle, flowPeriodLabel } from '../utils/cycleLabels';
 
 import {
   useTransactionStore,
@@ -185,6 +192,7 @@ import { TourOverlay } from '../features/tour/TourOverlay';
 import { AdminTourScreen } from '../features/admin/AdminTourScreen';
 import { TransactionDetailScreen } from './TransactionDetailScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { WhatCountsScreen } from './WhatCountsScreen';
 import { PasswordScreen } from './PasswordScreen';
 import { PaymentNotificationScreen } from './PaymentNotificationScreen';
 import { EmailReadingScreen } from './EmailReadingScreen';
@@ -204,6 +212,8 @@ import { AllTransactionsScreen } from './AllTransactionsScreen';
 import { CashWalletScreen } from './CashWalletScreen';
 import { PfAccountScreen } from '../features/pf/PfAccountScreen';
 import { CreditCardsScreen } from '../features/creditCards/CreditCardsScreen';
+import { ScanPayScreen } from '../features/scanPay/ScanPayScreen';
+import { scanPayAvailable } from '../features/scanPay/scanPayService';
 import { epfoCatchup } from '../features/pf/epfoCatchup';
 import { bankAccountsOnly, getCashProfile } from '../services/cashService';
 import { useActivityFeed } from '../hooks/useActivityFeed';
@@ -1766,6 +1776,7 @@ const DashboardScreen = () => {
   const { cycle, salaryDay, suggestedPayday, credits } = useMoneyCycle();
   // Yearly costs and "Salary received" marks follow the user to a new phone.
   useMoneyCycleSync();
+  useSubscriptionSync();
   const activeBankIds = useMemo(() => new Set(bankProfiles.map((b) => b.id)), [bankProfiles]);
   // Rent, EMI, SIP and other fixed monthly bills seen in past spending.
   const bills = useMemo(() => recurringBillsFrom(transactions), [transactions]);
@@ -1778,6 +1789,8 @@ const DashboardScreen = () => {
 
   // Yearly costs (school fees, insurance): set aside monthly, kept out of comparisons.
   const yearlyCosts = useMoneyCycleStore((s) => s.yearlyCosts);
+  // Tags switched off in Settings › What counts change Money in / out
+  const notCountedTags = useMoneyCycleStore((s) => s.notCountedTags);
   const salaryMarks = useMoneyCycleStore((s) => s.salaryMarks);
   const isYearly = useMemo(() => yearlyMatcher(yearlyCosts), [yearlyCosts]);
 
@@ -1794,7 +1807,7 @@ const DashboardScreen = () => {
     });
     // peerEntries: a split bill changes how much of a payment counts as spending
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transactions, incomeRecords, cycle, activeBankIds, isDark, prevWindows, bills, isYearly, peerEntries]);
+  }, [transactions, incomeRecords, cycle, activeBankIds, isDark, prevWindows, bills, isYearly, peerEntries, notCountedTags]);
 
   // Safe to spend per day until next pay, after bills due before it and the yearly set-aside.
   const safe = useMemo(() => {
@@ -2001,6 +2014,11 @@ const DashboardScreen = () => {
     onTurnOnSms: () => navigation.navigate('AutoTrackingSetup'),
   });
 
+  // Subscription reminders: schedule each one's next, and again whenever the list changes
+  useEffect(() => {
+    startSubscriptionReminders();
+  }, []);
+
   if (isAwaitingFirstSync) {
     return <DashboardSkeleton userName={user?.name} topInset={insets.top} bottomInset={insets.bottom} />;
   }
@@ -2080,6 +2098,7 @@ const DashboardScreen = () => {
                 : null
         }
         periodWord={cycle.mode === 'calendar' ? 'month' : cycle.mode === 'rolling' ? 'rolling' : 'cycle'}
+        flowPeriod={flowPeriodLabel(cycle)}
         hasBanks={bankAccountsOnly(bankProfiles).length > 0}
         hasCash={!!getCashProfile(bankProfiles)}
         smsTrackingOn={isSmsPermissionActive}
@@ -2088,12 +2107,14 @@ const DashboardScreen = () => {
         onRefresh={onRefresh}
         onOpenMenu={() => useSidebarStore.getState().openSidebar()}
         onOpenNotifications={() => setNotificationsVisible(true)}
+        onOpenScanPay={scanPayAvailable ? () => navigation.navigate('ScanPay') : undefined}
         onOpenNetWorth={() => navigation.navigate('NetWorth')}
         onAddBank={() => setAddBankModalVisible(true)}
         onAddExpense={handleAddExpense}
         onOpenCalendar={() => navigation.navigate('FinancialCalendar', { userCreatedAt: user?.createdAt })}
         onOpenBudgets={() => navigation.navigate('Budgets')}
         onOpenBorrowLend={() => navigation.navigate('BorrowLend')}
+        onOpenSubscriptions={() => navigation.navigate('Subscriptions')}
         onOpenInvite={() => navigation.navigate('InviteFriend')}
         onOpenGoals={() => navigation.navigate('Goals')}
         onOpenCash={() => navigation.navigate('CashWallet')}
@@ -3104,6 +3125,8 @@ export default function AppNavigator() {
   useEffect(() => {
     if (Platform.OS === 'web') return;
     const cleanup = notificationService.initNotificationResponseHandler();
+    // "₹X credited to Kotak" alerts are posted natively; their tap comes in as a deep link
+    const stopAlertLinks = initTransactionAlertLinks();
     // A push arriving while the app is open refreshes the in-app list straight away
     // (regular syncs only refresh notifications once a minute).
     const removeListeners = notificationService.setupListeners(
@@ -3114,6 +3137,7 @@ export default function AppNavigator() {
     );
     return () => {
       cleanup?.();
+      stopAlertLinks();
       removeListeners?.();
     };
   }, []);
@@ -3328,6 +3352,8 @@ export default function AppNavigator() {
 
   const linking = {
     prefixes: ['regentmoney://', 'https://api.regentmoney.com'],
+    // Transaction alert taps are opened by initTransactionAlertLinks, after sign-in and sync
+    filter: (url: string) => !isAlertLink(url),
     config: {
       screens: {
         Login: 'login',
@@ -3438,6 +3464,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="AppSettings"
                     component={SettingsScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="WhatCounts"
+                    component={WhatCountsScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
@@ -3565,6 +3596,15 @@ export default function AppNavigator() {
                     }}
                   />
                   <Stack.Screen
+                    name="ScanPay"
+                    component={ScanPayScreen}
+                    options={{
+                      presentation: 'card',
+                      animation: 'slide_from_bottom',
+                      headerShown: false,
+                    }}
+                  />
+                  <Stack.Screen
                     name="NetWorth"
                     component={NetWorthScreen}
                     options={{
@@ -3594,6 +3634,11 @@ export default function AppNavigator() {
                   <Stack.Screen
                     name="AppSettings"
                     component={SettingsScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="WhatCounts"
+                    component={WhatCountsScreen}
                     options={sidebarAwareOptions('slide_from_right')}
                   />
                   <Stack.Screen
@@ -3673,6 +3718,21 @@ export default function AppNavigator() {
                     name="BorrowLend"
                     component={BorrowLendScreen}
                     options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="Subscriptions"
+                    component={SubscriptionsScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="SubscriptionDetail"
+                    component={SubscriptionDetailScreen}
+                    options={sidebarAwareOptions('slide_from_right')}
+                  />
+                  <Stack.Screen
+                    name="SubscriptionEdit"
+                    component={SubscriptionEditScreen}
+                    options={sidebarAwareOptions('slide_from_bottom')}
                   />
                   <Stack.Screen
                     name="PersonDetail"

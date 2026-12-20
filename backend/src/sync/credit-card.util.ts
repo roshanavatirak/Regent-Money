@@ -18,6 +18,12 @@ export const cleanCreditLimit = (v: unknown): number | null => {
   return Number.isFinite(n) && n > 0 ? Math.round(Math.min(n, 1e9) * 100) / 100 : null;
 };
 
+/** A card name from the phone ("Regalia Gold"): trimmed, at most 40 characters, or null. */
+export const cleanCardName = (v: unknown): string | null => {
+  const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
+  return s || null;
+};
+
 /** A bill due day from the phone: 1-31, or null. */
 export const cleanBillDueDay = (v: unknown): number | null => {
   const n = Math.round(Number(v));

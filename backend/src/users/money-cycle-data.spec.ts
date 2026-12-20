@@ -1,4 +1,4 @@
-import { cleanMoneyCycleData, parseMoneyCycleData } from './money-cycle-data';
+import { cleanMoneyCycleData, cleanNotCountedTags, parseMoneyCycleData } from './money-cycle-data';
 
 describe('cleanMoneyCycleData', () => {
   const now = Date.now();
@@ -78,5 +78,28 @@ describe('cleanMoneyCycleData', () => {
     expect(cleanMoneyCycleData({ updatedAt: now + 10 * 86_400_000 })).toBeNull();
     expect(cleanMoneyCycleData('x')).toBeNull();
     expect(parseMoneyCycleData('{bad')).toBeNull();
+  });
+});
+
+describe('What counts tags', () => {
+  const now = Date.now();
+
+  it('keeps valid tag ids once each and drops anything else', () => {
+    expect(cleanNotCountedTags(['investment', 'investment', 'office_reimbursement', 'Bad Tag', 42, '<x>', 'custom_haircut_mhx2k9a1'])).toEqual([
+      'investment',
+      'office_reimbursement',
+      'custom_haircut_mhx2k9a1',
+    ]);
+    expect(cleanNotCountedTags(Array.from({ length: 300 }, (_, i) => `tag_${i}`))).toHaveLength(100);
+  });
+
+  it('an empty list is kept (everything counts); no list at all means an older app', () => {
+    expect(cleanMoneyCycleData({ updatedAt: now, yearlyCosts: [], salaryMarks: [], notCountedTags: [] })?.notCountedTags).toEqual([]);
+    expect(cleanMoneyCycleData({ updatedAt: now, yearlyCosts: [], salaryMarks: [] })).not.toHaveProperty('notCountedTags');
+  });
+
+  it('survives a save and load', () => {
+    const out = cleanMoneyCycleData({ updatedAt: now, yearlyCosts: [], salaryMarks: [], notCountedTags: ['cashback'] });
+    expect(parseMoneyCycleData(JSON.stringify(out))?.notCountedTags).toEqual(['cashback']);
   });
 });

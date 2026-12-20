@@ -103,6 +103,7 @@ export function reviewHint(row: Pick<ReviewableRow, 'category' | 'status' | 'typ
         tag: 'Your own money?',
         why: 'It looks like money moving between your own accounts, which isn’t new money in.',
       };
+    case 'refund':
     case 'cashback':
       return { tag: 'Refund?', why: 'It looks like a refund or cashback. Check it really reached your account.' };
     default:
@@ -114,7 +115,7 @@ export function reviewHint(row: Pick<ReviewableRow, 'category' | 'status' | 'typ
 }
 
 /** Categories offered when the answer is "money in" (the rest are under More). */
-export const MONEY_IN_CATEGORIES = ['money_received', 'salary', 'cashback', 'interest', 'investment'];
+export const MONEY_IN_CATEGORIES = ['money_received', 'salary', 'refund', 'cashback', 'interest', 'investment'];
 
 /** The category to save with a "money in" answer: the one picked, else the server's guess if it counts as income. */
 export function categoryForMoneyIn(row: Pick<ReviewableRow, 'category'>, picked?: string | null): string {

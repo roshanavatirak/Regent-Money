@@ -12,6 +12,7 @@
  */
 import { toMinor } from './money';
 import { isCashWithdrawalCategory } from '../services/cashTopups';
+import { isRefundCategory } from '../constants/nonSpendingCategories';
 
 export const DAY_MS = 86_400_000;
 /** History is never drawn further back than this. */
@@ -23,7 +24,11 @@ export interface Flow {
   minor: number;
   /** False for money that only moved (self transfer, Borrow & Lend, cash withdrawal, card bill). */
   counted: boolean;
+  /** Money given back (a refund or reversed payment): comes off Money out, never Money in. */
+  refund?: boolean;
   bankId: string;
+  /** The transaction or income record behind it, so a list can open it. */
+  source?: any;
 }
 
 /** A known total of all account balances at a moment (server snapshot). */
@@ -106,11 +111,12 @@ export function buildFlows({ transactions, incomeRecords, bankIds, cash, isExclu
     }
 
     const isDebit = item.type === 'debit';
-    flows.push({ ts, minor: isDebit ? -amount : amount, counted: !isExcluded(item), bankId });
+    const refund = !isDebit && isRefundCategory(item.category);
+    flows.push({ ts, minor: isDebit ? -amount : amount, counted: !isExcluded(item), bankId, source: item, ...(refund ? { refund } : {}) });
 
     // An ATM withdrawal after the cash wallet started tracking lands in the wallet: nothing was lost.
     if (isDebit && cash && cashSince > 0 && bankId !== cash.id && ts >= cashSince && isCashWithdrawalCategory(item.category)) {
-      flows.push({ ts, minor: amount, counted: false, bankId: cash.id });
+      flows.push({ ts, minor: amount, counted: false, bankId: cash.id, source: item });
     }
   }
 
@@ -319,13 +325,17 @@ export function flowTotals(flows: Flow[], fromTs: number, toTs: number): FlowTot
   let inMinor = 0;
   let outMinor = 0;
   let movedMinor = 0;
+  let refundMinor = 0;
   for (const f of flows) {
     if (f.ts < fromTs || f.ts > toTs) continue;
     if (!f.counted) movedMinor += f.minor;
+    else if (f.refund) refundMinor += f.minor;
     else if (f.minor >= 0) inMinor += f.minor;
     else outMinor -= f.minor;
   }
-  return { inMinor, outMinor, movedMinor };
+  // A refund larger than what went out leaves Money out at 0; the rest counts as moved
+  const takenOff = Math.min(outMinor, refundMinor);
+  return { inMinor, outMinor: outMinor - takenOff, movedMinor: movedMinor + refundMinor - takenOff };
 }
 
 /** One period: a calendar month, or a salary cycle (salary day to the day before the next). */
@@ -406,6 +416,8 @@ export interface Bridge {
   outMinor: number;
   /** Self transfers, cash withdrawals, card bills and Borrow & Lend changes, net. */
   movedMinor: number;
+  /** The Borrow & Lend part of `movedMinor`: change in (lent − borrowed). */
+  peerMinor: number;
   /** Balance change no transaction explains. */
   untrackedMinor: number;
   nowMinor: number;
@@ -424,9 +436,47 @@ export function bridgeSince(model: NetWorthModel, flows: Flow[], sinceTs: number
     inMinor: totals.inMinor,
     outMinor: totals.outMinor,
     movedMinor,
+    peerMinor: peerChange,
     untrackedMinor: model.liveMinor - startMinor - totals.inMinor + totals.outMinor - movedMinor,
     nowMinor: model.liveMinor,
   };
+}
+
+export interface TransferItem {
+  /** The transaction or income record. */
+  source: any;
+  ts: number;
+  /** What it added to (or, negative, took from) your accounts and cash together. */
+  minor: number;
+  /** An ATM withdrawal that landed in the cash wallet: out of the bank, into cash, net zero. */
+  intoCash: boolean;
+}
+
+export interface TransferList {
+  /** Every transaction behind Transfers, newest first. */
+  items: TransferItem[];
+  /** All that left your accounts as transfers. */
+  sentMinor: number;
+  /** All that arrived in your accounts (and cash wallet) as transfers. */
+  receivedMinor: number;
+}
+
+/** The transactions behind Transfers between two moments, with what was sent and received in all. */
+export function transferItems(flows: Flow[], fromTs: number, toTs: number): TransferList {
+  const bySource = new Map<any, TransferItem>();
+  let sentMinor = 0;
+  let receivedMinor = 0;
+  for (const f of flows) {
+    if (f.counted || !f.source || f.ts < fromTs || f.ts > toTs) continue;
+    if (f.minor < 0) sentMinor -= f.minor;
+    else receivedMinor += f.minor;
+    const item = bySource.get(f.source);
+    if (item) {
+      item.minor += f.minor;
+      item.intoCash = true;
+    } else bySource.set(f.source, { source: f.source, ts: f.ts, minor: f.minor, intoCash: false });
+  }
+  return { items: [...bySource.values()].sort((a, b) => b.ts - a.ts), sentMinor, receivedMinor };
 }
 
 export interface PacePoint {

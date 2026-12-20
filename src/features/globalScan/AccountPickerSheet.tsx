@@ -34,6 +34,9 @@ type Props = {
   excludeId?: string | null;
   onPick: (id: string, remember: boolean) => void;
   onSkip?: () => void;
+  /** Offer a button that clears the pick (e.g. "Not set"). */
+  onClear?: () => void;
+  clearLabel?: string;
   onLinkAccount?: () => void;
   onClose: () => void;
 };
@@ -50,6 +53,8 @@ export const AccountPickerSheet: React.FC<Props> = ({
   excludeId,
   onPick,
   onSkip,
+  onClear,
+  clearLabel = 'Clear',
   onLinkAccount,
   onClose,
 }) => {
@@ -125,6 +130,11 @@ export const AccountPickerSheet: React.FC<Props> = ({
             {onSkip && (
               <Pressable onPress={onSkip} style={[s.dashed, { borderColor: isDark ? 'rgba(255,255,255,0.3)' : '#9DB2A7' }]} accessibilityRole="button">
                 <Text style={[s.dashedText, { color: accent }]}>Not mine — skip</Text>
+              </Pressable>
+            )}
+            {onClear && (
+              <Pressable onPress={onClear} style={[s.dashed, { borderColor: isDark ? 'rgba(255,255,255,0.3)' : '#9DB2A7' }]} accessibilityRole="button">
+                <Text style={[s.dashedText, { color: accent }]}>{clearLabel}</Text>
               </Pressable>
             )}
             {onLinkAccount && (

@@ -15,6 +15,7 @@ class NativeStoragePackage : ReactPackage {
             AttributionModule(reactContext),
             VoiceRecognizerModule(reactContext),
             PhoneHintModule(reactContext),
+            UpiPayModule(reactContext),
             com.regentmoney.notif.NotificationAccessModule(reactContext)
         )
     }

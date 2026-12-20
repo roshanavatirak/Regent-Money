@@ -26,6 +26,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from '../constants/legalContent';
 import { withoutConsent } from './consentVersions';
 import { useLegalLanguageStore } from '../store/legalLanguageStore';
 import { useMoneyCycleStore } from '../store/moneyCycleStore';
+import { useSubscriptionStore } from '../store/subscriptionStore';
 
 // Lazy loader to eliminate require cycle: syncService -> apiClient -> authService -> syncService
 const triggerSync = () => {
@@ -750,6 +751,7 @@ export const authService = {
     salaryDay?: number | null;
     paySchedule?: UserProfile['paySchedule'];
     moneyCycleData?: UserProfile['moneyCycleData'];
+    subscriptionsData?: UserProfile['subscriptionsData'];
   }): Promise<UserProfile | null> {
     const token = this.getAccessToken();
     // Update local state immediately for snappy response
@@ -945,6 +947,8 @@ export const authService = {
       }
       // Salary plan, yearly costs and salary marks belong to this account (saved on its profile)
       useMoneyCycleStore.getState().reset();
+      // Subscriptions too; their reminders are cancelled as the list empties
+      useSubscriptionStore.getState().reset();
 
       // Wipe dynamic outbox items and sharded transaction/income partitions
       const allKeys = mmkvStorage.getAllKeys();

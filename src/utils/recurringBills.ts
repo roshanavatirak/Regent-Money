@@ -52,7 +52,8 @@ const kindOf = (category: string, merchant: string): BillKind | null => {
   return null;
 };
 
-const normalize = (merchant: string) =>
+/** "NETFLIX.COM" → "netflix com": how bills and subscriptions match a payment to a merchant. */
+export const normalizeMerchant = (merchant: string) =>
   merchant.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 const median = (xs: number[]): number => {
@@ -74,7 +75,7 @@ export function detectRecurringBills(txs: BillTx[], now: number = Date.now()): R
     const ts = Number(tx.timestamp);
     if (!ts || ts < from || ts > now) continue;
     const merchant = (tx.merchant || '').trim();
-    const key = normalize(merchant);
+    const key = normalizeMerchant(merchant);
     if (key.length < 3 || key === 'spends') continue;
     const amount = Math.abs(Number(String(tx.amount).replace(/,/g, '')));
     if (!(amount >= 99)) continue;
@@ -134,7 +135,7 @@ export function dueDatesBetween(bill: RecurringBill, from: number, to: number): 
 /** Does this debit look like a payment of `bill`? */
 export function isPaymentOf(tx: BillTx, bill: RecurringBill): boolean {
   if (!tx || tx.isDeleted || (tx.type && tx.type !== 'debit')) return false;
-  if (normalize(tx.merchant || '') !== bill.key) return false;
+  if (normalizeMerchant(tx.merchant || '') !== bill.key) return false;
   const amount = Math.abs(Number(String(tx.amount).replace(/,/g, '')));
   return amount >= bill.amount * 0.5 && amount <= bill.amount * 1.5;
 }

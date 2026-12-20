@@ -12,6 +12,7 @@ import { ConfirmDuplicateDto } from './dto/confirm-duplicate.dto';
 import { OutboxBatchDto } from './dto/outbox-batch.dto';
 import { DirectSmsDto } from './dto/direct-sms.dto';
 import { DirectNotificationDto } from './dto/direct-notification.dto';
+import { ScanPayDto } from './dto/scan-pay.dto';
 import { notificationSourcesManifest } from './notification-sources';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { GlobalScanService, GlobalScanKind, MAX_GLOBAL_FILES } from './global-scan/global-scan.service';
@@ -101,6 +102,7 @@ export class SyncController {
       smsConsent?: boolean;
       creditLimit?: number | null;
       billDueDay?: number | null;
+      cardName?: string | null;
     },
   ) {
     const userId = req.user.id;
@@ -276,6 +278,13 @@ export class SyncController {
   ) {
     const userId = req.user.id;
     return this.syncService.ingestDirectNotification(userId, body);
+  }
+
+  /** Scan & pay: a payment the UPI app reported as successful (scan-pay.util.ts). */
+  @Post('scan-pay')
+  @HttpCode(HttpStatus.OK)
+  async recordScanPay(@Req() req: any, @Body() body: ScanPayDto) {
+    return this.syncService.recordScanPay(req.user.id, body);
   }
 
   @Post('confirm-duplicate')

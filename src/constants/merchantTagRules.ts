@@ -283,8 +283,8 @@ export const KIND_TAGS: Record<string, string> = {
   emi_debit: 'emi_loans',
   loan_disbursal: 'emi_loans',
   bank_charge: 'financial_services',
-  refund: 'cashback',
-  card_refund: 'cashback',
+  refund: 'refund',
+  card_refund: 'refund',
   salary: 'salary',
 };
 
@@ -293,7 +293,8 @@ export function creditTag(merchant?: string | null, body?: string | null, isSala
   const text = `${norm(merchant)} ${norm(body)}`.trim();
   if (isSalary || hasAny(text, ['salary', 'payroll', 'stipend', 'wages'])) return 'salary';
   if (hasAny(text, OWN_MONEY_IN_PHRASES)) return 'self_transfer';
-  if (hasAny(text, ['refund', 'reversal', 'reversed', 'cashback', 'reward', 'rewards'])) return 'cashback';
+  if (hasAny(text, ['refund', 'refunded', 'reversal', 'reversed'])) return 'refund';
+  if (hasAny(text, ['cashback', 'reward', 'rewards'])) return 'cashback';
   if (hasAny(text, ['interest', 'int pd', 'sb int'])) return 'interest';
   return 'money_received';
 }

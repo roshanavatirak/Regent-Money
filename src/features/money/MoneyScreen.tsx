@@ -21,7 +21,7 @@ import { pfService, usePfStore } from '../pf/pfService';
 import { inr as pfInr } from '../pf/pfLogic';
 import { useCreditCardStore } from '../creditCards/creditCardService';
 import { CreditCardSheet } from '../creditCards/CreditCardSheet';
-import { dueInWords, limitUsedPercent, nextBill, totalOwed } from '../creditCards/creditCardLogic';
+import { cardLabel, dueInWords, limitUsedPercent, nextBill, totalOwed } from '../creditCards/creditCardLogic';
 
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
@@ -304,14 +304,14 @@ export function MoneyScreen() {
             onPress={() => navigation.navigate('CreditCards')}
             style={({ pressed }) => [styles.billRow, { backgroundColor: colors.card, borderColor: line }, pressed && { opacity: 0.7 }]}
             accessibilityRole="button"
-            accessibilityLabel={`${bill.card.bankName} bill ${money(bill.owed).whole} due ${dueInWords(bill.days)}. Open credit cards`}
+            accessibilityLabel={`${cardLabel(bill.card)} bill ${money(bill.owed).whole} due ${dueInWords(bill.days)}. Open credit cards`}
           >
             <View style={[styles.billIcon, { backgroundColor: CORAL_BG }]}>
               <MaterialCommunityIcons name="calendar-alert" size={18} color={CORAL_TEXT} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={[styles.billTitle, { color: ink }]} numberOfLines={1}>
-                {bill.card.bankName} bill due {dueInWords(bill.days)}
+                {cardLabel(bill.card)} bill due {dueInWords(bill.days)}
               </Text>
               <Text style={[styles.meta, { color: muted, marginTop: 1 }]} numberOfLines={1}>
                 {money(bill.owed).whole} · {bill.date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}

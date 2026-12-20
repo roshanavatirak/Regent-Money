@@ -9,7 +9,7 @@
 import React from 'react';
 import { View, Text, StyleProp, ViewStyle } from 'react-native';
 import { MaterialCommunityIcons, Feather } from '@expo/vector-icons';
-import { getCategory } from '../constants/categories';
+import { getCategory, type CategoryIconName } from '../constants/categories';
 import { useTheme } from '../store';
 
 interface CategoryIconProps {
@@ -17,6 +17,8 @@ interface CategoryIconProps {
   size?: number;
   variant?: 'solid' | 'soft';
   selected?: boolean;
+  /** A glyph in place of the category's own, keeping its colours */
+  icon?: CategoryIconName;
   /** Background behind the icon; used for the check badge's border */
   backgroundColor?: string;
   style?: StyleProp<ViewStyle>;
@@ -27,6 +29,7 @@ export const CategoryIcon: React.FC<CategoryIconProps> = ({
   size = 52,
   variant = 'solid',
   selected = false,
+  icon,
   backgroundColor,
   style,
 }) => {
@@ -78,12 +81,12 @@ export const CategoryIcon: React.FC<CategoryIconProps> = ({
           />
         )}
 
-        {cat.isCustom ? (
+        {cat.isCustom && !icon ? (
           <Text style={{ color: fg, fontSize: Math.round(size * 0.38), fontWeight: '800' }}>
             {cat.label.charAt(0).toUpperCase()}
           </Text>
         ) : (
-          <MaterialCommunityIcons name={cat.icon} size={glyphSize} color={fg} />
+          <MaterialCommunityIcons name={icon ?? cat.icon} size={glyphSize} color={fg} />
         )}
       </View>
 

@@ -1,27 +1,26 @@
 // Credit cards: what is owed on each card, its limit and when its bill is due.
-// Opened from the Credit cards card on Money. Adding and changing cards uses CreditCardSheet.
+// Opened from the Credit cards card on Money. Each card is drawn like the real card (CreditCardFace);
+// tapping one opens its transactions in the same sheet as a bank account (BankDetailsModal), whose
+// options edit or remove it. Adding a card uses CreditCardSheet.
 
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import * as Font from 'expo-font';
 import { BankProfileType, useTheme } from '../../store';
-import { BankIcon } from '../../components/BankIcon';
-import { getBankCode } from '../../constants/bankBrand';
 import { useCreditCardStore } from './creditCardService';
 import { CreditCardSheet } from './CreditCardSheet';
-import { cleanDueDay, dueInWords, limitUsedPercent, nextBill, nextDueDate, owedOn, totalLimit, totalOwed } from './creditCardLogic';
+import { CreditCardFace } from './CreditCardFace';
+import { BankDetailsModal } from '../../navigation/BankDetailsModal';
+import { cardMatches, owedOn, totalLimit, totalOwed } from './creditCardLogic';
 
-const CORAL_BG = '#FFE3D9';
-const CORAL_INK = '#5E1D0B';
-const CORAL_TEXT = '#8C2D12';
 const FOREST = '#0B3D2C';
 const LIME = '#B8F36B';
 
 const inr = (n: number) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
-const dayMonth = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 
 export function CreditCardsScreen() {
   const { colors, isDark } = useTheme();
@@ -29,6 +28,12 @@ export function CreditCardsScreen() {
   const navigation = useNavigation<any>();
   const cards = useCreditCardStore((s) => s.cards);
   const [sheet, setSheet] = useState<{ card: BankProfileType | null } | null>(null);
+  /** The card whose transactions are open, as in Banks. */
+  const [openId, setOpenId] = useState<string | null>(null);
+  const openCard = openId ? cards.find((c) => c.id === openId) ?? null : null;
+  /** The search field is open; `query` filters the cards. */
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState('');
 
   const display = Font.isLoaded('BricolageGrotesque_800ExtraBold') ? 'BricolageGrotesque_800ExtraBold' : undefined;
   const heading = { fontFamily: display, fontWeight: display ? undefined : ('800' as const) };
@@ -38,10 +43,9 @@ export function CreditCardsScreen() {
   const bg = isDark ? colors.background : '#F3F6F4';
 
   const sorted = useMemo(() => [...cards].sort((a, b) => owedOn(b) - owedOn(a)), [cards]);
+  const shown = useMemo(() => sorted.filter((c) => cardMatches(c, query)), [sorted, query]);
   const owed = totalOwed(cards);
   const limit = totalLimit(cards);
-  const used = limitUsedPercent(cards);
-  const bill = nextBill(cards);
 
   return (
     <View style={{ flex: 1, backgroundColor: bg, paddingTop: insets.top }}>
@@ -55,6 +59,19 @@ export function CreditCardsScreen() {
           <Feather name="chevron-left" size={22} color={ink} />
         </Pressable>
         <Text style={[s.title, heading, { color: ink }]}>Credit cards</Text>
+        {cards.length > 0 ? (
+          <Pressable
+            onPress={() => {
+              if (searching) setQuery('');
+              setSearching(!searching);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={searching ? 'Close search' : 'Search cards'}
+            style={({ pressed }) => [s.backBtn, { backgroundColor: colors.card, borderColor: line }, pressed && { transform: [{ scale: 0.94 }] }]}
+          >
+            <Feather name={searching ? 'x' : 'search'} size={18} color={ink} />
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={() => setSheet({ card: null })}
           accessibilityRole="button"
@@ -65,29 +82,42 @@ export function CreditCardsScreen() {
         </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 32 }}>
-        <View style={[s.hero, { backgroundColor: CORAL_BG }]}>
-          <Text style={[s.heroLabel, { color: CORAL_TEXT }]}>YOU OWE ON CARDS</Text>
-          <Text style={[s.heroAmount, heading, { color: CORAL_INK }]}>{inr(owed)}</Text>
-          {used !== null ? (
-            <>
-              <View style={s.meter}>
-                <View style={[s.meterFill, { width: `${Math.max(used, owed > 0 ? 2 : 0)}%` }]} />
-              </View>
-              <Text style={[s.heroMeta, { color: CORAL_TEXT }]}>
-                {used}% of {inr(limit)} limit used · {inr(Math.max(0, limit - owed))} available
+      {searching ? (
+        <View style={[s.search, { backgroundColor: colors.card, borderColor: line }]}>
+          <Feather name="search" size={17} color={muted} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Card name, bank or last 4"
+            placeholderTextColor={muted}
+            autoFocus
+            autoCorrect={false}
+            returnKeyType="search"
+            accessibilityLabel="Search cards"
+            style={[s.searchInput, { color: ink }]}
+          />
+        </View>
+      ) : null}
+
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: insets.bottom + 32 }}>
+        {sorted.length > 0 ? (
+          <View style={s.totalRow}>
+            <View style={{ flexShrink: 1 }}>
+              <Text style={[s.totalLabel, { color: ink }]}>
+                You owe <Text style={[s.totalCount, { color: muted }]}>({sorted.length} {sorted.length === 1 ? 'card' : 'cards'})</Text>
               </Text>
-            </>
-          ) : null}
-          {bill ? (
-            <View style={s.billRow}>
-              <MaterialCommunityIcons name="calendar-alert" size={16} color={CORAL_TEXT} />
-              <Text style={[s.billText, { color: CORAL_INK }]} numberOfLines={1}>
-                {bill.card.bankName} bill {inr(bill.owed)} due {dueInWords(bill.days)}
+              <Text style={[s.totalAmount, heading, { color: ink }]} numberOfLines={1} adjustsFontSizeToFit>
+                {inr(owed)}
               </Text>
             </View>
-          ) : null}
-        </View>
+            {limit > 0 ? (
+              <View style={s.available}>
+                <Text style={[s.availableLabel, { color: muted }]}>Available</Text>
+                <Text style={[s.availableValue, { color: ink }]}>{inr(Math.max(0, limit - owed))}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         {sorted.length === 0 ? (
           <View style={[s.empty, { backgroundColor: colors.card, borderColor: line }]}>
@@ -98,42 +128,35 @@ export function CreditCardsScreen() {
             </Pressable>
           </View>
         ) : (
-          <View style={[s.list, { backgroundColor: colors.card, borderColor: line }]}>
-            {sorted.map((c, i) => {
-              const day = cleanDueDay(c.billDueDay);
-              const cardOwed = owedOn(c);
-              const cardUsed = c.creditLimit ? Math.min(100, Math.round((cardOwed / Number(c.creditLimit)) * 100)) : null;
-              const sub = [
-                day ? `Due ${dayMonth(nextDueDate(day))}` : 'No due date',
-                c.creditLimit ? `${cardUsed}% of ${inr(Number(c.creditLimit))}` : null,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              return (
-                <Pressable
-                  key={c.id}
-                  onPress={() => setSheet({ card: c })}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${c.bankName} card, you owe ${inr(cardOwed)}. Edit`}
-                  style={({ pressed }) => [s.row, i > 0 && { borderTopWidth: 1, borderTopColor: line }, pressed && { opacity: 0.7 }]}
-                >
-                  <BankIcon code={getBankCode(c.bankName)} name={c.bankName} size={36} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={[s.rowTitle, { color: ink }]} numberOfLines={1}>
-                      {c.bankName}
-                      {c.accountNumberSuffix ? ` ••${c.accountNumberSuffix}` : ''}
-                    </Text>
-                    <Text style={[s.rowSub, { color: muted }]} numberOfLines={1}>{sub}</Text>
-                  </View>
-                  <Text style={[s.rowAmount, { color: ink }]}>{inr(cardOwed)}</Text>
-                </Pressable>
-              );
-            })}
+          <View style={s.cards}>
+            {shown.length === 0 ? (
+              <Text style={[s.noMatch, { color: muted }]}>No card matches “{query.trim()}”</Text>
+            ) : null}
+            {shown.map((c, i) => (
+              <Animated.View key={c.id} entering={FadeInDown.delay(80 + i * 80).duration(420)}>
+                <CreditCardFace card={c} display={display} onPress={() => setOpenId(c.id)} />
+              </Animated.View>
+            ))}
+            {query.trim() ? null : (
+            <Pressable
+              onPress={() => setSheet({ card: null })}
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                s.addCard,
+                { borderColor: isDark ? '#2B4A3B' : '#9DB2A7' },
+                pressed && { backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(11,61,44,0.04)' },
+              ]}
+            >
+              <Feather name="plus" size={16} color={ink} />
+              <Text style={[s.addCardText, { color: ink }]}>Add another card</Text>
+            </Pressable>
+            )}
           </View>
         )}
       </ScrollView>
 
       <CreditCardSheet visible={!!sheet} card={sheet?.card ?? null} onClose={() => setSheet(null)} />
+      <BankDetailsModal visible={!!openCard} bank={openCard} onClose={() => setOpenId(null)} />
     </View>
   );
 }
@@ -143,19 +166,19 @@ const s = StyleSheet.create({
   backBtn: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   title: { flex: 1, fontSize: 24, letterSpacing: -0.5 },
   addBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  hero: { borderRadius: 26, padding: 18, marginTop: 8 },
-  heroLabel: { fontSize: 12.5, fontWeight: '800', letterSpacing: 0.6 },
-  heroAmount: { fontSize: 34, letterSpacing: -0.8, marginTop: 4 },
-  meter: { height: 10, borderRadius: 5, backgroundColor: 'rgba(140,45,18,0.14)', marginTop: 14, overflow: 'hidden' },
-  meterFill: { height: 10, borderRadius: 5, backgroundColor: CORAL_TEXT },
-  heroMeta: { fontSize: 12.5, fontWeight: '600', marginTop: 8 },
-  billRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: 'rgba(140,45,18,0.14)' },
-  billText: { flex: 1, fontSize: 13.5, fontWeight: '700' },
-  list: { borderRadius: 20, borderWidth: 1, paddingHorizontal: 14, marginTop: 16 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 68, paddingVertical: 10 },
-  rowTitle: { fontSize: 15, fontWeight: '700' },
-  rowSub: { fontSize: 12.5, fontWeight: '500', marginTop: 2 },
-  rowAmount: { fontSize: 15, fontWeight: '800' },
+  totalRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12, paddingHorizontal: 4, paddingTop: 6 },
+  totalLabel: { fontSize: 14, fontWeight: '600' },
+  totalCount: { fontSize: 13, fontWeight: '500' },
+  totalAmount: { fontSize: 40, letterSpacing: -1.4, marginTop: 4, fontVariant: ['tabular-nums'] },
+  available: { alignItems: 'flex-end', paddingBottom: 8 },
+  availableLabel: { fontSize: 12, fontWeight: '600' },
+  availableValue: { fontSize: 16, fontWeight: '800', marginTop: 1 },
+  cards: { gap: 16, marginTop: 20 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 48, borderRadius: 24, borderWidth: 1, paddingHorizontal: 14, marginHorizontal: 16, marginBottom: 6 },
+  searchInput: { flex: 1, fontSize: 15, fontWeight: '600', paddingVertical: 0 },
+  noMatch: { fontSize: 14, fontWeight: '600', textAlign: 'center', paddingVertical: 24 },
+  addCard: { height: 56, borderRadius: 22, borderWidth: 1.5, borderStyle: 'dashed', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  addCardText: { fontSize: 15, fontWeight: '600' },
   empty: { borderRadius: 20, borderWidth: 1, padding: 20, marginTop: 16, alignItems: 'center' },
   emptyTitle: { fontSize: 16, fontWeight: '800' },
   emptyText: { fontSize: 13, fontWeight: '500', textAlign: 'center', marginTop: 6 },

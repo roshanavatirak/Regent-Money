@@ -1,28 +1,24 @@
 {
   "notes": [
     {
-      "title": "Your Data Rights",
-      "detail": "See a summary of your data, correct it, name a nominee or raise a complaint from Privacy → Your data rights. We reply within 24–48 hours."
+      "title": "Scan & Pay",
+      "detail": "Tap the scan button on Home, scan any UPI QR, add the amount and a tag, and pay with Google Pay, PhonePe or any UPI app. The payment is saved to your spends straight away and checked against your bank's SMS."
     },
     {
-      "title": "Clearer Privacy & Terms",
-      "detail": "A cleaner layout with a contents list, numbered sections and easy-to-tap contacts, in English and Hindi."
+      "title": "Credit Cards",
+      "detail": "Add your cards by name and see each one as a card with what you owe, your limit and the due date. Tap a card to see its spends, scan a bill screenshot or import its statement."
     },
     {
-      "title": "Quicker Google Sign-Up",
-      "detail": "Continue as your Google account, switch accounts in one tap, and add your date of birth in a simple step."
+      "title": "Open a Payment From Its Alert",
+      "detail": "Tap a payment notification to go straight to that transaction."
     },
     {
-      "title": "More Payment Apps",
-      "detail": "Turn on payment detection in Settings → Payment apps to pick up payments from Google Pay, PhonePe, Paytm, your bank's app and other UPI apps on your phone."
-    },
-    {
-      "title": "Planned Maintenance Notices",
-      "detail": "If Regent is briefly paused for an update, you'll see a clear notice and when it's expected back."
+      "title": "Smarter Duplicate Checks",
+      "detail": "Screenshots and statements now show which payments are already added, and a payment announced by two apps is counted once."
     },
     {
       "title": "Fixes & Polish",
-      "detail": "Notifications now show their message, no more duplicate alerts on shared phones, and the keyboard no longer covers what you type."
+      "detail": "The Terms page no longer comes back after you accept it, and every switch in the app now looks and works the same."
     }
   ]
 }

@@ -66,6 +66,10 @@ export class BankProfile {
   @Column({ name: 'bill_due_day', type: 'smallint', nullable: true })
   billDueDay?: number | null;
 
+  /** Credit cards only: the card's own name ("Regalia Gold"), so cards from one bank differ. */
+  @Column({ name: 'card_name', type: 'text', nullable: true })
+  cardName?: string | null;
+
   @Column({ name: 'updated_at', type: 'bigint', transformer: {
     to: (value: number) => value ? String(value) : null,
     from: (value: string) => value ? Number(value) : null

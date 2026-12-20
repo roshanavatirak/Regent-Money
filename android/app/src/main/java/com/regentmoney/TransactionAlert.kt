@@ -2,7 +2,9 @@ package com.regentmoney
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -11,6 +13,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -20,7 +23,17 @@ object TransactionAlert {
     private const val TAG = "TransactionAlert"
     private const val ALERT_CHANNEL_ID = "regent_transaction_alerts"
 
-    fun show(context: Context, title: String, body: String) {
+    /**
+     * What a tap opens, read by src/features/transactionAlert/alertLink.ts. With the row's id the
+     * app opens that transaction; without one (an older server) it opens the transactions list.
+     */
+    fun linkFor(id: String?, ledger: String?): String {
+        if (id.isNullOrBlank()) return "regentmoney://alert/transactions"
+        val l = if (ledger == "income") "income" else "transactions"
+        return "regentmoney://alert/transaction?id=${Uri.encode(id)}&ledger=$l"
+    }
+
+    fun show(context: Context, title: String, body: String, link: String = linkFor(null, null)) {
         try {
             val notificationManager =
                 context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -54,6 +67,18 @@ object TransactionAlert {
             if (largeIcon != null) builder.setLargeIcon(largeIcon)
 
             val notificationId = (System.currentTimeMillis() % 100000).toInt()
+
+            // Without a content intent Android does nothing on tap. This opens MainActivity
+            // (singleTask) with the link: a cold start reads it as the initial URL, a running app
+            // gets it through onNewIntent as a Linking "url" event.
+            val tapIntent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
+                setPackage(context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+            builder.setContentIntent(PendingIntent.getActivity(context, notificationId, tapIntent, pendingFlags))
+
             notificationManager.notify(notificationId, builder.build())
         } catch (e: Exception) {
             Log.w(TAG, "Could not post transaction alert notification:", e)

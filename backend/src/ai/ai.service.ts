@@ -110,7 +110,7 @@ interface ScanProvider {
 export const SCAN_CATEGORIES = [
   'food', 'groceries', 'shopping', 'transport', 'fuel', 'travel', 'entertainment', 'subscriptions', 'bills',
   'recharge', 'utilities', 'rent', 'medical', 'education', 'fitness', 'personal', 'services', 'emi_loans',
-  'insurance', 'investment', 'tax', 'card_bill', 'cash_withdrawals', 'salary', 'interest', 'cashback',
+  'insurance', 'investment', 'tax', 'card_bill', 'cash_withdrawals', 'salary', 'interest', 'cashback', 'refund',
   'money_received', 'money_transfer', 'self_transfer', 'miscellaneous',
 ];
 const SCAN_CATEGORY_SET = new Set(SCAN_CATEGORIES);
@@ -911,7 +911,7 @@ Each transaction in the array must have:
 - amount: number (positive value, no commas)
 - type: 'debit' or 'credit' (debit for withdrawal/spend/DR/Paid; credit for deposit/salary/CR/Received)
 - merchant: string (clean merchant/payee/payer name or transaction details, remove generic bank noise if possible)
-- category: string, exactly one of: 'food', 'groceries', 'shopping', 'transport', 'fuel', 'travel', 'entertainment', 'subscriptions', 'bills', 'recharge', 'utilities', 'rent', 'medical', 'education', 'fitness', 'personal', 'services', 'emi_loans', 'insurance', 'investment', 'tax', 'card_bill', 'cash_withdrawals', 'salary', 'interest', 'cashback', 'money_received', 'money_transfer', 'self_transfer', 'miscellaneous' (use 'money_transfer' for a payment to a person, 'miscellaneous' if unsure)
+- category: string, exactly one of: 'food', 'groceries', 'shopping', 'transport', 'fuel', 'travel', 'entertainment', 'subscriptions', 'bills', 'recharge', 'utilities', 'rent', 'medical', 'education', 'fitness', 'personal', 'services', 'emi_loans', 'insurance', 'investment', 'tax', 'card_bill', 'cash_withdrawals', 'salary', 'interest', 'cashback', 'refund', 'money_received', 'money_transfer', 'self_transfer', 'miscellaneous' (use 'money_transfer' for a payment to a person, 'miscellaneous' if unsure)
 - balanceAfter: number or null (CRITICAL: if the statement has a "Balance" column or indicates the account balance after this transaction, extract that exact numeric balance here!)
 - referenceId: string or null (CRITICAL: Look in the transaction description/narration/details for 12-digit UPI reference numbers / UTRs, IMPS reference numbers, NEFT numbers, Cheque numbers, or transaction IDs, e.g. 'UPI/CR/629349184814' -> '629349184814', or 'TRANSFER TO.../629349830131' -> '629349830131'. If present, extract the exact numeric or alphanumeric reference string; otherwise return null).
 
@@ -1043,7 +1043,7 @@ Carefully evaluate the image and classify it into ONE of these categories:
      * amount: number (positive value, no commas or currency symbols)
      * type: 'debit' or 'credit' (debit for withdrawal/spend/DR/Paid; credit for deposit/salary/CR/Received)
      * merchant: string (clean merchant/payee/payer name or description, remove generic noise)
-     * category: string, exactly one of: 'food', 'groceries', 'shopping', 'transport', 'fuel', 'travel', 'entertainment', 'subscriptions', 'bills', 'recharge', 'utilities', 'rent', 'medical', 'education', 'fitness', 'personal', 'services', 'emi_loans', 'insurance', 'investment', 'tax', 'card_bill', 'cash_withdrawals', 'salary', 'interest', 'cashback', 'money_received', 'money_transfer', 'self_transfer', 'miscellaneous' (use 'money_transfer' for a payment to a person, 'miscellaneous' if unsure)
+     * category: string, exactly one of: 'food', 'groceries', 'shopping', 'transport', 'fuel', 'travel', 'entertainment', 'subscriptions', 'bills', 'recharge', 'utilities', 'rent', 'medical', 'education', 'fitness', 'personal', 'services', 'emi_loans', 'insurance', 'investment', 'tax', 'card_bill', 'cash_withdrawals', 'salary', 'interest', 'cashback', 'refund', 'money_received', 'money_transfer', 'self_transfer', 'miscellaneous' (use 'money_transfer' for a payment to a person, 'miscellaneous' if unsure)
      * balanceAfter: number or null (CRITICAL: if the table or screenshot has a "Balance" column or indicates the running account balance after that transaction, extract that exact numeric balance here!)
      * referenceId: string or null (CRITICAL: Look for 12-digit UPI reference numbers / UTRs, IMPS reference numbers, NEFT numbers, Cheque numbers, or transaction IDs in the narration, description, or payment receipt screen, e.g. 'UPI/CR/629349184814' -> '629349184814', or 'TRANSFER TO.../629349830131' -> '629349830131'. If present, extract the exact numeric or alphanumeric reference string; otherwise return null).
 

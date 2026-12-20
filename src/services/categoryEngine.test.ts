@@ -44,7 +44,7 @@ test('every case in the plan', () => {
     ['मम्मी को 500', {}, 'Mummy', 'money_transfer'],
     ['Rahul ko kiraya 8000', { merchant: 'Rahul' }, 'Rahul', 'rent'],
     ['Rahul se 500 mile', { type: 'credit', merchant: 'Rahul' }, 'Rahul', 'money_received'],
-    ['Amazon refund 499 aaya', { type: 'credit' }, 'Amazon', 'cashback'],
+    ['Amazon refund 499 aaya', { type: 'credit' }, 'Amazon', 'refund'],
     ['salary aayi 45000', { type: 'credit' }, '', 'salary'],
     ['SBI se Kotak 5000 dale', { ownAccountsNamed: 2 }, '', 'self_transfer'],
     ['gym 1500', { customTags: [{ id: 'tag_gym', label: 'Gym' }] }, '', 'tag_gym'],

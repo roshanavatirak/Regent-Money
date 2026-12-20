@@ -121,7 +121,7 @@ const DEFAULT_NEEDS = new Set([
 /** Saving, not spending: counts toward Savings unless the user moves it. */
 export const SAVINGS_CATEGORIES = new Set(['investment', 'investments', 'sip', 'mutual_funds']);
 /** Money moving, not a need or a want: left out of the plan. */
-const NOT_PLANNED = new Set(['money_transfer', 'money_received', 'salary', 'interest', 'cashback', 'self_transfer']);
+const NOT_PLANNED = new Set(['money_transfer', 'money_received', 'salary', 'interest', 'cashback', 'refund', 'self_transfer']);
 
 /** One id per category: old names map to the current one ("bill_payments" → "bills"). */
 export const planCategory = (c: string | null | undefined): string => (c ? getCategory(String(c)).id : '');

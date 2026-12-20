@@ -12,6 +12,8 @@ import {
   milestonePlan,
   monthsUntil,
   rangeStats,
+  flowTotals,
+  transferItems,
 } from './netWorth.ts';
 import { repaidToLetGoLoans } from '../services/peerLedgerSelectors.ts';
 
@@ -263,4 +265,43 @@ test('typical pace is the median, so one odd period cannot sink it', () => {
   assert.strictEqual(h.avgGrowthMinor, 425_000);
   assert.strictEqual(h.typicalGrowthMinor, 1_450_000);
   assert.strictEqual(h.bestGrowthMinor, 1_600_000);
+});
+
+test('a refund comes off Money out, not into Money in', () => {
+  const flows = flowsFrom(
+    [{ id: 'd', amount: 3000, type: 'debit', category: 'shopping', timestamp: at(2026, 11, 2), bankProfileId: 'hdfc' }],
+    [
+      { id: 'r', amount: 1000, category: 'refund', timestamp: at(2026, 11, 3), bankProfileId: 'hdfc' },
+      { id: 's', amount: 5000, category: 'salary', timestamp: at(2026, 11, 4), bankProfileId: 'hdfc' },
+    ],
+  );
+  const t = flowTotals(flows, at(2026, 11, 1), at(2026, 11, 30));
+  assert.strictEqual(t.outMinor, 200_000);
+  assert.strictEqual(t.inMinor, 500_000);
+});
+
+test('transferItems lists every transfer newest first, with what was sent and received in all', () => {
+  const flows = flowsFrom(
+    [
+      { id: 'self', amount: 638, type: 'credit', category: 'self_transfer', timestamp: at(2026, 11, 8), bankProfileId: 'hdfc' },
+      { id: 'card', amount: 1200, type: 'debit', category: 'credit_card_payment', timestamp: at(2026, 11, 12), bankProfileId: 'hdfc' },
+      { id: 'atm', amount: 2000, type: 'debit', category: 'cash_withdrawals', timestamp: at(2026, 11, 10), bankProfileId: 'hdfc' },
+      { id: 'food', amount: 300, type: 'debit', category: 'food', timestamp: at(2026, 11, 11), bankProfileId: 'hdfc' },
+      { id: 'old', amount: 999, type: 'credit', category: 'self_transfer', timestamp: at(2026, 10, 20), bankProfileId: 'hdfc' },
+    ],
+    [],
+    { cash: { id: 'cash', cashTrackingSince: at(2026, 11, 1) }, isExcluded: (tx: any) => tx.category !== 'food' },
+  );
+  const list = transferItems(flows, at(2026, 11, 1, 0), NOW);
+  assert.deepStrictEqual(
+    list.items.map((i) => [i.source.id, i.minor, i.intoCash]),
+    [
+      ['card', -120_000, false],
+      ['atm', 0, true],
+      ['self', 63_800, false],
+    ],
+  );
+  // The ATM withdrawal went out of the bank and into cash: counted on both sides
+  assert.strictEqual(list.sentMinor, 320_000);
+  assert.strictEqual(list.receivedMinor, 263_800);
 });

@@ -89,7 +89,7 @@ import { UserMerchantTag } from './entities/user-merchant-tag.entity';
 import { BudgetTransactionExclusion } from './entities/budget-exclusion.entity';
 import { User } from '../users/entities/user.entity';
 import { OcrSyncDto } from './dto/ocr-sync.dto';
-import { cleanBillDueDay, cleanCreditLimit } from './credit-card.util';
+import { cleanBillDueDay, cleanCardName, cleanCreditLimit } from './credit-card.util';
 import { ManualTransactionDto } from './dto/manual-transaction.dto';
 import { ConfirmDuplicateDto } from './dto/confirm-duplicate.dto';
 import type { PDFExtractOptions } from 'pdf.js-extract';
@@ -100,11 +100,13 @@ import { cleanAliases, MAX_ALIASES_PER_USER, type AliasRow } from './merchant-al
 import { normalizeScanCategory } from '../ai/ai.service';
 
 /** Tags that only make sense for money coming in. */
-const SCAN_CREDIT_TAGS = new Set(['salary', 'interest', 'cashback', 'money_received', 'self_transfer']);
+const SCAN_CREDIT_TAGS = new Set(['salary', 'interest', 'cashback', 'refund', 'money_received', 'self_transfer']);
 import { AiService } from '../ai/ai.service';
 import { parseSMS, detectBankFromSender, isBankSmsSender, ParsedTransaction, SmsKind } from './sms-parser.util';
 import { DirectSmsDto } from './dto/direct-sms.dto';
 import { DirectNotificationDto } from './dto/direct-notification.dto';
+import { ScanPayDto } from './dto/scan-pay.dto';
+import { SCAN_PAY_APP, cleanUpiRef, scanPayNotifId, smsMovesScanPay } from './scan-pay.util';
 import { resolveNotificationSource } from './notification-sources';
 import { EMAIL_READING_SCHEMA } from './email/email-schema';
 import { PF_SCHEMA } from './pf/pf-schema';
@@ -493,6 +495,10 @@ export class SyncService implements OnModuleInit {
       `);
       await this.dataSource.query(`
         ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS bill_due_day SMALLINT;
+      `);
+      // Credit card name (migration AddCreditCardName1730000031000)
+      await this.dataSource.query(`
+        ALTER TABLE core.bank_profiles ADD COLUMN IF NOT EXISTS card_name TEXT;
       `);
       // Statement passwords are never stored (the privacy policy says so). Older versions saved
       // them in plain text; wipe any left over. Migration 1730000019000 then drops the column.
@@ -1341,6 +1347,7 @@ export class SyncService implements OnModuleInit {
       smsConsent?: boolean;
       creditLimit?: number | null;
       billDueDay?: number | null;
+      cardName?: string | null;
     },
   ) {
     this.logger.log(`Creating/updating bank profile for user: ${userId} (${data.id})`);
@@ -1349,7 +1356,14 @@ export class SyncService implements OnModuleInit {
     let existing = await this.bankProfileRepository.findOne({
       where: [
         { id: data.id, userId, isDeleted: false },
-        { userId, bankName: data.bankName, accountNumberSuffix: data.accountNumberSuffix, isDeleted: false },
+        // A named credit card only matches a card of the same name: two cards from one bank stay apart
+        {
+          userId,
+          bankName: data.bankName,
+          accountNumberSuffix: data.accountNumberSuffix,
+          isDeleted: false,
+          ...(cleanCardName(data.cardName) ? { cardName: cleanCardName(data.cardName)! } : {}),
+        },
       ],
     });
 
@@ -1366,6 +1380,7 @@ export class SyncService implements OnModuleInit {
       }
       if (data.creditLimit !== undefined) existing.creditLimit = cleanCreditLimit(data.creditLimit);
       if (data.billDueDay !== undefined) existing.billDueDay = cleanBillDueDay(data.billDueDay);
+      if (data.cardName !== undefined) existing.cardName = cleanCardName(data.cardName);
       existing.updatedAt = Date.now();
       await this.invalidateUserSyncCache(userId);
       return this.bankProfileRepository.save(existing);
@@ -1385,6 +1400,7 @@ export class SyncService implements OnModuleInit {
       smsConsent: data.smsConsent !== undefined ? data.smsConsent : true,
       creditLimit: cleanCreditLimit(data.creditLimit),
       billDueDay: cleanBillDueDay(data.billDueDay),
+      cardName: cleanCardName(data.cardName),
       lastSyncTimestamp: Date.now(),
       updatedAt: Date.now(),
       isDeleted: false,
@@ -3500,6 +3516,9 @@ export class SyncService implements OnModuleInit {
           patch.timestamp = item.timestamp;
         }
         if (item.bankProfileId && !match.row.bankProfileId) patch.bankProfileId = item.bankProfileId;
+        // Scan & pay saved it to the account the person picked; the bank says another one
+        const movedFrom = alreadyMoved && smsMovesScanPay(match.row, item.bankProfileId) ? match.row.bankProfileId : null;
+        if (movedFrom) patch.bankProfileId = item.bankProfileId!;
         const stored = entities.get(match.row.id);
         if (item.counterpartyKey && stored && !stored.encCounterparty) {
           patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(
@@ -3518,7 +3537,15 @@ export class SyncService implements OnModuleInit {
         }
         recordedKeys.push(...smsReviewKeys(item));
         if (patch.balanceMoved) match.row.balanceMoved = true;
-        if (!alreadyMoved) insertedTotal += item.amount;
+        if (movedFrom) {
+          // Give the amount back to the picked account; the caller takes it from the bank's one
+          const wrong = await this.bankProfileRepository.findOne({ where: { id: movedFrom, userId } });
+          if (wrong) {
+            const back = ledger === 'transactions' ? item.amount : -item.amount;
+            await this.applySmsBalance(userId, wrong, item.timestamp, { delta: back });
+          }
+        }
+        if (!alreadyMoved || movedFrom) insertedTotal += item.amount;
         outcomes[idx] = 'merged';
         continue;
       }
@@ -3920,7 +3947,7 @@ export class SyncService implements OnModuleInit {
 
     if (!matchedBank) {
       // Review Queue (bankProfileId: null) without touching any bank balance; a retried SMS is still a no-op
-      const { outcomes } = await this.ingestSmsItems(userId, 'transactions', [smsItem], { status: 'pending_review' });
+      const { outcomes, inserted: queued } = await this.ingestSmsItems(userId, 'transactions', [smsItem], { status: 'pending_review' });
       if (outcomes[0] === 'merged') {
         await this.invalidateUserSyncCache(userId);
         return { success: true, merged: true, message: 'Matched to the payment notification' };
@@ -3951,11 +3978,14 @@ export class SyncService implements OnModuleInit {
         accountSuffix: parsedSuffix || 'XXXX',
         merchant: parsed.merchant,
         isUnassigned: true,
+        // The phone's alert opens this row when tapped
+        id: queued[0]?.id ?? null,
+        ledger: 'transactions',
       };
     }
 
     const ledger = parsed.type === 'debit' ? 'transactions' : 'income';
-    const { outcomes, insertedTotal } = await this.ingestSmsItems(
+    const { outcomes, inserted, insertedTotal } = await this.ingestSmsItems(
       userId,
       ledger,
       [smsItem],
@@ -4012,6 +4042,9 @@ export class SyncService implements OnModuleInit {
       bankName: matchedBank.bankName,
       accountSuffix: matchedBank.accountNumberSuffix,
       merchant: parsed.merchant,
+      // The phone's alert opens this row when tapped
+      id: inserted[0]?.id ?? null,
+      ledger,
     };
     });
   }
@@ -4161,7 +4194,116 @@ export class SyncService implements OnModuleInit {
         updatedBalance,
         bankName: matchedBank ? matchedBank.bankName : null,
         accountSuffix: matchedBank ? matchedBank.accountNumberSuffix : null,
+        // The phone's alert opens this row when tapped
+        id: entity.id,
+        ledger,
       };
+    });
+  }
+
+  /**
+   * Scan & pay (scan-pay.util.ts): a payment the UPI app reported as successful. Stored like a
+   * payment-app notification, so the UPI app's own notification and the bank SMS for it complete
+   * this row. When one of them arrived first, that row gets the payee, tag and account instead.
+   */
+  async recordScanPay(userId: string, data: ScanPayDto) {
+    return this.withUserLock(userId, async () => {
+      const amount = Math.round(Number(data.amount) * 100) / 100;
+      const banks = await this.bankProfileRepository.find({ where: { userId, isDeleted: false } });
+      const picked = data.bankProfileId ? banks.find((b) => b.id === data.bankProfileId) || null : null;
+      const timestamp = Math.min(Number(data.timestamp) || Date.now(), Date.now() + 5 * 60 * 1000);
+      const ref = cleanUpiRef(data.referenceId);
+      const notifId = scanPayNotifId(data.clientId);
+      const payee = (data.payee || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'UPI payment';
+      const item: SmsLedgerItem = {
+        type: 'debit',
+        amount,
+        merchant: payee,
+        category: data.category,
+        timestamp,
+        referenceId: ref,
+        smsId: ref ? `ref_${ref}` : notifId,
+        bankProfileId: picked ? picked.id : null,
+        counterpartyKey: cleanCounterpartyKey(`vpa:${data.vpa}`),
+        notifId,
+        detectedFrom: fromApp(data.app),
+      };
+
+      const { rows, entities } = await this.loadSmsLedgerRows(userId, 'transactions', [item]);
+      const match = classifyNotification(rows, {
+        amount,
+        timestamp,
+        notifId,
+        app: SCAN_PAY_APP,
+        merchant: payee,
+        referenceId: ref,
+        bankProfileId: item.bankProfileId,
+      });
+      const bankOf = (id?: string | null) => banks.find((b) => b.id === id) || null;
+      const answer = (id: string, bankId: string | null, updatedBalance: number | null) => {
+        const bank = bankOf(bankId);
+        return {
+          success: true,
+          id,
+          bankProfileId: bank ? bank.id : null,
+          bankName: bank ? bank.bankName : null,
+          accountSuffix: bank ? bank.accountNumberSuffix : null,
+          updatedBalance,
+        };
+      };
+
+      if (match.kind === 'same') return answer(match.row.id, match.row.bankProfileId ?? null, null);
+
+      if (match.kind === 'attach' || match.kind === 'join') {
+        // The bank SMS or the UPI app's notification came first: it keeps its identity, and gets
+        // what only the person knows (who, the tag) and, if it had none, the account
+        const row = match.row;
+        const patch: LedgerRowChanges = { notifSeen: markNotifSeen(row.notifSeen, SCAN_PAY_APP, notifId) };
+        if (data.category) patch.category = data.category;
+        if (match.kind === 'attach') {
+          patch.notifId = notifId;
+          if (isBalanceMoved(row)) patch.balanceMoved = true;
+        }
+        if (isRealName(payee)) patch.text = payee;
+        if (ref && isNotificationOnly(row) && !row.smsId?.startsWith('ref_')) patch.smsId = `ref_${ref}`;
+        const namesAccount = !!picked && !row.bankProfileId && !row.isDeleted && isNotificationOnly(row);
+        if (namesAccount) {
+          patch.bankProfileId = picked!.id;
+          patch.balanceMoved = true;
+        }
+        const stored = entities.get(row.id);
+        if (item.counterpartyKey && stored && !stored.encCounterparty) {
+          patch.encCounterparty = await this.fieldCipherService.encryptCounterparty(userId, 'transactions', row.id, item.counterpartyKey);
+        }
+        await this.updateLedgerRow(userId, 'transactions', row.id, patch);
+        const updatedBalance =
+          namesAccount && !isBalanceMoved(row)
+            ? await this.applySmsBalance(userId, picked!, timestamp, { delta: -amount })
+            : null;
+        await this.invalidateUserSyncCache(userId);
+        return answer(row.id, patch.bankProfileId ?? row.bankProfileId ?? null, updatedBalance);
+      }
+
+      const entity = (await this.buildSmsLedgerEntity(userId, 'transactions', item, {
+        status: 'cleared',
+        idPrefix: 'tx_notif_',
+      })) as Transaction;
+      const note = (data.note || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (note) {
+        const enc = await this.fieldCipherService.encryptTransactionFields(userId, entity.id, { amount, merchant: payee, note });
+        entity.encAmount = enc.encAmount;
+        entity.encMerchant = enc.encMerchant;
+        entity.encNote = enc.encNote;
+        entity.merchantIdx = enc.merchantIdx;
+        entity.rowVersion = enc.rowVersion;
+      }
+      entity.notifId = notifId;
+      entity.notifSeen = markNotifSeen(null, SCAN_PAY_APP, notifId);
+      entity.balanceMoved = !!picked;
+      await this.transactionRepository.save(entity);
+      const updatedBalance = picked ? await this.applySmsBalance(userId, picked, timestamp, { delta: -amount }) : null;
+      await this.invalidateUserSyncCache(userId);
+      return answer(entity.id, picked ? picked.id : null, updatedBalance);
     });
   }
 

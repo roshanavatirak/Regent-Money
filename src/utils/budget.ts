@@ -1,4 +1,5 @@
 import { isNonSpendingCategory } from '../constants/nonSpendingCategories';
+import { getCategory } from '../constants/categories';
 import { currentSplitIndex } from '../features/split/splitIndex';
 import { myShareRupees } from '../features/split/splitModel';
 
@@ -21,6 +22,21 @@ const storeExcludedSet = (): Set<string> => {
   return storeIdsSet;
 };
 
+// Tags switched off in Settings › What counts, as a Set rebuilt only when the list changes.
+let notCountedRef: string[] | null = null;
+let notCountedSet: Set<string> = new Set();
+const storeNotCountedSet = (): Set<string> => {
+  try {
+    const { useMoneyCycleStore } = require('../store/moneyCycleStore');
+    const ids: string[] = useMoneyCycleStore.getState().notCountedTags || [];
+    if (ids !== notCountedRef) {
+      notCountedRef = ids;
+      notCountedSet = new Set(ids);
+    }
+  } catch {}
+  return notCountedSet;
+};
+
 /**
  * Decides whether a transaction is left out of Money in / Money out and budgets.
  *
@@ -30,13 +46,19 @@ const storeExcludedSet = (): Set<string> => {
  *  - category is a Borrow & Lend entry (peer_*), which is tracked separately
  *  - category is Cash withdrawal or Card bill (money moved, not spent), unless
  *    `keepNonSpending` is set: a budget made for that category still counts it
+ *  - the user switched its tag off in Settings › What counts (Investments, EMI & loans,
+ *    Cashback, Interest, their own tags), unless `keepNonSpending` is set
  *  - the user excluded this transaction by hand (excludedFromBudget flag or excluded id list)
  *  - a credit still waiting for the user to say whether it is money in (status needs_review)
  */
 export function isExcludedFromBudget(
   tx: any,
   explicitExcludedIds?: string[] | Set<string>,
-  options?: { keepNonSpending?: boolean },
+  options?: {
+    keepNonSpending?: boolean;
+    /** Tags switched off in What counts; defaults to the saved setting. */
+    notCounted?: Set<string>;
+  },
 ): boolean {
   if (!tx) return false;
   if (tx.isSelfTransfer === true || tx.excludedFromBudget === true) return true;
@@ -45,6 +67,10 @@ export function isExcludedFromBudget(
   const category = String(tx.category || tx.tag || '').toLowerCase().trim();
   if (SELF_TRANSFER_CATEGORIES.has(category) || category.startsWith('peer_')) return true;
   if (!options?.keepNonSpending && isNonSpendingCategory(category)) return true;
+  if (!options?.keepNonSpending && category) {
+    const off = options?.notCounted ?? storeNotCountedSet();
+    if (off.size > 0 && off.has(getCategory(category).id)) return true;
+  }
 
   if (tx.id && explicitExcludedIds) {
     const has = explicitExcludedIds instanceof Set ? explicitExcludedIds.has(tx.id) : explicitExcludedIds.includes(tx.id);
